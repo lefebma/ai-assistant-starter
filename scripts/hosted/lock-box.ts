@@ -56,8 +56,11 @@ for unit in havn havn-setup; do
     case "$v" in journal*) ;; *) echo "FAIL $unit $k=$v"; ok=0 ;; esac
   done
 done
-sshd -T -C user=havn,host=localhost,addr=127.0.0.1 2>/dev/null | grep -qi '^denyusers .*havn' || { echo "FAIL sshd does not deny havn"; ok=0; }
-id -nG havn | tr ' ' '\\n' | grep -qx systemd-journal && { echo "FAIL havn is in systemd-journal (it would see the whole system log)"; ok=0; }
+# No pipes: with pipefail, grep -q quitting early can kill sshd -T with SIGPIPE.
+sshd_eff=$(sshd -T -C user=havn,host=localhost,addr=127.0.0.1 2>/dev/null || true)
+grep -qi '^denyusers .*havn' <<<"$sshd_eff" || { echo "FAIL sshd does not deny havn"; ok=0; }
+groups_havn=$(id -nG havn 2>/dev/null || true)
+grep -qw systemd-journal <<<"$groups_havn" && { echo "FAIL havn is in systemd-journal (it would see the whole system log)"; ok=0; }
 [ "$ok" = 1 ] && echo "CHECK_OK"
 `
 

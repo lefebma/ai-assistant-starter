@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.91.1 - 2026-11-28
+
+- **Fixed: `lock-box` could report a failed check on a box it had locked.** The ssh check piped `sshd -T` into `grep -q`, and with `pipefail` set, `grep` stopping at the first match could end the pipeline with an error. The check now reads the output first. Nothing about what `lock-box` changes on the box is different.
+
 ## 1.91.0 - 2026-11-28
 
 - **Closed two ways past the egress fence on hosted boxes (card #308).** Both needed only a tool that could write a file as the assistant's user.
