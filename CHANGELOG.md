@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.91.2 - 2026-11-28
+
+- **Fixed: Google Docs, Sheets and Slides open in the Drive files panel.** They showed "Google Drive is not available right now" while PDFs and images opened fine. When it turns a Google file into a PDF, the Google tool saves it under a slightly different name than the one your assistant looked for, so the preview gave up and left a copy behind on the machine. Your assistant now finds the file either way and always deletes it afterwards (card #284).
+
 ## 1.91.1 - 2026-11-28
 
 - **Fixed: `lock-box` could report a failed check on a box it had locked.** The ssh check piped `sshd -T` into `grep -q`, and with `pipefail` set, `grep` stopping at the first match could end the pipeline with an error. The check now reads the output first. Nothing about what `lock-box` changes on the box is different.

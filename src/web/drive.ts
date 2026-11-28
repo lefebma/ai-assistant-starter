@@ -297,6 +297,14 @@ function sweep(dir: string, now: number): void {
   } catch { /* no directory yet */ }
 }
 
+/** After a failed download, any file gog wrote under this request's random name, whatever extension it chose. */
+function sweepStrays(dir: string, base: string): void {
+  const prefix = base.slice(dir.length + 1)
+  try {
+    for (const f of readdirSync(dir)) if (f.startsWith(prefix)) remove(join(dir, f))
+  } catch { /* no directory */ }
+}
+
 function remove(path: string): void {
   try {
     unlinkSync(path)
@@ -317,14 +325,26 @@ export async function fetchFile(
   if (meta.isDir || (!exported && meta.mimeType.startsWith(GOOGLE_NATIVE))) throw new DriveFailure('not_found')
   if (!exported && meta.size !== undefined && meta.size > MAX_DRIVE_BYTES) throw new DriveFailure('too_large')
 
-  const path = join(deps.tmpDir, randomBytes(12).toString('hex'))
+  // An export is asked for at a path already ending in .pdf. gog adds the
+  // export's extension to --out (seen live 2026-11-28, card #284), so the file
+  // may land at either name: look for both, and clean up both whatever happens.
+  const base = join(deps.tmpDir, randomBytes(12).toString('hex'))
+  const out = exported ? `${base}.pdf` : base
+  const candidates = exported ? [out, `${out}.pdf`] : [out]
+  const removeAll = () => candidates.forEach(remove)
+  let path: string | undefined
   try {
     // --json is passed for uniformity; stdout is ignored, the file at --out is the result.
-    await gog('download', [...(exported ? ['--format', 'pdf'] : []), '--out', path], fileId, account, deps)
-    if (!existsSync(path)) throw new DriveFailure('unavailable')
+    await gog('download', [...(exported ? ['--format', 'pdf'] : []), '--out', out], fileId, account, deps)
+    path = candidates.find((p) => existsSync(p))
+    if (!path) {
+      logger.warn({ event: 'drive fetch', ok: false, exit: 'no_file' }, 'drive call failed')
+      throw new DriveFailure('unavailable')
+    }
     if (statSync(path).size > MAX_DRIVE_BYTES) throw new DriveFailure('too_large')
   } catch (err) {
-    remove(path)
+    removeAll()
+    sweepStrays(deps.tmpDir, base)
     throw err
   }
   logger.info({ event: 'drive fetch', ok: true })
@@ -332,6 +352,6 @@ export async function fetchFile(
     path,
     name: exported ? `${dispositionName(meta.name)}.pdf` : dispositionName(meta.name),
     mimeType: exported ? 'application/pdf' : meta.mimeType || 'application/octet-stream',
-    cleanup: () => remove(path),
+    cleanup: removeAll,
   }
 }

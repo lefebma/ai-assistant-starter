@@ -3,7 +3,7 @@
  * arguments and environment, so no real binary or Google call is involved.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, writeFileSync, existsSync, readdirSync, utimesSync, rmSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, existsSync, readdirSync, utimesSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -277,6 +277,45 @@ describe('fetchFile', () => {
     expect(f.mimeType).toBe('application/pdf')
     expect(f.path.startsWith(tmpDir)).toBe(true)
     expect(existsSync(f.path)).toBe(true)
+  })
+
+  // Seen live on havn-test 2026-11-28: exporting a Google Doc, gog wrote
+  // `<--out>.pdf`, not `<--out>`, so the preview failed and the file stayed.
+  it.each([
+    ['adds .pdf only when the path has no extension', (out: string) => (out.endsWith('.pdf') ? out : `${out}.pdf`)],
+    ['always adds .pdf', (out: string) => `${out}.pdf`],
+    ['writes exactly the path given', (out: string) => out],
+  ])('a Google Doc export works when gog %s, and cleanup leaves nothing', async (_label, written) => {
+    stdout = JSON.stringify({ id: 'abc', name: 'Plan', mimeType: 'application/vnd.google-apps.document' })
+    run.mockImplementation(async (args: string[], env: Record<string, string>) => {
+      calls.push({ args, env })
+      if (args.includes('download')) {
+        writeFileSync(written(args[args.indexOf('--out') + 1]!), '%PDF-1.4')
+        return { code: 0, stdout: '' }
+      }
+      return { code: 0, stdout }
+    })
+    const f = await fetchFile('m@x.com', 'abc', mkDeps())
+    expect(readFileSync(f.path, 'utf8')).toBe('%PDF-1.4')
+    expect(f.name).toBe('Plan.pdf')
+    f.cleanup()
+    expect(readdirSync(tmpDir)).toEqual([])
+  })
+
+  it('a download that leaves no file where expected is unavailable, logged, and leaves nothing', async () => {
+    stdout = JSON.stringify({ id: 'abc', name: 'Plan', mimeType: 'application/vnd.google-apps.document' })
+    run.mockImplementation(async (args: string[]) => {
+      if (args.includes('download')) {
+        writeFileSync(`${args[args.indexOf('--out') + 1]!}.docx`, 'x')
+        return { code: 0, stdout: '' }
+      }
+      return { code: 0, stdout }
+    })
+    const warn = vi.spyOn(logger, 'warn')
+    await expect(fetchFile('m@x.com', 'abc', mkDeps())).rejects.toMatchObject({ code: 'unavailable' })
+    expect(warn).toHaveBeenCalledWith({ event: 'drive fetch', ok: false, exit: 'no_file' }, expect.any(String))
+    expect(readdirSync(tmpDir)).toEqual([])
+    warn.mockRestore()
   })
 
   it('downloads a regular file without --format and keeps its type', async () => {
