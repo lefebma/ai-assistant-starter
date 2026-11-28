@@ -326,7 +326,7 @@ Not yet verified against real Google (for the live check):
   in both directions.
 - A real page token, and a folder with more than 100 items.
 - The exit code `gog drive ls` gives for an empty folder.
-- That `download --out <path> --format pdf` writes exactly that path.
+- ~~That `download --out <path> --format pdf` writes exactly that path.~~ Found false on havn-test 2026-11-28: gog wrote `<path>.pdf`, so every Google Doc, Sheet and Slide preview failed and left the file behind. Fixed in 1.91.2: an export is asked for at a path ending in `.pdf`, both `<path>` and `<path>.pdf` are accepted, and a failed download deletes anything under the request's random name.
 - That connecting Drive leaves the same account's Gmail working, and the
   reverse.
 - A pass on a self-installed (gog) box: list, preview, and list again an hour
