@@ -121,6 +121,8 @@ inside the `havn`-owned home can always be renamed away and replaced.
 
 ### 2b. Found by review (2026-11-28)
 
+The first two items below shipped early as 1.91.0 (PR #260, `npm run lock-box`), at Marc's call on 2026-11-28.
+
 - **Logs go to the journal.** Drop `StandardOutput=append:`. The app's log
   reader and `/support` read the journal through `journalctl -u havn`. `havn`
   is in the `systemd-journal` group, which gives read access only.
