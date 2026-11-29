@@ -923,6 +923,13 @@ export function readRootSide(tarGz) {
     const name = longName ?? (pre ? `${pre}/${tarString(h, 0, 100)}` : tarString(h, 0, 100))
     longName = null
     if (prefix === null) prefix = name.split('/')[0]
+    if (name === `${prefix}/VERSION`) {
+      if (type !== '0' && type !== '\0') throw bad(`${name} is not a regular file`)
+      if (out.has('VERSION')) throw bad(`${name} appears twice`)
+      if (size > 64) throw bad(`${name} is too large`)
+      out.set('VERSION', body.toString('utf-8'))
+      continue
+    }
     if (name === `${prefix}/deploy/${UNIT_TEMPLATE}`) {
       if (type !== '0' && type !== '\0') throw bad(`${name} is not a regular file`)
       if (out.has(UNIT_TEMPLATE)) throw bad(`${name} appears twice`)
@@ -1591,6 +1598,9 @@ export async function syncRootFiles(files, deps, required = false) {
     if (r.code === 0) {
       renameSync(tmp, P.tool)
       changed.tool = true
+      // The release this tool came from, beside it, as the bootstrap leaves it (move pins on it).
+      const v = (files.get('VERSION') ?? '').trim()
+      if (PLAIN_VERSION.test(v)) installRootFile(join(dirname(P.tool), 'VERSION'), `${v}\n`, 0o644)
     } else {
       unlinkQuiet(tmp)
       deps.log(`the new havn-root.mjs failed node --check; keeping the old one: ${r.stderr.slice(0, 200)}`)
@@ -1826,6 +1836,10 @@ function writeImportedMarker(deps) {
 /** Settings that name where traffic goes: move prints their host so the operator can check them. */
 export const URL_KEYS = ['AI_BASE_URL', 'CONNECT_RELAY_URL', 'MAPS_PROXY_URL', 'AUDIT_WITNESS_URL']
 export const ALREADY_MOVED = 'Already moved.'
+/** The lock is held: a move (or an update) is running on this box right now. */
+export const MOVE_BUSY = 'A move is still running on this box. Wait a few minutes and run move-to-opt again.'
+/** Exit code of `move` when the lock is held, so the operator CLI can say so instead of "put back". */
+export const EXIT_BUSY = 73
 const MOVE_RECORD = 'move.json'
 const MOVE_DIR = /^pre-opt-(\d+)$/
 const MAX_OLD_ENV_BYTES = 256 * 1024
@@ -1833,7 +1847,7 @@ const MAX_ROLES_BYTES = 256 * 1024
 const MAX_RECORD_BYTES = 16 * 1024 * 1024
 /** --undo puts back the old tree as it was at the move; past this, too much may have happened since. */
 const UNDO_WINDOW_MS = 2 * 60 * 60_000
-/** Drop-ins move rewrites; every other one is read and checked. */
+/** Drop-ins of havn.service move rewrites; every other one (havn-setup's included) is read and checked. */
 const REWRITTEN_DROPINS = ['20-journal.conf', 'egress.conf']
 /** Room the build takes in staging (a release with node_modules, built), for the free-space check. */
 const STAGE_BYTES = 2 * 1024 * 1024 * 1024
@@ -2136,8 +2150,8 @@ function freeName(dir, base, suffix = '') {
 /**
  * Drop-ins that would still bring in the old tree: any that mentions
  * /home/havn or sets an EnvironmentFile, or that is not a plain file. Every
- * drop-in of havn.service and havn-setup.service is read, except the two
- * move rewrites.
+ * drop-in of havn.service and havn-setup.service is read, except the two of
+ * havn.service that move rewrites.
  */
 function riskyDropIns(P) {
   const bad = []
@@ -2146,7 +2160,7 @@ function riskyDropIns(P) {
     let names = []
     try { names = readdirSync(dir) } catch { continue }
     for (const n of names) {
-      if (!n.endsWith('.conf') || REWRITTEN_DROPINS.includes(n)) continue
+      if (!n.endsWith('.conf') || (unit === 'havn.service.d' && REWRITTEN_DROPINS.includes(n))) continue
       let t = null
       try { t = readNoFollow(join(dir, n), MAX_RECORD_BYTES, 'drop-in') } catch { t = null }
       if (t === null || /\/home\/havn|EnvironmentFile/.test(t)) bad.push(`${unit}/${n}`)
@@ -2168,16 +2182,64 @@ export function readOldFile(path, maxBytes, reason, havnUid) {
   return readNoFollow(path, maxBytes, reason, havnUid, true)
 }
 
-/** What roles.json would grant: role ids and the hosts each may reach. Names only, shown safely. */
+/** Ids of the app's built-in roles (BUILTIN_ROLES in src/assurance/roles.ts); a custom role with one replaces it. */
+export const BUILTIN_ROLE_IDS = ['inbox-triage', 'briefing', 'research', 'full']
+
+/**
+ * roles.json parsed the way the app's loadRoles (src/assurance/roles.ts)
+ * parses it, but refusing where the app would quietly drop an entry or fall
+ * back to the built-ins: not JSON, not a list, an entry without a string id
+ * and a tools list, or argument limits whose patterns do not compile. A
+ * drift test checks this against loadRoles. Returns the list.
+ */
+export function checkRoles(text) {
+  let list
+  try { list = JSON.parse(text) } catch { throw new Plain('roles.json is not valid JSON') }
+  if (!Array.isArray(list)) throw new Plain('roles.json is valid JSON, but not a list of roles')
+  list.forEach((r, i) => {
+    if (!r || typeof r.id !== 'string' || !Array.isArray(r.tools)) {
+      throw new Plain(`roles.json is valid JSON, but entry ${i + 1} is not a role (it needs an id and a tools list)`)
+    }
+    if (!r.params) return
+    try {
+      // The same steps loadRoles takes; any throw there makes the app ignore the whole file.
+      Object.entries(r.params).map(([, def]) => ({
+        ...def,
+        params: def.params ? Object.fromEntries(Object.entries(def.params).map(([k, spec]) => [k, spec.pattern ? { ...spec, pattern: new RegExp(spec.pattern) } : spec])) : undefined,
+      }))
+    } catch {
+      throw new Plain(`roles.json is valid JSON, but role ${showName(r.id)} has argument limits the app cannot read`)
+    }
+  })
+  return list
+}
+
+const showText = (s) => (/^[\w .@+:*/,=-]+$/.test(s) ? s : safeShow(s))
+const listOf = (a, max = 30) => {
+  const items = a.filter((x) => typeof x === 'string').map(showText)
+  if (!items.length) return 'none'
+  return `${items.slice(0, max).join(', ')}${items.length > max ? ` and ${items.length - max} more` : ''}`
+}
+
+/**
+ * What roles.json would grant, one line per role, every field that grants
+ * anything: tools (ALL TOOLS for "*", wildcards marked), commands, writes,
+ * argument limits, expiry, obligations and egress (absent, meaning the
+ * field is not there, versus none, an empty list). A role whose id is a
+ * built-in's says it replaces it. Shown safely; throws like checkRoles.
+ */
 export function rolesSummary(text) {
-  const list = JSON.parse(text)
-  if (!Array.isArray(list)) throw new Error('roles.json is not a list')
-  return list.map((r) => {
-    const id = r && typeof r.id === 'string' ? showName(r.id) : '(no id)'
-    const hosts = (k) => (r && r.egress && Array.isArray(r.egress[k]) ? r.egress[k].filter((h) => typeof h === 'string').map(showName) : [])
-    const w = hosts('write')
-    const rd = hosts('read')
-    return `${id}: egress write ${w.length ? w.join(', ') : 'none'}; read ${rd.length ? rd.join(', ') : 'none'}`
+  return checkRoles(text).map((r) => {
+    const parts = []
+    const tools = r.tools.filter((x) => typeof x === 'string')
+    parts.push(`tools ${tools.includes('*') ? 'ALL TOOLS' : tools.length ? tools.map((x) => (x.endsWith('*') ? `${showText(x)} (wildcard)` : showText(x))).join(', ') : 'none'}`)
+    for (const k of ['commands', 'writes']) parts.push(`${k} ${Array.isArray(r[k]) ? listOf(r[k]) : 'absent'}`)
+    parts.push(`argument limits ${r.params && typeof r.params === 'object' ? listOf(Object.keys(r.params)) : 'absent'}`)
+    parts.push(`expires ${typeof r.expiresAt === 'string' ? showText(r.expiresAt) : 'never'}`)
+    parts.push(`obligations ${Array.isArray(r.obligations) ? (r.obligations.length ? listOf(r.obligations.map((o) => (o && typeof o.id === 'string' ? o.id : '(no id)'))) : 'none') : 'absent'}`)
+    const eg = (k) => (r.egress && typeof r.egress === 'object' && Array.isArray(r.egress[k]) ? listOf(r.egress[k]) : 'absent')
+    parts.push(`egress write ${eg('write')}; read ${eg('read')}`)
+    return `${showName(r.id)}${BUILTIN_ROLE_IDS.includes(r.id) ? ' (replaces built-in)' : ''}: ${parts.join('; ')}`
   })
 }
 
@@ -2222,7 +2284,7 @@ function freeBytes(path) {
 export async function move(depsIn) {
   const deps = resolveDeps(depsIn)
   const release = takeLock(deps)
-  if (!release) throw new Plain('an update is running; try the move again in a few minutes')
+  if (!release) throw new Plain(MOVE_BUSY)
   let r
   try {
     r = await moveLocked(deps)
@@ -2294,10 +2356,13 @@ async function moveLocked(deps) {
   let rolesWhy = ''
   try {
     roles = readOldFile(join(old, 'roles.json'), MAX_ROLES_BYTES, 'roles.json is not a plain file of havn\'s', havn.uid)
-    if (roles !== null) rolesSummary(roles)
+    if (roles !== null) checkRoles(roles)
   } catch (err) {
     roles = null
-    rolesWhy = err instanceof Plain ? err.message : 'roles.json is not valid JSON'
+    rolesWhy = err instanceof Plain ? err.message : 'roles.json could not be read'
+  }
+  if (deps.keepRoles && roles === null) {
+    throw new Plain(`--keep-roles was given, but ${rolesWhy || 'the old tree has no roles.json'}. Run the move without --keep-roles, or fix roles.json first.`)
   }
 
   // The data folders: never a link, and everything in them readable by havn,
@@ -2434,12 +2499,11 @@ async function moveLocked(deps) {
     if (left.length) say(`Not carried, still in the old tree: ${left.slice(0, 20).map(showName).join(', ')}${left.length > 20 ? ` and ${left.length - 20} more` : ''}`)
     // A request left in the old store must not start an update the moment the path unit is on.
     await havnStep(['rm', '-f', '--', join(P.root, 'store', UPDATE_REQUEST_NAME)], 'clearing the old update request failed', deps)
-    // As after an update: skills and CLAUDE.md conventions, as havn, best effort (R24 allows it).
-    await postUpdate(P.root, deps)
-
     installEnvFile(P.envFile, env.content, havn.gid, deps)
     // Already set up: a later store/setup-env must never be imported over these.
     writeImportedMarker(deps)
+    // As after an update: skills and CLAUDE.md conventions, as havn, best effort (R24 allows it).
+    await postUpdate(P.root, deps)
     say(`Settings carried: ${env.kept}.`)
     if (env.dropped.length) say(`Settings dropped (not allowed on the locked layout): ${env.dropped.join(', ')}`)
     if (env.other) say(`Lines that are not settings, dropped: ${env.other}`)
@@ -2679,6 +2743,7 @@ export async function moveCli(depsIn, argv = [], out = process.stdout, err = pro
         else err.write('havn-root move: put back: the old install is running again.\n')
       }
     }
+    if (e instanceof Plain && e.reason === MOVE_BUSY) return EXIT_BUSY
     return e instanceof Plain && e.reason === NOT_READY ? EXIT_NOT_READY : 1
   }
 }

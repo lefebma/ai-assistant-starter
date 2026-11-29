@@ -7,7 +7,8 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { BOOTSTRAP, CHECK, UNDO, WRAPPER, WRAPPER_TARGET, bootstrap, moveToOpt, type Ssh } from '../scripts/hosted/move-to-opt.js'
+import { BOOTSTRAP, BUSY, CHECK, EXIT_BUSY, UNDO, WRAPPER, WRAPPER_TARGET, bootstrap, moveToOpt, type Ssh } from '../scripts/hosted/move-to-opt.js'
+import * as root from '../deploy/root/havn-root.mjs'
 import { PROVE } from '../scripts/hosted/enable-egress.js'
 import { FETCH_ROOT_TOOL, renderTemplate } from '../src/deploy/cloud-init.js'
 
@@ -38,6 +39,9 @@ describe('the bootstrap', () => {
     expect(BOOTSTRAP).toContain(`systemd-run --unit="$UNIT" --collect --wait --quiet -p StandardOutput=journal -p StandardError=journal ${WRAPPER} || rc=$?`)
     expect(BOOTSTRAP).toContain('journalctl -u "$UNIT" -o cat --no-pager')
     expect(BOOTSTRAP.trimEnd().split('\n').pop()).toBe('exit "$rc"')
+    // Always systemd-run (Ubuntu 24.04, systemd 255): no probe, no direct fallback.
+    expect(BOOTSTRAP).not.toContain('--help')
+    expect(BOOTSTRAP.match(/havn-move-to-opt/g)!.length).toBe(2)
     expect(UNDO).toBe(`sudo -n ${WRAPPER} --undo`)
     // A download that is not ready yet changes nothing and says so.
     expect(BOOTSTRAP).toMatch(/"\$rc" -eq 75 \][^\n]*exit 75/)
@@ -158,6 +162,17 @@ describe('moveToOpt', () => {
       expect(warn.join('\n'), at).not.toMatch(/put back|Putting/)
       expect(f.kinds(), at).not.toContain('undo')
     }
+  })
+
+  it('a move already running on the box is said as such, never as a put-back', () => {
+    expect(EXIT_BUSY).toBe(root.EXIT_BUSY)
+    expect(BUSY).toBe(root.MOVE_BUSY)
+    const f = fakeSsh({ move: [{ ok: false, code: EXIT_BUSY }] })
+    const warn: string[] = []
+    expect(moveToOpt('box', f.ssh, { ...quiet, warn: (m: string) => { warn.push(m) } })).toBe(EXIT_BUSY)
+    expect(warn.join('\n')).toContain('A move is still running on this box. Wait a few minutes and run move-to-opt again.')
+    expect(warn.join('\n')).not.toMatch(/put back/)
+    expect(f.kinds()).toEqual(['sudo', 'prove', 'move'])
   })
 
   it('sends --keep-roles to the box when asked', () => {

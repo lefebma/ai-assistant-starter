@@ -41,6 +41,9 @@ export const WRAPPER = '/usr/local/sbin/havn-move-to-opt'
 export const WRAPPER_TARGET = '/usr/local/lib/havn/move-to-opt'
 export const UNDO = `sudo -n ${WRAPPER} --undo`
 const EXIT_NOT_READY = 75
+/** The box's `move` exit code when a move (or update) already holds its lock (EXIT_BUSY in havn-root.mjs). */
+export const EXIT_BUSY = 73
+export const BUSY = 'A move is still running on this box. Wait a few minutes and run move-to-opt again.'
 /** ssh's own exit code when the connection failed or dropped. */
 const SSH_LOST = 255
 const LOST = 'Connection lost. The move may still be running on the box. Run move-to-opt again in a few minutes.'
@@ -53,8 +56,8 @@ export type MoveOptions = { keepRoles?: boolean }
  * transient systemd unit, so a dropped ssh session cannot stop it halfway
  * and its output stays in the journal (journalctl -u havn-move-<time>).
  * systemd-run --wait returns the move's exit code; the output is printed
- * from the journal once it is done. A box without --collect (older than
- * systemd 236) runs it directly.
+ * from the journal once it is done. Hosted boxes run Ubuntu 24.04 (systemd
+ * 255), which has --wait and --collect.
  */
 export function bootstrap(opts: MoveOptions = {}): string {
   const args = opts.keepRoles ? ' --keep-roles' : ''
@@ -71,14 +74,10 @@ mv -f ${WRAPPER_TARGET}.new ${WRAPPER_TARGET}
 ln -sfn ${WRAPPER_TARGET} ${WRAPPER}
 UNIT="havn-move-$(date +%s)"
 rc=0
-if systemd-run --help 2>/dev/null | grep -q -- '--collect'; then
-  echo "Running the move as $UNIT (journalctl -u $UNIT); building the release takes a few minutes."
-  systemd-run --unit="$UNIT" --collect --wait --quiet -p StandardOutput=journal -p StandardError=journal ${WRAPPER}${args} || rc=$?
-  journalctl --sync 2>/dev/null || true
-  journalctl -u "$UNIT" -o cat --no-pager 2>/dev/null || true
-else
-  ${WRAPPER}${args} || rc=$?
-fi
+echo "Running the move as $UNIT (journalctl -u $UNIT); building the release takes a few minutes."
+systemd-run --unit="$UNIT" --collect --wait --quiet -p StandardOutput=journal -p StandardError=journal ${WRAPPER}${args} || rc=$?
+journalctl --sync 2>/dev/null || true
+journalctl -u "$UNIT" -o cat --no-pager 2>/dev/null || true
 exit "$rc"
 `
 }
@@ -151,6 +150,10 @@ export function moveToOpt(
   const m = asRoot(bootstrap(opts))
   if (m.code === SSH_LOST) { io.warn(LOST); return 1 }
   if (!m.ok) {
+    if (m.code === EXIT_BUSY) {
+      io.warn(BUSY)
+      return EXIT_BUSY
+    }
     if (m.code === EXIT_NOT_READY) {
       io.warn('The latest release is not ready yet. Nothing was changed. Try again in a few minutes.')
       return EXIT_NOT_READY

@@ -1515,6 +1515,8 @@ describe('provision (Task 9: a new box starts locked)', () => {
     }
     // The staged tool replaces the bootstrap copy, so both match the release.
     expect(readFileSync(h.paths.tool, 'utf-8')).toBe('// the staged root tool\n')
+    // And the release it came from, beside it (move pins on it).
+    expect(readFileSync(join(dirname(h.paths.tool), 'VERSION'), 'utf-8')).toBe('1.92.0\n')
     expect(statSync(h.paths.tool).mode & 0o777).toBe(0o644)
     expect(readFileSync(h.paths.sysctl, 'utf-8')).toBe('kernel.yama.ptrace_scope = 1\n')
     expect(root.PTRACE_SYSCTL).toBe('kernel.yama.ptrace_scope = 1\n')
@@ -2021,7 +2023,7 @@ describe('move (Task 10: an existing box moves to /opt/havn)', () => {
     // Old unit lines the template lacks are named, Environment= by key only.
     expect(said).toMatch(/Old havn\.service lines.*Environment=OLD_FLAG=\.\.\./)
     // The role summary: ids and hosts.
-    expect(said).toMatch(/x: egress write api\.example\.com; read @google/)
+    expect(said).toMatch(/x: tools Read; .*egress write api\.example\.com; read @google/)
 
     // Units: the new havn.service, drop-ins rewritten, the old ones saved for undo.
     const unit = readFileSync(join(P.units, 'havn.service'), 'utf-8')
@@ -2117,7 +2119,6 @@ describe('move (Task 10: an existing box moves to /opt/havn)', () => {
       rmSync(join(old, 'roles.json'))
       if (bad === 'link') symlinkSync('/etc/shadow', join(old, 'roles.json'))
       else writeFileSync(join(old, 'roles.json'), '{ not json')
-      h.deps.keepRoles = true
       const r = await root.move(h.deps)
       expect(r.version, bad).toBe('1.93.0')
       expect(existsSync(P.roles), bad).toBe(false)
@@ -2407,6 +2408,93 @@ describe('move (Task 10: an existing box moves to /opt/havn)', () => {
       expect(await root.moveCli(h.deps, ['--undo'], quietIo, quietIo)).toBe(0)
     })
   }
+
+  it('R27: the roles summary names every grant, flags ALL TOOLS, wildcards and replaced built-ins, and absent versus none', () => {
+    const lines = root.rolesSummary(JSON.stringify([
+      { id: 'full', tools: ['*'] },
+      { id: 'mine', tools: ['Read', 'mcp__playwright__*'], commands: ['gog gmail search'], writes: ['output/'], params: { mcp__x: {} }, expiresAt: '2027-01-01', obligations: [{ id: 'mail.read' }], egress: { write: [], read: ['@google'] } },
+    ]))
+    expect(lines[0]).toMatch(/^full \(replaces built-in\): tools ALL TOOLS; commands absent; writes absent; argument limits absent; expires never; obligations absent; egress write absent; read absent$/)
+    expect(lines[1]).toBe('mine: tools Read, mcp__playwright__* (wildcard); commands gog gmail search; writes output/; argument limits mcp__x; expires 2027-01-01; obligations mail.read; egress write none; read @google')
+    expect(() => root.rolesSummary('{"id":"x"}')).toThrow(/valid JSON, but not a list of roles/)
+    expect(() => root.rolesSummary('[{"id":"x"}]')).toThrow(/valid JSON, but entry 1 is not a role/)
+    expect(() => root.rolesSummary('{ nope')).toThrow(/not valid JSON/)
+  })
+
+  it('BUILTIN_ROLE_IDS and checkRoles match the app (src/assurance/roles.ts)', async () => {
+    const roles = await import('../src/assurance/roles.js')
+    expect(root.BUILTIN_ROLE_IDS).toEqual(roles.BUILTIN_ROLES.map((r) => r.id))
+    const d = tmp()
+    const cases = [
+      '[{"id":"a","summary":"s","tools":["Read"]}]',
+      '[{"id":"full","summary":"s","tools":["Read"]}]',
+      '[{"id":"a","tools":["Read"],"params":{"t":{"params":{"u":{"type":"string","pattern":"^https?://"}}}}}]',
+      '[{"id":"a","tools":["Read"],"params":{"t":{"params":{"u":{"type":"string","pattern":"("}}}}}]',
+      '[{"id":"a","tools":["Read"],"params":{"t":null}}]',
+      '[{"id":"a","tools":["Read"],"params":{"t":{"params":{"u":null}}}}]',
+      '[{"id":"a"}]',
+      '[{"tools":["Read"]}]',
+      '[null]',
+      '{"id":"a","tools":[]}',
+      '[]',
+      'not json',
+    ]
+    for (const [i, text] of cases.entries()) {
+      const f = join(d, `r${i}.json`)
+      writeFileSync(f, text)
+      let mirror = true
+      try { root.checkRoles(text) } catch { mirror = false }
+      let app = false
+      try {
+        const list = JSON.parse(text)
+        const loaded = roles.loadRoles(f)
+        app = Array.isArray(list) && list.every((r: { id?: unknown; tools?: unknown }) => r && typeof r.id === 'string' && Array.isArray(r.tools) && JSON.stringify(loaded.get(r.id)?.tools) === JSON.stringify(r.tools) && (r.id !== 'full' || loaded.get('full')!.summary !== roles.BUILTIN_ROLES[3].summary))
+      } catch { app = false }
+      expect(mirror, text).toBe(app)
+    }
+  })
+
+  it('--keep-roles refuses, before any change, a roles.json the app would not load', async () => {
+    for (const text of ['[{"id":"a"}]', '{"id":"a","tools":[]}', null]) {
+      const { h, old, target } = moveHarness()
+      if (text === null) rmSync(join(old, 'roles.json'))
+      else writeFileSync(join(old, 'roles.json'), text)
+      h.deps.keepRoles = true
+      await expect(root.move(h.deps), String(text)).rejects.toThrow(/--keep-roles was given, but .*Run the move without --keep-roles, or fix roles\.json first\./)
+      expect(cmdsOf(h)).not.toContain('systemctl stop havn')
+      expect(existsSync(target) ? readdirSync(target) : []).toEqual([])
+    }
+  })
+
+  it('a move while the lock is held says a move is still running, with its own exit code', async () => {
+    const { h, P } = moveHarness()
+    h.deps.proc = fakeProc({ 4242: { start: 's', uid: 0 } })
+    mkdirSync(dirname(P.lock), { recursive: true })
+    writeFileSync(P.lock, JSON.stringify({ pid: 4242, boot: 'boot-1', start: 's' }))
+    const lines: string[] = []
+    expect(await root.moveCli(h.deps, [], quietIo, { write: (s: string) => { lines.push(s); return true } })).toBe(root.EXIT_BUSY)
+    expect(lines.join('')).toContain(root.MOVE_BUSY)
+    expect(lines.join('')).not.toMatch(/put back/)
+  })
+
+  it('post-update runs after the settings and the setup marker are in place', async () => {
+    const { h, P } = moveHarness()
+    const run = runOf(h)
+    let ready: boolean | null = null
+    h.deps.run = async (f: string, a: string[], o?: unknown) => {
+      if (f === 'runuser' && a.some((x) => x.endsWith('post-update.js'))) ready = existsSync(P.envFile) && existsSync(P.setupImported)
+      return run(f, a, o)
+    }
+    await root.move(h.deps)
+    expect(ready).toBe(true)
+  })
+
+  it('reads every havn-setup drop-in too, 20-journal.conf included', async () => {
+    const { h, P } = moveHarness()
+    mkdirSync(join(P.units, 'havn-setup.service.d'), { recursive: true })
+    writeFileSync(join(P.units, 'havn-setup.service.d', '20-journal.conf'), '[Service]\nEnvironmentFile=/home/havn/havn/.env\n')
+    await expect(root.move(h.deps)).rejects.toThrow(/havn-setup\.service\.d\/20-journal\.conf/)
+  })
 
   it('unquoteEnv takes off simple quotes only', () => {
     expect(root.unquoteEnv('A="x y"\nB=\'z\'\nC="a\\"b"\nD="it\'s"\nE=plain\n')).toBe('A=x y\nB=z\nC="a\\"b"\nD="it\'s"\nE=plain\n')
