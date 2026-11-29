@@ -18,7 +18,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { resolve } from 'node:path'
-import { writeConfiguration } from '../finalize.js'
+import { setupEnvExists, writeConfiguration } from '../finalize.js'
 import { isManagedAi } from '../../ai-limit.js'
 import type { AiProvider } from '../plan.js'
 import { answersFromWeb, InputError, parseEngine, type WebEngine, parseTimezone, provisionalProfile } from './answers.js'
@@ -211,7 +211,7 @@ export function createSetupServer(deps: SetupDeps): Server {
       json(res, 400, { error: 'Sign in to Claude first, or choose an API key.' })
       return
     }
-    if (existsSync(resolve(deps.projectRoot, '.env'))) {
+    if (setupEnvExists(deps.projectRoot)) {
       json(res, 409, { error: 'This assistant is already set up. To change settings, ask your assistant in chat.' })
       return
     }
@@ -275,7 +275,7 @@ export function createSetupServer(deps: SetupDeps): Server {
         bot: bot ? { username: bot.info.username, name: bot.info.firstName } : null,
         pairing: pairingView(),
         managedAi: managed(),
-        alreadySetUp: existsSync(resolve(deps.projectRoot, '.env')),
+        alreadySetUp: setupEnvExists(deps.projectRoot),
       })
       return
     }

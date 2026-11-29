@@ -3,11 +3,38 @@
  * the terminal wizard (scripts/setup.ts) and the web setup (src/setup/web), so
  * the two can never write different files for the same answers.
  */
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { onLockedLayout } from '../hosted/layout.js'
 import { applyPlan } from './execute.js'
 import { saveSetupAnswers } from './saved.js'
 import { buildEnvContent, buildSkillPlan, installedSkillsList, type Answers } from './plan.js'
+
+/**
+ * Where setup leaves its env on a locked layout. There .env is a symlink to
+ * root-owned /etc/havn/havn.env, which the havn user cannot write, so a root
+ * step imports this file before the service starts.
+ */
+export const SETUP_ENV_FILE = 'store/setup-env'
+
+/** True when setup already wrote its env: .env, or on a locked layout also the store file. */
+export function setupEnvExists(projectRoot: string, locked: boolean = onLockedLayout(projectRoot)): boolean {
+  if (existsSync(resolve(projectRoot, '.env'))) return true
+  return locked && existsSync(resolve(projectRoot, SETUP_ENV_FILE))
+}
+
+/** Temp file in the same directory, then rename, so root never imports a half-written env. */
+function writeEnvAtomic(path: string, content: string): void {
+  mkdirSync(resolve(path, '..'), { recursive: true, mode: 0o750 })
+  const tmp = `${path}.${process.pid}.tmp`
+  try {
+    writeFileSync(tmp, content, { mode: 0o600 })
+    renameSync(tmp, path)
+  } catch (err) {
+    rmSync(tmp, { force: true })
+    throw err
+  }
+}
 
 /** Platform values the questions collect but the env template leaves blank. */
 export interface PlatformCredentials {
@@ -50,12 +77,15 @@ export function writeConfiguration(
   creds: PlatformCredentials,
   projectRoot: string,
   home: string,
-  opts?: { profilePending?: boolean }
+  opts?: { profilePending?: boolean; locked?: boolean }
 ): WriteResult {
   const result = applyPlan(buildSkillPlan(answers, home), projectRoot)
-  const envPath = resolve(projectRoot, '.env')
-  const envWritten = !existsSync(envPath)
-  if (envWritten) writeFileSync(envPath, renderEnv(answers, creds), { mode: 0o600 })
+  const locked = opts?.locked ?? onLockedLayout(projectRoot)
+  const envWritten = !setupEnvExists(projectRoot, locked)
+  if (envWritten) {
+    if (locked) writeEnvAtomic(resolve(projectRoot, SETUP_ENV_FILE), renderEnv(answers, creds))
+    else writeFileSync(resolve(projectRoot, '.env'), renderEnv(answers, creds), { mode: 0o600 })
+  }
   for (const dir of ['projects', 'store', 'logs', 'workspace/uploads']) {
     mkdirSync(resolve(projectRoot, dir), { recursive: true })
   }

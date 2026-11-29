@@ -22,6 +22,7 @@ import { isValidHostname } from '../src/deploy/teams-edge.js'
 import { SETUP_FINISHED_MARKER } from '../src/deploy/setup-edge.js'
 import { defaultVault } from '../src/vault/index.js'
 import { checkLink, fileLinkStore, issueLink } from '../src/setup/web/link.js'
+import { setupEnvExists } from '../src/setup/finalize.js'
 import { createSetupServer, type ClaudeSignIn, type SetupMode } from '../src/setup/web/server.js'
 import { launchInBackground, probeSetupPort } from '../src/setup/web/launch.js'
 
@@ -60,7 +61,7 @@ function openBrowser(url: string): void {
 async function background(): Promise<never> {
   const url = `http://localhost:${PORT}/setup`
   const code = await launchInBackground({
-    alreadySetUp: () => existsSync(resolve(PROJECT_ROOT, '.env')),
+    alreadySetUp: () => setupEnvExists(PROJECT_ROOT),
     probe: () => probeSetupPort(fetch, PORT),
     startServer: () => {
       mkdirSync(resolve(PROJECT_ROOT, 'logs'), { recursive: true })
