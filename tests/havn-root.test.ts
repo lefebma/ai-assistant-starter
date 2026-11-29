@@ -144,6 +144,10 @@ function harness(s: Scenario, box = makeBox()): Harness {
     request: join(box, 'store', 'update-request.json'),
     setupEnv: join(box, 'store', 'setup-env'),
     envFile: join(base, 'etc-havn', 'havn.env'),
+    // Root-side files an update refreshes: never the real ones in a test.
+    tool: join(base, 'usr-local-lib-havn', 'havn-root.mjs'),
+    units: join(base, 'etc-systemd-system'),
+    etc: join(base, 'etc-havn'),
   }
   let clock = 1_800_000_000_000
   let restartAt = -1
@@ -1436,6 +1440,7 @@ describe('provision (Task 9: a new box starts locked)', () => {
       extra: (src) => {
         for (const f of root.ROOT_UNITS) writeFileSync(join(src, 'deploy', 'root', f), readFileSync(join(REPO, 'deploy', 'root', f)))
         for (const f of root.ETC_FILES) writeFileSync(join(src, 'deploy', 'root', f), readFileSync(join(REPO, 'deploy', 'root', f)))
+        writeFileSync(join(src, 'deploy', 'root', 'havn-root.mjs'), '// the staged root tool\n')
       },
     })
 
@@ -1444,6 +1449,7 @@ describe('provision (Task 9: a new box starts locked)', () => {
     const target = join(sys, 'opt-havn')
     const h = harness({ release }, target)
     const extra = {
+      tool: join(sys, 'usr-local-lib-havn', 'havn-root.mjs'),
       etc: join(sys, 'etc-havn'),
       envFile: join(sys, 'etc-havn', 'havn.env'),
       units: join(sys, 'etc-systemd-system'),
@@ -1502,6 +1508,9 @@ describe('provision (Task 9: a new box starts locked)', () => {
       expect(readFileSync(join(h.paths.units, u), 'utf-8')).toBe(readFileSync(join(REPO, 'deploy', 'root', u), 'utf-8'))
       expect(statSync(join(h.paths.units, u)).mode & 0o777).toBe(0o644)
     }
+    // The staged tool replaces the bootstrap copy, so both match the release.
+    expect(readFileSync(h.paths.tool, 'utf-8')).toBe('// the staged root tool\n')
+    expect(statSync(h.paths.tool).mode & 0o777).toBe(0o644)
     expect(readFileSync(h.paths.sysctl, 'utf-8')).toBe('kernel.yama.ptrace_scope = 1\n')
     expect(root.PTRACE_SYSCTL).toBe('kernel.yama.ptrace_scope = 1\n')
 
@@ -1523,7 +1532,7 @@ describe('provision (Task 9: a new box starts locked)', () => {
     const { h, target } = provisionHarness()
     mkdirSync(target, { recursive: true })
     writeFileSync(join(target, 'something'), 'x')
-    await expect(root.provision(h.deps)).rejects.toThrow(/not empty/)
+    await expect(root.provision(h.deps)).rejects.toThrow(/not empty.*Empty .*opt-havn \(or recreate the box\) and run provision again\./)
     expect(h.calls.find((c) => c.file === 'runuser')).toBeUndefined()
     expect(readdirSync(target)).toEqual(['something'])
   })
@@ -1536,10 +1545,104 @@ describe('provision (Task 9: a new box starts locked)', () => {
     expect(readdirSync(target)).toEqual([])
   })
 
+  it('the command line exits 75 for a release that is not ready, 1 for anything else', async () => {
+    const quiet = { write: () => true }
+    const a = provisionHarness()
+    ;(a.h.deps as Record<string, unknown>).fetch = async () => new Response('Not Found', { status: 404 })
+    expect(await root.provisionCli(a.h.deps, quiet, quiet)).toBe(root.EXIT_NOT_READY)
+    expect(root.EXIT_NOT_READY).toBe(75)
+    const b = provisionHarness()
+    mkdirSync(b.target, { recursive: true })
+    writeFileSync(join(b.target, 'x'), 'x')
+    expect(await root.provisionCli(b.h.deps, quiet, quiet)).toBe(1)
+    const c = provisionHarness()
+    expect(await root.provisionCli(c.h.deps, quiet, quiet)).toBe(0)
+  })
+
+  it('a swap that throws part way is put back, leaving the target empty', async () => {
+    const { h, target } = provisionHarness()
+    let renames = 0
+    h.deps.rename = (from: string, to: string) => {
+      if (++renames === 3) throw new Error('disk full')
+      renameSync(from, to)
+    }
+    await expect(root.provision(h.deps)).rejects.toThrow(/disk full/)
+    expect(h.restores).toBe(1)
+    expect(readdirSync(target)).toEqual([])
+    expect(h.calls.find((c) => c.file === 'systemctl')).toBeUndefined()
+  })
+
+  it('a systemctl failure is fatal', async () => {
+    const { h } = provisionHarness()
+    const run = h.deps.run as (f: string, a: string[], o?: unknown) => Promise<{ code: number; stdout: string; stderr: string }>
+    h.deps.run = async (f: string, a: string[], o?: unknown) =>
+      f === 'systemctl' && a[0] === 'enable' ? { code: 1, stdout: '', stderr: 'Failed to enable unit' } : run(f, a, o)
+    await expect(root.provision(h.deps)).rejects.toThrow(/update units could not be turned on/)
+  })
+
   it('a failed stage leaves the target empty', async () => {
     const { h, target } = provisionHarness(fullRelease())
     ;(h.deps as Record<string, unknown>).fetch = async () => new Response('Not Found', { status: 404 })
     await expect(root.provision(h.deps)).rejects.toThrow(/not ready yet/)
     expect(readdirSync(target)).toEqual([])
+  })
+})
+
+describe('runUpdate refreshes the root side (G1)', () => {
+  /** A release that ships its own root tool, one unit and the settings. */
+  const rootRelease = (version: string, tool = '// tool v2\n') =>
+    makeRelease({
+      version,
+      extra: (src) => {
+        writeFileSync(join(src, 'deploy', 'root', 'havn-root.mjs'), tool)
+        writeFileSync(join(src, 'deploy', 'root', 'havn-update.path'), readFileSync(join(REPO, 'deploy', 'root', 'havn-update.path')))
+        for (const f of root.ETC_FILES) writeFileSync(join(src, 'deploy', 'root', f), readFileSync(join(REPO, 'deploy', 'root', f)))
+      },
+    })
+
+  it('installs a changed tool and unit, reloads systemd, and leaves unchanged files alone', async () => {
+    const h = harness({ release: rootRelease('1.93.0') })
+    mkdirSync(dirname(h.paths.tool), { recursive: true })
+    writeFileSync(h.paths.tool, '// tool v1\n')
+    // gitconfig already current: it must not be rewritten.
+    mkdirSync(h.paths.etc, { recursive: true })
+    const gc = join(h.paths.etc, 'gitconfig')
+    writeFileSync(gc, readFileSync(join(REPO, 'deploy', 'root', 'gitconfig')))
+    const before = lstatSync(gc)
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'updated', to: '1.93.0' })
+    expect(readFileSync(h.paths.tool, 'utf-8')).toBe('// tool v2\n')
+    expect(statSync(h.paths.tool).mode & 0o777).toBe(0o644)
+    expect(readFileSync(join(h.paths.units, 'havn-update.path'), 'utf-8')).toBe(readFileSync(join(REPO, 'deploy', 'root', 'havn-update.path'), 'utf-8'))
+    const after = lstatSync(gc)
+    expect([after.ino, after.mtimeMs]).toEqual([before.ino, before.mtimeMs])
+    // Not shipped in this release: left absent, not an error.
+    expect(existsSync(join(h.paths.units, 'havn-update.service'))).toBe(false)
+    const cmds = h.calls.map((c) => [c.file, ...c.args].join(' '))
+    expect(cmds).toContain('systemctl daemon-reload')
+    // Never restarts its own unit.
+    expect(cmds.some((c) => /^systemctl .*havn-update/.test(c))).toBe(false)
+  })
+
+  it('no unit changed: no daemon-reload', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'updated' })
+    expect(h.calls.some((c) => c.file === 'systemctl' && c.args[0] === 'daemon-reload')).toBe(false)
+    expect(existsSync(h.paths.tool)).toBe(false)
+  })
+
+  it('a refresh failure still reports updated with the app version and logs it', async () => {
+    const h = harness({ release: rootRelease('1.93.0') })
+    // The tool's folder is a file: the write fails.
+    writeFileSync(dirname(h.paths.tool), 'in the way')
+    const logs: string[] = []
+    h.deps.log = (m: string) => logs.push(m)
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'updated', from: '1.92.0', to: '1.93.0' })
+    expect(status(h)).toMatchObject({ state: 'updated', to: '1.93.0' })
+    expect(readFileSync(join(h.box, 'VERSION'), 'utf-8').trim()).toBe('1.93.0')
+    expect(h.restores).toBe(0)
+    expect(logs.some((l) => l.includes('could not refresh the root tool'))).toBe(true)
   })
 })

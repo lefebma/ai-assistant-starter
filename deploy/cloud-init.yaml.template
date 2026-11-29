@@ -236,27 +236,45 @@ write_files:
       # The root tool comes out of the release it installs: download both
       # assets from the fixed latest-release URLs, check the sha256, and take
       # only deploy/root/havn-root.mjs out of the archive. The sha256 catches a
-      # corrupt or cut-short download, not a tampered release.
+      # corrupt or cut-short download, not a tampered release. Returns 75 for
+      # a download or checksum failure (a release still being published), 1
+      # for anything else.
       REL=https://github.com/lefebma/ai-assistant-starter/releases/latest/download
-      BOOT=$(mktemp -d)
-      curl -fsSL "$REL/havn-src.tar.gz" -o "$BOOT/havn-src.tar.gz"
-      curl -fsSL "$REL/havn-src.tar.gz.sha256" -o "$BOOT/havn-src.tar.gz.sha256"
-      (cd "$BOOT" && sha256sum -c havn-src.tar.gz.sha256)
-      mkdir "$BOOT/x"
-      tar -xzf "$BOOT/havn-src.tar.gz" -C "$BOOT/x" --no-same-owner --no-same-permissions havn-src/deploy/root/havn-root.mjs
-      TOOL="$BOOT/x/havn-src/deploy/root/havn-root.mjs"
-      if [ -L "$TOOL" ] || [ ! -f "$TOOL" ]; then echo "havn-provision: the release has no plain havn-root.mjs"; exit 1; fi
-      install -d -m 0755 -o root -g root /usr/local/lib/havn
-      install -m 0644 -o root -g root "$TOOL" /usr/local/lib/havn/havn-root.mjs
-      rm -rf "$BOOT"
-      # Stage (download, check, build as havn-build) and swap into an empty
-      # {{INSTALL_DIR}}; then the havn-owned data folders, the owner-file and
-      # .env links, the root-owned git and ssh settings, the ptrace sysctl and
-      # the update and recover units. It fails loudly on anything unexpected.
-      node /usr/local/lib/havn/havn-root.mjs provision
+      fetch_root_tool() {
+        local boot tool
+        boot=$(mktemp -d)
+        curl -fsSL "$REL/havn-src.tar.gz" -o "$boot/havn-src.tar.gz" || { rm -rf "$boot"; return 75; }
+        curl -fsSL "$REL/havn-src.tar.gz.sha256" -o "$boot/havn-src.tar.gz.sha256" || { rm -rf "$boot"; return 75; }
+        (cd "$boot" && sha256sum -c havn-src.tar.gz.sha256) || { rm -rf "$boot"; return 75; }
+        mkdir "$boot/x"
+        tar -xzf "$boot/havn-src.tar.gz" -C "$boot/x" --no-same-owner --no-same-permissions havn-src/deploy/root/havn-root.mjs || { rm -rf "$boot"; return 1; }
+        tool="$boot/x/havn-src/deploy/root/havn-root.mjs"
+        if [ -L "$tool" ] || [ ! -f "$tool" ]; then echo "havn-provision: the release has no plain havn-root.mjs"; rm -rf "$boot"; return 1; fi
+        install -d -m 0755 -o root -g root /usr/local/lib/havn || { rm -rf "$boot"; return 1; }
+        install -m 0644 -o root -g root "$tool" /usr/local/lib/havn/havn-root.mjs || { rm -rf "$boot"; return 1; }
+        rm -rf "$boot"
+      }
+      # Then stage (download, check, build as havn-build) and swap into an
+      # empty {{INSTALL_DIR}}; then the havn-owned data folders, the owner-file
+      # and .env links, the root-owned git and ssh settings, the ptrace sysctl
+      # and the update and recover units. provision exits 75 when the release
+      # is not published yet. Only that, and a failed download above, is
+      # tried again: 5 tries, 60 seconds apart. Anything else stops here.
+      provisioned=no
+      for try in 1 2 3 4 5; do
+        rc=0
+        fetch_root_tool || rc=$?
+        if [ "$rc" -eq 0 ]; then node /usr/local/lib/havn/havn-root.mjs provision || rc=$?; fi
+        if [ "$rc" -eq 0 ]; then provisioned=yes; break; fi
+        if [ "$rc" -ne 75 ]; then echo "havn-provision: installing the release failed (exit $rc)"; exit 1; fi
+        echo "havn-provision: the release is not ready yet (try $try of 5); trying again in 60 seconds"
+        if [ "$try" -lt 5 ]; then sleep 60; fi
+      done
+      [ "$provisioned" = yes ] || { echo "havn-provision: the release was still not ready after 5 tries"; exit 1; }
       # What it left, checked here so a gap shows in this log.
       systemctl is-enabled --quiet havn-update.path havn-recover.service || { echo "havn-provision: the update units are not enabled"; exit 1; }
       grep -qx 'kernel.yama.ptrace_scope = 1' /etc/sysctl.d/60-havn-ptrace.conf || { echo "havn-provision: the ptrace setting is missing"; exit 1; }
+      test -L /home/havn/havn || { echo "havn-provision: /home/havn/havn is not a link to {{INSTALL_DIR}}"; exit 1; }
 
       # --- Browser for the Playwright tools -------------------------------
       # There is no Google Chrome here, so the tools drive Playwright's bundled

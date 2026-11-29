@@ -106,7 +106,7 @@ function main(): void {
   run('chown', ['havn:havn', `${INSTALL_DIR}/logs`])
   writeFileSync(SETUP_UNIT_PATH, buildSetupUnit(INSTALL_DIR))
   writeFileSync(`/etc/systemd/system/${HANDOFF_PATH_UNIT}`, buildHandoffPath(INSTALL_DIR))
-  writeFileSync(`/etc/systemd/system/${HANDOFF_SERVICE_UNIT}`, buildHandoffService())
+  writeFileSync(`/etc/systemd/system/${HANDOFF_SERVICE_UNIT}`, buildHandoffService(INSTALL_DIR))
   run('systemctl', ['daemon-reload'])
   // A marker left from an earlier attempt would fire the handoff at once.
   rmSync(`${INSTALL_DIR}/${SETUP_FINISHED_MARKER}`, { force: true })

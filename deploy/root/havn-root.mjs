@@ -94,13 +94,19 @@ export const DEFAULT_PATHS = {
   envFile: HAVN_ENV_FILE,
   setupImported: '/etc/havn/setup-imported',
   lock: '/run/havn-update/lock',
-  // Written by provision only.
+  // Written by provision, and refreshed from each installed release.
+  tool: '/usr/local/lib/havn/havn-root.mjs',
   etc: '/etc/havn',
   units: '/etc/systemd/system',
   sysctl: '/etc/sysctl.d/60-havn-ptrace.conf',
   homeLink: '/home/havn/havn',
 }
 
+/** The root tool's own file name in deploy/root. */
+const TOOL_FILE = 'havn-root.mjs'
+/** Exit code of `provision` when the release is not published yet: worth trying again (EX_TEMPFAIL). */
+export const EXIT_NOT_READY = 75
+const NOT_READY = 'the new release is not ready yet'
 /** Root units from deploy/root that provision installs into /etc/systemd/system. */
 export const ROOT_UNITS = ['havn-update.path', 'havn-update.service', 'havn-recover.service']
 /** Root-owned settings from deploy/root that provision installs into /etc/havn. */
@@ -785,18 +791,18 @@ async function download(url, maxBytes, deps) {
   try {
     res = await deps.fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(120_000) })
   } catch (err) {
-    throw new Plain('the new release is not ready yet', String(err && err.message))
+    throw new Plain(NOT_READY, String(err && err.message))
   }
-  if (!res.ok) throw new Plain('the new release is not ready yet', `HTTP ${res.status} for ${url}`)
+  if (!res.ok) throw new Plain(NOT_READY, `HTTP ${res.status} for ${url}`)
   const len = Number(res.headers?.get?.('content-length') ?? 0)
-  if (len > maxBytes) throw new Plain('the new release is not ready yet', `${url} is too large`)
+  if (len > maxBytes) throw new Plain(NOT_READY, `${url} is too large`)
   let buf
   try {
     buf = Buffer.from(await res.arrayBuffer())
   } catch (err) {
-    throw new Plain('the new release is not ready yet', String(err && err.message))
+    throw new Plain(NOT_READY, String(err && err.message))
   }
-  if (buf.length > maxBytes) throw new Plain('the new release is not ready yet', `${url} is too large`)
+  if (buf.length > maxBytes) throw new Plain(NOT_READY, `${url} is too large`)
   return buf
 }
 
@@ -1205,6 +1211,28 @@ async function postUpdate(target, deps, signal) {
   if (r.code !== 0) deps.log(`post-update exited ${r.code}: ${r.stderr.slice(-300)}`)
 }
 
+/**
+ * After a healthy update: the root tool, units and settings from the new
+ * release, so fixes to the root side ship with releases. Failure never rolls
+ * the app back; it is logged and the next update tries again. The running
+ * process keeps the code it loaded; havn-update.service is never restarted
+ * from inside itself.
+ */
+async function refreshRootSide(deps) {
+  try {
+    const c = syncRootFiles(deps.paths.root, deps)
+    if (c.tool || c.units.length || c.etc.length) {
+      deps.log(`root side refreshed:${c.tool ? ' havn-root.mjs' : ''}${[...c.units, ...c.etc].map((n) => ` ${n}`).join('')}`)
+    }
+    if (c.units.length) {
+      const r = await deps.run('systemctl', ['daemon-reload'], { env: baseEnv(), timeoutMs: 60_000 })
+      if (r.code !== 0) deps.log(`daemon-reload after the refresh failed: ${r.stderr.slice(0, 200)}`)
+    }
+  } catch (err) {
+    deps.log(`could not refresh the root tool and units; the next update tries again: ${err && err.message}`)
+  }
+}
+
 // ---------- update ----------
 
 const yieldToSignals = () => new Promise((r) => setImmediate(r))
@@ -1333,6 +1361,7 @@ async function runLocked(deps, req, finish) {
             if (stopRequested) {
               final = await goBack('failed', 'the update was stopped')
             } else if (await restartHealthy(deps, HEALTH_NEED_MS, HEALTH_GIVE_UP_MS, () => stopRequested)) {
+              await refreshRootSide(deps)
               final = { state: 'updated', from, to }
               pruneBackups(P.backups, KEEP_BACKUPS, deps)
             } else {
@@ -1413,11 +1442,39 @@ function makeDataDirs(target, deps) {
   }
 }
 
-/** A file from the installed release's deploy/root, which is root's by now. */
-function releaseFile(target, name) {
-  const text = readNoFollow(join(target, 'deploy', 'root', name), 64 * 1024, `the release has no deploy/root/${name}`)
-  if (text === null) throw new Plain(`the release has no deploy/root/${name}`)
-  return text
+const ROOT_FILE_MAX = 1024 * 1024
+
+/** The current content of a root-owned file, or null when it is missing or unreadable. */
+function currentContent(path) {
+  try { return readNoFollow(path, ROOT_FILE_MAX, 'current') } catch { return null }
+}
+
+/**
+ * Bring the root tool, the root units and the /etc/havn settings in line with
+ * the installed release's deploy/root (root's by now): each is written, root
+ * 0644 by temp file and rename, only when its content differs. With
+ * `required`, a file the release lacks is an error (provision); without, it is
+ * skipped (an update from a release that does not ship it). Returns what
+ * changed. Never restarts anything.
+ */
+export function syncRootFiles(target, deps, required = false) {
+  const P = deps.paths
+  const changed = { tool: false, units: [], etc: [] }
+  const put = (name, to) => {
+    const text = readNoFollow(join(target, 'deploy', 'root', name), ROOT_FILE_MAX, `the release has no deploy/root/${name}`)
+    if (text === null) {
+      if (required) throw new Plain(`the release has no deploy/root/${name}`)
+      return false
+    }
+    if (currentContent(to) === text) return false
+    mkdirSync(dirname(to), { recursive: true, mode: 0o755 })
+    installRootFile(to, text, 0o644)
+    return true
+  }
+  changed.tool = put(TOOL_FILE, P.tool)
+  for (const u of ROOT_UNITS) if (put(u, join(P.units, u))) changed.units.push(u)
+  for (const f of ETC_FILES) if (put(f, join(P.etc, f))) changed.etc.push(f)
+  return changed
 }
 
 async function systemctl(args, deps) {
@@ -1451,7 +1508,9 @@ async function provisionLocked(deps) {
   const P = deps.paths
   ensureDir(P.root, 0o755, deps)
   const present = readdirSync(P.root)
-  if (present.length) throw new Plain(`${P.root} is not empty; provision is only for a new box`, present.slice(0, 3).join(', '))
+  if (present.length) {
+    throw new Plain(`${P.root} is not empty; provision is only for a new box. Empty ${P.root} (or recreate the box) and run provision again.`, present.slice(0, 3).join(', '))
+  }
   ensureDir(P.staging, 0o755, deps)
   ensureDir(P.backups, 0o700, deps)
   checkOneDisk(deps)
@@ -1483,7 +1542,8 @@ async function provisionLocked(deps) {
   symlinkSync(P.envFile, join(P.root, '.env'))
 
   ensureDir(P.etc, 0o755, deps)
-  for (const f of ETC_FILES) installRootFile(join(P.etc, f), releaseFile(P.root, f), 0o644)
+  // The tool too: the bootstrap copy may be a release older than the one staged.
+  syncRootFiles(P.root, deps, true)
 
   mkdirSync(dirname(P.sysctl), { recursive: true, mode: 0o755 })
   installRootFile(P.sysctl, PTRACE_SYSCTL, 0o644)
@@ -1491,8 +1551,6 @@ async function provisionLocked(deps) {
   // The file applies at every boot; prove checks the live value.
   if (sc.code !== 0) deps.log(`could not apply ${P.sysctl} now: ${sc.stderr.slice(0, 200)}`)
 
-  mkdirSync(P.units, { recursive: true, mode: 0o755 })
-  for (const u of ROOT_UNITS) installRootFile(join(P.units, u), releaseFile(P.root, u), 0o644)
   await systemctl(['daemon-reload'], deps)
   await systemctl(['enable', 'havn-recover.service'], deps)
   await systemctl(['enable', '--now', 'havn-update.path'], deps)
@@ -1578,6 +1636,21 @@ export function importEnv(depsIn) {
 
 // ---------- CLI ----------
 
+/**
+ * `provision` as the command line sees it: 0 done, EXIT_NOT_READY when the
+ * release is not published yet (cloud-init tries again), 1 for anything else.
+ */
+export async function provisionCli(deps, out = process.stdout, err = process.stderr) {
+  try {
+    const r = await provision(deps)
+    out.write(`Installed Havn ${r.version} in ${(deps?.paths?.root) ?? LOCKED_ROOT}.\n`)
+    return 0
+  } catch (e) {
+    err.write(`havn-root provision: ${e && e.message}\n`)
+    return e instanceof Plain && e.reason === NOT_READY ? EXIT_NOT_READY : 1
+  }
+}
+
 async function main(argv) {
   process.umask(0o022)
   const cmd = argv[0]
@@ -1600,16 +1673,7 @@ async function main(argv) {
     else if (r.restored.length) process.stdout.write(`Put back an unfinished update: ${r.restored.join(', ')}\n`)
     return 0
   }
-  if (cmd === 'provision') {
-    try {
-      const r = await provision()
-      process.stdout.write(`Installed Havn ${r.version} in ${LOCKED_ROOT}.\n`)
-      return 0
-    } catch (err) {
-      process.stderr.write(`havn-root provision: ${err && err.message}\n`)
-      return 1
-    }
-  }
+  if (cmd === 'provision') return provisionCli()
   if (cmd === 'move') {
     process.stderr.write(`havn-root ${cmd}: not in this version yet\n`)
     return 2

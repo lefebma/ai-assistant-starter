@@ -21,12 +21,6 @@ export interface ClientSpec {
   timezone: string
   /** The operator's SSH public key line (authorized_keys format). */
   sshPublicKey: string
-  /**
-   * Not used any more: new boxes install the latest public release (card
-   * #308), so there is no clone to authenticate. Still checked for shape and
-   * never written into the user-data.
-   */
-  githubDeployToken?: string
   /** When set, Tailscale is installed and inbound SSH stays closed. */
   tailscaleAuthKey?: string
   /** owner/name on GitHub. Only the default: the release URL is fixed in the root tool. */
@@ -100,11 +94,6 @@ export function validateSpec(spec: ClientSpec, timezones: string[] = knownTimezo
 
   const keyProblem = validateSshPublicKey(spec.sshPublicKey ?? '')
   if (keyProblem) problems.push(keyProblem)
-
-  const token = spec.githubDeployToken?.trim()
-  if (token && /\s/.test(token)) {
-    problems.push('githubDeployToken must not contain whitespace')
-  }
 
   if (spec.tailscaleAuthKey !== undefined && !/^\S+$/.test(spec.tailscaleAuthKey.trim())) {
     problems.push('tailscaleAuthKey is set but empty or malformed')
@@ -245,6 +234,6 @@ export function providerCommands(outFile: string, hostName: string): string {
   #   instance in BHS, pick Ubuntu 24.04, and paste the contents of
   #   ${outFile} into the cloud-init / post-installation script box.
 
-The rendered file holds the SSH public key plus any deploy token or Tailscale key you gave.
+The rendered file holds the SSH public key plus the Tailscale key, if you gave one.
 Delete it once the server exists: rm ${outFile}`
 }

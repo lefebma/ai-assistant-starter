@@ -166,13 +166,30 @@ describe('setup edge', () => {
   })
   it('hands off through a root path unit watching the marker, not sudo', () => {
     expect(buildHandoffPath('/home/havn/havn')).toContain('PathExists=/home/havn/havn/store/setup-finished')
-    const svc = buildHandoffService()
+    const svc = buildHandoffService('/home/havn/havn')
     expect(svc).toContain('ExecStart=/bin/systemctl disable --now havn-setup.service havn-setup-done.path')
     expect(svc).toContain('ExecStart=/bin/systemctl enable --now havn.service')
     expect(svc).not.toContain('User=')
   })
+  it('leaves the old-layout hand-off exactly as it was: no root tool there', () => {
+    expect(buildHandoffService('/home/havn/havn')).toBe(
+      [
+        '# Written by scripts/hosted/enable-setup.ts. Retires web setup and starts',
+        '# the assistant. Runs as root, triggered only by havn-setup-done.path.',
+        '[Unit]',
+        'Description=Hand a set-up Havn box to the assistant',
+        '',
+        '[Service]',
+        'Type=oneshot',
+        'ExecStart=/bin/systemctl disable --now havn-setup.service havn-setup-done.path',
+        'ExecStart=/bin/systemctl enable --now havn.service',
+        '',
+      ].join('\n')
+    )
+    expect(() => buildHandoffService('/opt/havn; rm -rf /')).toThrow()
+  })
   it('imports setup settings through the root tool before the assistant starts (card #308)', () => {
-    const svc = buildHandoffService()
+    const svc = buildHandoffService('/opt/havn')
     const pre = 'ExecStartPre=/usr/bin/node /usr/local/lib/havn/havn-root.mjs import-env'
     expect(svc.split('\n').filter((l) => l === pre)).toHaveLength(1)
     expect(svc.indexOf(pre)).toBeLessThan(svc.indexOf('ExecStart=/bin/systemctl enable --now havn.service'))

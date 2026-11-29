@@ -14,7 +14,8 @@ import {
   type ClientSpec,
 } from '../src/deploy/cloud-init.js'
 import { parseArgs, resolveSshKey } from '../scripts/make-cloud-init.js'
-import { TARBALL_URL, SHA256_URL } from '../deploy/root/havn-root.mjs'
+import { EXIT_NOT_READY, TARBALL_URL, SHA256_URL } from '../deploy/root/havn-root.mjs'
+import { spawnSync } from 'node:child_process'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEPLOY = join(ROOT, 'deploy')
@@ -29,21 +30,11 @@ const SPEC: ClientSpec = {
   hostName: 'havn-testclient',
   timezone: 'America/Toronto',
   sshPublicKey: FAKE_ED25519,
-  githubDeployToken: 'test-deploy-token-not-real',
 }
 
 describe('validateSpec', () => {
   it('accepts a complete spec', () => {
     expect(validateSpec(SPEC)).toEqual([])
-  })
-
-  it('accepts a missing deploy token (the repo is public; a token is only for a private fork)', () => {
-    expect(validateSpec({ ...SPEC, githubDeployToken: undefined })).toEqual([])
-    expect(validateSpec({ ...SPEC, githubDeployToken: '' })).toEqual([])
-  })
-
-  it('still refuses a deploy token with whitespace in it', () => {
-    expect(validateSpec({ ...SPEC, githubDeployToken: 'ghp_abc def' }).join('\n')).toContain('githubDeployToken')
   })
 
   it('refuses an unknown timezone', () => {
@@ -154,8 +145,7 @@ describe('renderCloudInit', () => {
     expect(rendered.slice(rendered.indexOf('provision.sh'))).not.toMatch(/^\s*systemctl (enable|start) havn/m)
   })
 
-  it('never puts a deploy token or a git clone in the user-data: boxes install the release (card #308)', () => {
-    expect(rendered).not.toContain('test-deploy-token-not-real')
+  it('never puts a git clone or a clone credential in the user-data: boxes install the release (card #308)', () => {
     expect(rendered).not.toContain('x-access-token')
     expect(rendered).not.toMatch(/git clone/)
     expect(rendered).not.toMatch(/runuser -u havn -- git clone/)
@@ -263,9 +253,7 @@ describe('renderCloudInit', () => {
     expect(() => renderCloudInit(cloudInitTemplate, unitTemplate, { ...SPEC, sshPublicKey: '' })).toThrow(
       /refusing to render/
     )
-    expect(() => renderCloudInit(cloudInitTemplate, unitTemplate, { ...SPEC, githubDeployToken: 'a b' })).toThrow(
-      /githubDeployToken/
-    )
+    expect(() => renderCloudInit(cloudInitTemplate, unitTemplate, { ...SPEC, gitRef: 'feature-x' })).toThrow(/gitRef/)
   })
 
   it('refuses when a template placeholder has no value at all', () => {
@@ -326,7 +314,7 @@ describe('the root-owned layout (card #308)', () => {
     expect(script).toMatch(/curl -fsSL "\$REL\/havn-src\.tar\.gz\.sha256" -o/)
     expect(script).toContain('sha256sum -c havn-src.tar.gz.sha256')
     // Checked before anything comes out of the archive.
-    expect(script.indexOf('sha256sum -c')).toBeLessThan(script.indexOf('tar -xzf "$BOOT/havn-src.tar.gz"'))
+    expect(script.indexOf('sha256sum -c')).toBeLessThan(script.indexOf('tar -xzf "$boot/havn-src.tar.gz"'))
     expect(script).toContain('install -m 0644 -o root -g root')
     expect(script).toContain('/usr/local/lib/havn/havn-root.mjs')
   })
@@ -342,17 +330,76 @@ describe('the root-owned layout (card #308)', () => {
     expect(script.match(/havn-root\.mjs provision/g)).toHaveLength(1)
   })
 
-  it('checks the update units and the ptrace setting provision leaves', () => {
+  it('checks the update units, the ptrace setting and the home link provision leaves', () => {
     expect(script).toContain('havn-update.path')
     expect(script).toContain('havn-recover.service')
     expect(script).toContain('ptrace_scope = 1')
+    // A failed ln as havn is only logged by provision; this makes it fail the box.
+    expect(script).toMatch(/^\s*test -L \/home\/havn\/havn \|\| \{ echo [^\n]*; exit 1; \}$/m)
+  })
+
+  describe('retry loop', () => {
+    const start = script.indexOf('provisioned=no')
+    const end = script.indexOf('\n', script.indexOf('[ "$provisioned" = yes ]'))
+    const loop = script.slice(start, end)
+
+    it('retries only the not-ready exit code, 5 tries 60 seconds apart', () => {
+      expect(start).toBeGreaterThan(-1)
+      expect(loop).toContain('for try in 1 2 3 4 5; do')
+      expect(loop).toContain('sleep 60')
+      expect(loop).toContain(`-ne ${EXIT_NOT_READY} ]`)
+      expect(EXIT_NOT_READY).toBe(75)
+      expect(script).toMatch(/fetch_root_tool\(\) \{[\s\S]*sha256sum -c havn-src\.tar\.gz\.sha256\) \|\| \{ rm -rf "\$boot"; return 75; \}/)
+    })
+
+    /** Runs the rendered loop with the download, provision and sleep stubbed. */
+    function runLoop(fetchCodes: number[], provisionCodes: number[]) {
+      const stubs = [
+        'set -euo pipefail',
+        `F=(${fetchCodes.join(' ')}); P=(${provisionCodes.join(' ')}); f=0; p=0; s=0`,
+        'fetch_root_tool() { local c=${F[$f]:-0}; f=$((f+1)); return $c; }',
+        'node() { local c=${P[$p]:-0}; p=$((p+1)); return $c; }',
+        'sleep() { s=$((s+1)); }',
+        'trap \'echo "fetch=$f provision=$p sleeps=$s"\' EXIT',
+        loop,
+      ].join('\n')
+      const r = spawnSync('bash', ['-c', stubs], { encoding: 'utf-8' })
+      return { code: r.status, out: r.stdout }
+    }
+
+    it('gets through after two not-ready answers', () => {
+      const r = runLoop([0, 0, 0], [75, 75, 0])
+      expect(r.code).toBe(0)
+      expect(r.out).toContain('fetch=3 provision=3 sleeps=2')
+    })
+
+    it('retries a failed download too', () => {
+      const r = runLoop([75, 0], [0])
+      expect(r.code).toBe(0)
+      expect(r.out).toContain('fetch=2 provision=1 sleeps=1')
+    })
+
+    it('stops at once on any other failure', () => {
+      const r = runLoop([0], [1])
+      expect(r.code).toBe(1)
+      expect(r.out).toContain('installing the release failed (exit 1)')
+      expect(r.out).toContain('fetch=1 provision=1 sleeps=0')
+    })
+
+    it('gives up after five tries without a sixth sleep', () => {
+      const r = runLoop([75, 75, 75, 75, 75, 75], [])
+      expect(r.code).toBe(1)
+      expect(r.out).toContain('still not ready after 5 tries')
+      expect(r.out).toContain('fetch=5 provision=0 sleeps=4')
+    })
   })
 
   it('builds nothing as havn and runs no app code from a havn-owned tree', () => {
     expect(script).not.toMatch(/runuser -u havn -- git/)
     // Commands only: the swap comment still names npm ci as a memory spike.
     expect(script).not.toMatch(/^\s*[^#\s][^\n]*npm (ci|run build)/m)
-    expect(script).not.toContain('/home/havn/havn')
+    // Only the link check names the old path; nothing runs from inside it.
+    expect(script).not.toMatch(/\/home\/havn\/havn\//)
   })
 })
 
@@ -388,7 +435,6 @@ describe('provider commands', () => {
   it('points provider auth at env vars instead of inline secrets', () => {
     expect(out).toContain('HCLOUD_TOKEN')
     expect(out).toContain('VULTR_API_KEY')
-    expect(out).not.toContain('test-deploy-token-not-real')
   })
 })
 
