@@ -775,6 +775,24 @@ describe('runUpdate', () => {
     expect(existsSync(lock)).toBe(false)
   })
 
+  it('the lock file is never observed empty: it appears with its content', () => {
+    const sys = tmp('havn-sys-')
+    const lock = join(sys, 'run', 'lock')
+    const seen: (string | null)[] = []
+    const link = (from: string, to: string) => {
+      seen.push(existsSync(to) ? readFileSync(to, 'utf-8') : null)
+      linkSync(from, to)
+      seen.push(readFileSync(to, 'utf-8'))
+    }
+    const release = root.takeLock({ paths: { lock }, chown: () => {}, proc: fakeProc({ 111: { start: 'A', uid: 0 } }), selfPid: 111, link })
+    expect(typeof release).toBe('function')
+    const body = `${JSON.stringify({ pid: 111, boot: 'boot-1', start: 'A' })}\n`
+    expect(seen).toEqual([null, body])
+    expect(readdirSync(dirname(lock))).toEqual(['lock'])
+    ;(release as () => void)()
+    expect(existsSync(lock)).toBe(false)
+  })
+
   it('a takeover gate left by a dead process is cleared, and the next attempt goes through', () => {
     const sys = tmp('havn-sys-')
     const lock = join(sys, 'run', 'lock')
@@ -1060,9 +1078,8 @@ describe('swap', () => {
   })
 
   for (const lost of ['empty', 'missing'] as const) {
-    it(`a backup with code and a ${lost} manifest is put back, the new code quarantined (reviewer probe 2)`, () => {
+    it(`a backup with code and a ${lost} manifest is left alone, the live tree unchanged`, () => {
       const box = makeBox()
-      const before = snapshot(box)
       const sys = tmp('havn-sys-')
       const backups = join(sys, 'backups')
       const backup = join(backups, 'v1.92.0-1')
@@ -1070,32 +1087,62 @@ describe('swap', () => {
       expect(() => root.swap(stageTree(), box, backup, {
         chown: () => {},
         writeManifest: (dir: string, m: unknown) => {
-          // Killed while the manifest was being rewritten after the first renames.
-          if (++w === 3) { writeFileSync(join(dir, '.havn-swap.json'), ''); throw new Error('killed mid-write') }
+          // Standing in for disk damage: the record is gone after the first renames.
+          if (++w === 3) { writeFileSync(join(dir, '.havn-swap.json'), ''); throw new Error('damaged') }
           writeFileSync(join(dir, '.havn-swap.json'), JSON.stringify(m))
         },
-      })).toThrow('killed mid-write')
+      })).toThrow('damaged')
       if (lost === 'missing') rmSync(join(backup, '.havn-swap.json'))
-      // The box is mixed: new dist, old everything else.
-      expect(readFileSync(join(box, 'dist', 'src', 'index.js'), 'utf-8')).toBe('// new')
+      const live = snapshot(box)
+      const held = snapshot(backup)
       const logs: string[] = []
-      const deps = recoverDeps(box, sys, { log: (m: string) => logs.push(m), now: () => 77 })
-      const r = root.recover(deps)
-      expect(r.restored).toEqual(['v1.92.0-1'])
-      expect(snapshot(box)).toEqual(before)
-      expect(existsSync(backup)).toBe(false)
-      const q = readdirSync(backups).filter((n) => n.startsWith('quarantine-'))
-      expect(q).toHaveLength(1)
-      expect(readFileSync(join(backups, q[0], 'dist', 'src', 'index.js'), 'utf-8')).toBe('// new')
-      expect(logs.some((l) => /record is lost/.test(l))).toBe(true)
-      expect(JSON.parse(readFileSync(join(sys, 'status.json'), 'utf-8'))).toEqual({
-        state: 'failed', from: '1.92.0', reason: 'an earlier update was interrupted; restored v1.92.0', at: 77,
-      })
-      // A later recover leaves the quarantine folder alone.
-      expect(root.recover(deps).restored).toEqual([])
-      expect(snapshot(box)).toEqual(before)
+      const r = root.recover(recoverDeps(box, sys, { log: (m: string) => logs.push(m) }))
+      expect(r.restored).toEqual([])
+      expect(snapshot(box)).toEqual(live)
+      expect(snapshot(backup)).toEqual(held)
+      expect(readdirSync(backups)).toEqual(['v1.92.0-1'])
+      expect(logs).toEqual(['Backup v1.92.0-1 has no readable record; leaving it alone.'])
+      expect(existsSync(join(sys, 'status.json'))).toBe(false)
     })
   }
+
+  it('a complete swap whose manifest was deleted: recover changes nothing (reviewer probe t3 B)', () => {
+    const box = makeBox()
+    const sys = tmp('havn-sys-')
+    const backup = join(sys, 'backups', 'v1.92.0-1000')
+    root.swap(stageTree(), box, backup, { chown: () => {} })
+    rmSync(join(backup, '.havn-swap.json'))
+    const live = snapshot(box)
+    const held = snapshot(backup)
+    const r = root.recover(recoverDeps(box, sys))
+    expect(r).toEqual({ busy: false, restored: [] })
+    expect(readFileSync(join(box, 'dist', 'src', 'index.js'), 'utf-8')).toBe('// new')
+    expect(snapshot(box)).toEqual(live)
+    expect(snapshot(backup)).toEqual(held)
+    expect(existsSync(join(sys, 'status.json'))).toBe(false)
+  })
+
+  it('prune keeps backups that hold code without a readable record', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    mkdirSync(h.paths.backups, { recursive: true })
+    for (const [n, man] of [['v1.80.0-10', ''], ['v1.81.0-20', null], ['v1.82.0-30', 'none']] as const) {
+      mkdirSync(join(h.paths.backups, n, 'dist'), { recursive: true })
+      writeFileSync(join(h.paths.backups, n, 'dist', 'x'), 'old')
+      if (man !== null && man !== 'none') writeFileSync(join(h.paths.backups, n, '.havn-swap.json'), man)
+    }
+    // Record-less folders with no code in them are still fair game (two newest kept).
+    mkdirSync(join(h.paths.backups, 'v1.79.0-5'))
+    mkdirSync(join(h.paths.backups, 'v1.78.0-4'))
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'updated' })
+    const left = readdirSync(h.paths.backups).sort()
+    for (const n of ['v1.80.0-10', 'v1.81.0-20', 'v1.82.0-30']) {
+      expect(left).toContain(n)
+      expect(readFileSync(join(h.paths.backups, n, 'dist', 'x'), 'utf-8')).toBe('old')
+    }
+    expect(left).toContain('v1.79.0-5')
+    expect(left).not.toContain('v1.78.0-4')
+  })
 
   it('restore never deletes old code the manifest failed to record', () => {
     const box = makeBox()

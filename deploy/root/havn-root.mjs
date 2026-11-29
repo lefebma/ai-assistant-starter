@@ -20,10 +20,10 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   closeSync, constants as FS, fchmodSync, fchownSync, fstatSync, fsyncSync, lchownSync,
-  lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync,
+  linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync,
   realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeSync,
 } from 'node:fs'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 // ---------- Constants. Copied from src/hosted/layout.ts (this file cannot
@@ -649,15 +649,23 @@ function lockIsLive(l, deps) {
   return deps.proc.ownerUid(l.pid) === 0
 }
 
-/** Create `path` with O_EXCL holding `body`; false when it already exists. */
-function createExclusive(path, body) {
+/**
+ * Create `path` holding `body`; false when it already exists. The content is
+ * written to a temp file in the same folder first and hard-linked into place
+ * (link fails with EEXIST just as O_EXCL does), so `path` never exists empty.
+ */
+function createExclusive(path, body, deps) {
+  const tmp = `${path}.${selfPid(deps)}.new`
+  unlinkQuiet(tmp)
+  writeNoFollow(tmp, body, 0o644)
   try {
-    const fd = openSync(path, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o644)
-    try { writeSync(fd, body) } finally { closeSync(fd) }
+    ;(deps.link ?? linkSync)(tmp, path)
     return true
   } catch (err) {
     if (err && err.code === 'EEXIST') return false
     throw err
+  } finally {
+    unlinkQuiet(tmp)
   }
 }
 
@@ -665,7 +673,7 @@ function createExclusive(path, body) {
  * One root step at a time. The lock lives in /run/havn-update (tmpfs, so a
  * reboot clears it) and records pid, boot id and process start time.
  *
- * Taking over a stale lock goes through a second O_EXCL file,
+ * Taking over a stale lock goes through a second exclusive file,
  * lock.takeover, so only one process at a time may replace it: the holder
  * re-checks the lock, writes a new one under a temp name, renames it over
  * and reads it back, then removes lock.takeover. A lock.takeover left by a
@@ -680,11 +688,11 @@ export function takeLock(deps) {
   const release = () => {
     try { if (sameLock(readLock(path), mine)) unlinkSync(path) } catch { /* a later run sees it stale */ }
   }
-  if (createExclusive(path, body)) return release
+  if (createExclusive(path, body, deps)) return release
   if (lockIsLive(readLock(path), deps)) return null
 
   const gate = `${path}.takeover`
-  if (!createExclusive(gate, body)) {
+  if (!createExclusive(gate, body, deps)) {
     if (!lockIsLive(readLock(gate), deps)) unlinkQuiet(gate)
     return null
   }
@@ -1041,37 +1049,24 @@ export function restore(target, backupDir, depsIn) {
   rmSync(backupDir, { recursive: true, force: true })
 }
 
-/**
- * A backup that holds code but has no readable manifest: the swap's record
- * was lost, so what moved in is unknown. Every code name the backup holds
- * goes back; whatever the target has under those names is moved aside into
- * a quarantine folder under the backups folder (never deleted). Returns the
- * version now in place, or '' when none is readable.
- */
-function restoreOrphan(target, backupDir, held, deps) {
-  const version = readVersion(backupDir)
-  const quarantine = join(dirname(backupDir), `quarantine-${deps.now()}-${basename(backupDir)}`)
-  mkdirSync(quarantine, { recursive: true, mode: 0o700 })
-  for (const p of held) {
-    if (exists(join(target, p))) renameSync(join(target, p), join(quarantine, p))
-    renameSync(join(backupDir, p), join(target, p))
-  }
-  rmSync(backupDir, { recursive: true, force: true })
-  // VERSION moves last, so a backup without it means the target kept the old one.
-  return version || readVersion(target)
-}
+/** The code names a backup folder holds. */
+const heldCode = (dir) => CODE_PATHS.filter((p) => exists(join(dir, p)))
 
 /**
  * Every backup whose swap or rollback never finished, restored. Only folders
- * named like a backup (v<version>-<ms>) are looked at, so quarantine folders
- * are left alone. Returns the ones put back and the reasons to report.
+ * named like a backup (v<version>-<ms>) are looked at. Returns the ones put
+ * back.
+ *
+ * A backup that holds code but has no readable manifest is left alone: swap
+ * writes the manifest atomically before its first rename, so no crash of this
+ * tool leaves that state, only disk damage or hand edits, and the live code is
+ * most likely fine. Putting the backup back would roll a healthy box back.
  */
 function recoverInterrupted(deps) {
   const P = deps.paths
   let names = []
-  try { names = readdirSync(P.backups) } catch { return { restored: [], notes: [] } }
-  const restored = []
-  const notes = []
+  try { names = readdirSync(P.backups) } catch { return [] }
+  const done = []
   for (const n of names) {
     if (!BACKUP_NAME.test(n)) continue
     const dir = join(P.backups, n)
@@ -1082,29 +1077,19 @@ function recoverInterrupted(deps) {
     }
     const m = readManifest(dir)
     if (!m) {
-      const held = CODE_PATHS.filter((p) => exists(join(dir, p)))
-      // Nothing moved yet (swap writes the plan before the first rename).
-      if (!held.length) continue
-      deps.log(`an earlier update was interrupted and its record is lost; putting back ${n} (${held.join(', ')})`)
-      try {
-        const v = restoreOrphan(P.root, dir, held, deps)
-        restored.push(n)
-        notes.push(`an earlier update was interrupted; restored ${v ? `v${v}` : 'the previous version'}`)
-      } catch (err) {
-        deps.log(`could not put back ${n}: ${err && err.message}`)
-      }
+      if (heldCode(dir).length) deps.log(`Backup ${n} has no readable record; leaving it alone.`)
       continue
     }
     if (m.complete === true && m.restoring !== true) continue
     deps.log(`putting back an update that did not finish: ${n}`)
     try {
       deps.restore(P.root, dir, deps)
-      restored.push(n)
+      done.push(n)
     } catch (err) {
       deps.log(`could not put back ${n}: ${err && err.message}`)
     }
   }
-  return { restored, notes }
+  return done
 }
 
 function readStatusFile(path) {
@@ -1134,11 +1119,9 @@ export function recover(depsIn) {
 
 function recoverLocked(deps) {
   const P = deps.paths
-  const { restored, notes } = recoverInterrupted(deps)
+  const restored = recoverInterrupted(deps)
   const st = readStatusFile(P.status)
-  if (notes.length) {
-    writeStatus({ state: 'failed', from: readVersion(P.root), reason: notes[0], at: deps.now() }, P.status)
-  } else if (st && st.state === 'running') {
+  if (st && st.state === 'running') {
     writeStatus({ state: 'failed', from: readVersion(P.root), reason: 'the update was interrupted', at: deps.now() }, P.status)
   }
   return restored
@@ -1151,9 +1134,13 @@ function pruneBackups(dir, keep, deps) {
     .map((n) => ({ n, m: BACKUP_NAME.exec(n) }))
     .filter((e) => e.m)
     // Never one a swap or rollback has not finished with: recover needs it.
+    // Never one holding code without a readable record either: it may be
+    // someone's only copy.
     .filter((e) => {
-      const man = readManifest(join(dir, e.n))
-      return !man || (man.complete === true && man.restoring !== true)
+      const at = join(dir, e.n)
+      const man = readManifest(at)
+      if (!man) return heldCode(at).length === 0
+      return man.complete === true && man.restoring !== true
     })
     .sort((a, b) => Number(b.m[2]) - Number(a.m[2]))
   for (const e of found.slice(keep)) {
