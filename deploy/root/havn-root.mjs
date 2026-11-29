@@ -346,8 +346,10 @@ export function filterEnv(text) {
  * Existing allowed lines keep their place (comments are dropped); a key setup also has
  * takes setup's value; new keys go at the end. An existing key that is not
  * allowed is dropped, so one planted before this release does not survive.
+ * The names of dropped KEY= lines (or `line N` for anything else that is not
+ * blank) go into `dropped`, never their values.
  */
-function mergeEnv(existing, incoming) {
+function mergeEnv(existing, incoming, dropped = []) {
   const add = new Map()
   for (const line of incoming.split('\n')) {
     if (!line) continue
@@ -356,11 +358,16 @@ function mergeEnv(existing, incoming) {
   const out = []
   const lines = existing.split('\n')
   if (lines.length && lines[lines.length - 1] === '') lines.pop()
-  for (const raw of lines) {
+  for (const [i, raw] of lines.entries()) {
     const line = stripCr(raw)
     // Only allowed KEY=value lines survive: no comments or blank lines, so
     // nothing can hide a line break that systemd would read and we did not.
-    if (!envLineAllowed(line)) continue
+    if (!envLineAllowed(line)) {
+      const eq = line.indexOf('=')
+      if (eq > 0 && ENV_KEY.test(line.slice(0, eq))) dropped.push(line.slice(0, eq))
+      else if (line.trim() && !line.startsWith('#')) dropped.push(`line ${i + 1}`)
+      continue
+    }
     const key = line.slice(0, line.indexOf('='))
     if (add.has(key)) {
       out.push(add.get(key))
@@ -1794,7 +1801,9 @@ export function importEnv(depsIn) {
 
   const incoming = filterSetupEnv(text)
   const existing = readNoFollow(envFile, 1024 * 1024, `${envFile} is not a plain file`) ?? ''
-  const merged = mergeEnv(existing, incoming)
+  const dropped = []
+  const merged = mergeEnv(existing, incoming, dropped)
+  if (dropped.length) deps.log(`dropped from ${envFile}: ${dropped.join(', ')}`)
 
   installEnvFile(envFile, merged, havn.gid, deps)
   writeImportedMarker(deps)
@@ -1838,12 +1847,13 @@ const MAX_ENV_SET_BYTES = 64 * 1024
  * the app read the same way), but a refusal here is loud: the operator asked
  * for this setting by name.
  */
-function envSetRefusal(line) {
+function envSetRefusal(line, n) {
   const eq = line.indexOf('=')
-  if (eq <= 0) return { key: line.slice(0, 40), why: 'not KEY=value' }
-  const key = line.slice(0, eq)
-  if (!envKeyAllowed(key)) return { key, why: 'not a setting havn.env may hold' }
-  if (UNSAFE_VALUE.test(line.slice(eq + 1))) return { key, why: 'its value has a quote, a backslash or a control character' }
+  // Never the text of a line without `=`: it may be a value that lost its key.
+  if (eq <= 0) return `line ${n} (not KEY=value)`
+  const key = showName(line.slice(0, eq))
+  if (!envKeyAllowed(line.slice(0, eq))) return `${key} (not a setting havn.env may hold)`
+  if (UNSAFE_VALUE.test(line.slice(eq + 1))) return `${key} (its value has a quote, a backslash or a control character)`
   return null
 }
 
@@ -1854,28 +1864,31 @@ function envSetRefusal(line) {
  * a refusal names the key, never the value. Existing lines keep their place
  * (mergeEnv), the file stays root:havn 0640, and it is written whole under
  * the update lock. The file must already exist: before setup has run, web
- * setup refuses a box that has one. Returns the keys set.
+ * setup refuses a box that has one. Returns the keys set and the names of
+ * existing lines mergeEnv dropped.
  */
 export function envSet(lines, depsIn) {
   const deps = resolveDeps(depsIn)
   if ((deps.uid ?? process.getuid?.()) !== 0) throw new Plain('run env-set as root')
-  const given = lines.map(stripCr).filter((l) => l !== '')
+  const numbered = lines.map((l, i) => [stripCr(l), i + 1]).filter(([l]) => l !== '')
+  const given = numbered.map(([l]) => l)
   if (!given.length) throw new Plain('no settings given; pass KEY=value on the command line or on stdin')
-  const bad = given.map(envSetRefusal).filter(Boolean)
-  if (bad.length) throw new Plain(`refused: ${bad.map((b) => `${showName(b.key)} (${b.why})`).join(', ')}; nothing was changed`)
+  const bad = numbered.map(([l, n]) => envSetRefusal(l, n)).filter(Boolean)
+  if (bad.length) throw new Plain(`refused: ${bad.join(', ')}; nothing was changed`)
 
   const release = takeLock(deps)
   if (!release) throw new Plain(ENV_SET_BUSY)
+  const dropped = []
   try {
     const { envFile } = deps.paths
     const existing = readNoFollow(envFile, 1024 * 1024, `${envFile} is not a plain file`)
     if (existing === null) throw new Plain(`${envFile} does not exist yet; finish setup first`)
     const incoming = given.map((l) => `${l}\n`).join('')
-    installEnvFile(envFile, mergeEnv(existing, incoming), deps.lookup(APP_USER).gid, deps)
+    installEnvFile(envFile, mergeEnv(existing, incoming, dropped), deps.lookup(APP_USER).gid, deps)
   } finally {
     release()
   }
-  return [...new Set(given.map((l) => l.slice(0, l.indexOf('='))))]
+  return { set: [...new Set(given.map((l) => l.slice(0, l.indexOf('='))))], dropped }
 }
 
 /**
@@ -1887,8 +1900,10 @@ export async function envSetCli(depsIn, argv = [], stdinText = '', out = process
   try {
     if (stdinText.length > MAX_ENV_SET_BYTES) throw new Plain('too much on stdin')
     const lines = argv.length ? argv : stdinText.split('\n')
-    const keys = envSet(lines, depsIn)
-    out.write(`Set ${keys.join(', ')} in ${(depsIn?.paths?.envFile) ?? HAVN_ENV_FILE}. Restart havn to apply.\n`)
+    const r = envSet(lines, depsIn)
+    const file = (depsIn?.paths?.envFile) ?? HAVN_ENV_FILE
+    out.write(`Set ${r.set.join(', ')} in ${file}. Restart havn to apply.\n`)
+    if (r.dropped.length) out.write(`Dropped from ${file} (not allowed there): ${r.dropped.join(', ')}\n`)
     return 0
   } catch (e) {
     err.write(`havn-root env-set: ${e && e.message}\n`)

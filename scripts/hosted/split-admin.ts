@@ -63,7 +63,7 @@ echo "havn-admin ready"
 `
 }
 
-const STAGE3 = `set -euo pipefail
+export const STAGE3 = `set -euo pipefail
 NARROW='havn ALL=(root) NOPASSWD: /usr/bin/systemctl restart havn, /usr/bin/systemctl start havn, /usr/bin/systemctl stop havn, /usr/bin/systemctl enable --now havn'
 backup=/root/sudoers-backup-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$backup"
@@ -90,7 +90,9 @@ visudo -cq || { restore; exit 1; }
 echo "backup: $backup"
 `
 
-function ssh(user: string, host: string, command: string, stdin?: string, quiet = false): { ok: boolean; out: string } {
+export type Ssh = (user: string, host: string, command: string, stdin?: string, quiet?: boolean) => { ok: boolean; out: string }
+
+const realSsh: Ssh = (user, host, command, stdin, quiet = false) => {
   const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', `${user}@${host}`, command], {
     input: stdin,
     encoding: 'utf-8',
@@ -99,12 +101,64 @@ function ssh(user: string, host: string, command: string, stdin?: string, quiet 
   return { ok: r.status === 0, out: r.stdout ?? '' }
 }
 
-function fail(msg: string): never {
-  console.error(msg)
-  process.exit(1)
-}
+/** What havn-admin's authorized_keys must hold, byte for byte: the operator key and a newline. */
+export const expectedAdminKeys = (pubkey: string) => `${pubkey.trim()}\n`
 
 const USAGE = 'Usage: npm run split-admin -- <ip-or-host> --ssh-key <key-or-.pub-path>'
+
+export interface Io { log: (m: string) => void; error: (m: string) => void; write: (s: string) => void }
+
+/** The whole run. Returns the exit code. */
+export function splitAdmin(host: string, pubkey: string, ssh: Ssh = realSsh, io: Io = { log: console.log, error: console.error, write: (s) => process.stdout.write(s) }): number {
+  const fail = (msg: string) => { io.error(msg); return 1 }
+  let script: string
+  try {
+    script = stage1(pubkey)
+  } catch (err) {
+    return fail(`${(err as Error).message}\n${USAGE}`)
+  }
+
+  io.log(`== 1. create havn-admin on ${host}`)
+  // Stage 1 runs through havn's current sudo. A re-run on a box that is
+  // already split has no such sudo, so go straight to the check.
+  if (ssh('havn', host, 'sudo -n true', undefined, true).ok) {
+    const s1 = ssh('havn', host, 'sudo -n bash -s', script)
+    io.write(s1.out)
+    if (!s1.ok) return fail('Creating havn-admin failed. Nothing about havn was changed.')
+  } else {
+    io.log('havn has no general sudo here; checking the existing havn-admin')
+  }
+
+  io.log('== 2. check havn-admin can log in and use sudo')
+  if (!ssh('havn-admin', host, 'sudo -n true').ok) {
+    return fail(`havn-admin cannot sudo on ${host}. Stopped before touching havn's sudo.`)
+  }
+  // Read back through havn-admin itself, also on a re-run that skipped stage 1:
+  // its keys must be exactly the operator's, and nothing copied from havn.
+  const keys = ssh('havn-admin', host, 'cat ~/.ssh/authorized_keys')
+  if (!keys.ok || keys.out !== expectedAdminKeys(pubkey)) {
+    return fail(`havn-admin's authorized_keys on ${host} is not exactly the key you gave. Stopped before touching havn's sudo. Check /home/havn-admin/.ssh/authorized_keys by hand.`)
+  }
+  io.log('havn-admin key verified.')
+
+  io.log("== 3. narrow havn's sudo")
+  const s3 = ssh('havn-admin', host, 'sudo -n bash -s', STAGE3)
+  io.write(s3.out)
+  if (!s3.ok) return fail('Narrowing failed; the stage restored the sudoers backup it took.')
+
+  io.log('== 4. verify')
+  if (!ssh('havn-admin', host, 'sudo -n true').ok) return fail(`havn-admin lost sudo on ${host}. Fix from the provider console.`)
+  io.log('havn-admin: root ok')
+  if (ssh('havn', host, 'sudo -n true', undefined, true).ok) {
+    return fail(`havn still has general sudo on ${host}. Check /etc/sudoers.d by hand.`)
+  }
+  io.log('havn: general sudo gone')
+  const list = ssh('havn', host, 'sudo -n -l').out
+  const at = list.indexOf('may run')
+  io.log(at >= 0 ? list.slice(list.lastIndexOf('\n', at) + 1).trimEnd() : list.trimEnd())
+  io.log(`Done. Root work on ${host} now goes through havn-admin@${host}.`)
+  return 0
+}
 
 export function main(argv: string[]): void {
   const host = argv[0]
@@ -113,47 +167,7 @@ export function main(argv: string[]): void {
     console.error(USAGE)
     process.exit(2)
   }
-  let script: string
-  try {
-    script = stage1(resolveSshKey(argv[i + 1], (p) => readFileSync(p, 'utf-8'), existsSync))
-  } catch (err) {
-    console.error(`${(err as Error).message}\n${USAGE}`)
-    process.exit(2)
-  }
-
-  console.log(`== 1. create havn-admin on ${host}`)
-  // Stage 1 runs through havn's current sudo. A re-run on a box that is
-  // already split has no such sudo, so go straight to the check.
-  if (ssh('havn', host, 'sudo -n true', undefined, true).ok) {
-    const s1 = ssh('havn', host, 'sudo -n bash -s', script)
-    process.stdout.write(s1.out)
-    if (!s1.ok) fail('Creating havn-admin failed. Nothing about havn was changed.')
-  } else {
-    console.log('havn has no general sudo here; checking the existing havn-admin')
-  }
-
-  console.log('== 2. check havn-admin can log in and use sudo')
-  if (!ssh('havn-admin', host, 'sudo -n true').ok) {
-    fail(`havn-admin cannot sudo on ${host}. Stopped before touching havn's sudo.`)
-  }
-  console.log('ok')
-
-  console.log("== 3. narrow havn's sudo")
-  const s3 = ssh('havn-admin', host, 'sudo -n bash -s', STAGE3)
-  process.stdout.write(s3.out)
-  if (!s3.ok) fail('Narrowing failed; the stage restored the sudoers backup it took.')
-
-  console.log('== 4. verify')
-  if (!ssh('havn-admin', host, 'sudo -n true').ok) fail(`havn-admin lost sudo on ${host}. Fix from the provider console.`)
-  console.log('havn-admin: root ok')
-  if (ssh('havn', host, 'sudo -n true', undefined, true).ok) {
-    fail(`havn still has general sudo on ${host}. Check /etc/sudoers.d by hand.`)
-  }
-  console.log('havn: general sudo gone')
-  const list = ssh('havn', host, 'sudo -n -l').out
-  const at = list.indexOf('may run')
-  console.log(at >= 0 ? list.slice(list.lastIndexOf('\n', at) + 1).trimEnd() : list.trimEnd())
-  console.log(`Done. Root work on ${host} now goes through havn-admin@${host}.`)
+  process.exit(splitAdmin(host, resolveSshKey(argv[i + 1], (p) => readFileSync(p, 'utf-8'), existsSync)))
 }
 
 if (process.argv[1]?.match(/split-admin\.(ts|js)$/)) main(process.argv.slice(2))

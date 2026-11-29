@@ -103,7 +103,8 @@ in [SETUP-GUIDE.md § Connect Email](SETUP-GUIDE.md#step-2-connect-email).
 # havn has no ssh login (card #308): copy in as havn-admin, then work as havn.
 scp <secrets-folder>/havn-google-oauth-client.json havn-admin@<client-ip>:/tmp/
 ssh havn-admin@<client-ip>
-sudo install -o havn -g havn -m 0600 /tmp/havn-google-oauth-client.json /home/havn/ && rm /tmp/havn-google-oauth-client.json
+# havn writes the copy in its own home (root never writes there); your shell reads the file.
+sudo -u havn -H sh -c 'umask 077 && cat > ~/havn-google-oauth-client.json' < /tmp/havn-google-oauth-client.json && rm /tmp/havn-google-oauth-client.json
 sudo -u havn -H bash && cd ~
 gog auth credentials set ~/havn-google-oauth-client.json
 rm ~/havn-google-oauth-client.json      # don't leave the raw secret on disk

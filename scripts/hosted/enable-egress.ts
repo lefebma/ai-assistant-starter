@@ -152,12 +152,15 @@ export const UNIT_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbi
 /** What a backup can hold from the app (CODE_PATHS in deploy/root/havn-root.mjs; a test keeps them equal). */
 export const BACKUP_CODE_PATHS = ['dist', 'node_modules', 'src', 'scripts', 'public', 'templates', 'docs', 'deploy', 'package.json', 'package-lock.json', 'tsconfig.json', 'VERSION', '.npmrc', '.mcp.json', '.claude', 'CHANGELOG.md', 'README.md', 'LICENSE', 'bin']
 
-export interface LayoutPaths { root: string; etc: string; staging: string; backups: string }
-export const LAYOUT_PATHS: LayoutPaths = { root: '/opt/havn', etc: '/etc/havn', staging: '/var/lib/havn-update', backups: '/var/backups/havn' }
+export interface LayoutPaths { root: string; etc: string; staging: string; backups: string; proc: string }
+export const LAYOUT_PATHS: LayoutPaths = { root: '/opt/havn', etc: '/etc/havn', staging: '/var/lib/havn-update', backups: '/var/backups/havn', proc: '/proc' }
 
 /**
- * Card #308: the root-owned layout, appended to PROVE. Only on a box that
- * runs from /opt/havn; anywhere else it says so and the old checks stand.
+ * Card #308: the root-owned layout, appended to PROVE. Whether the box has
+ * moved is read from root-owned state only (ruling R30): /opt/havn/dist a
+ * directory of root's, /etc/havn/havn.env a regular file of root's, and the
+ * unit's WorkingDirectory. None of the three: not moved, the old checks
+ * stand. All three: the checks below. Any mix fails as partly moved.
  * Needs PROVE's `inside` and `$H`: as havn inside the tools cgroup (as a tool
  * would be), every write into the app, its settings or the tree itself must
  * be refused, and the owner's own files must stay writable. A write that gets
@@ -167,13 +170,22 @@ export const LAYOUT_PATHS: LayoutPaths = { root: '/opt/havn', etc: '/etc/havn', 
  * /home/havn as root: it only tests, stats and reads links there.
  */
 export function layoutProve(p: LayoutPaths = LAYOUT_PATHS): string {
-  const { root: R, etc: E, staging: S, backups: B } = p
+  const { root: R, etc: E, staging: S, backups: B, proc: P } = p
   return `# --- Card #308: the root-owned layout ---
-if [ ! -d ${R}/dist ]; then echo "Not moved to /opt/havn yet."; exit 0; fi
+export LC_ALL=C
+lk_dist=$(stat -c '%u %F' -- ${R}/dist 2>/dev/null || true)
+lk_env=$(stat -c '%u %F' -- ${E}/havn.env 2>/dev/null || true)
+lk_wd=$(systemctl show havn -p WorkingDirectory --value 2>/dev/null || true)
+n_moved=0
+[ "$lk_dist" = "0 directory" ] && n_moved=$((n_moved + 1))
+case "$lk_env" in "0 regular file"|"0 regular empty file") n_moved=$((n_moved + 1)) ;; esac
+[ "$lk_wd" = ${R} ] && n_moved=$((n_moved + 1))
+if [ "$n_moved" = 0 ]; then echo "Not moved to /opt/havn yet."; exit 0; fi
+if [ "$n_moved" != 3 ]; then echo "Partly moved: ${R}/dist is \${lk_dist:-missing}, ${E}/havn.env is \${lk_env:-missing}, havn.service runs from \${lk_wd:-nowhere} (BAD STATE: all three must be root's /opt/havn layout; a new box before setup has no havn.env yet)"; exit 1; fi
 # As havn inside the tools cgroup, as a tool would be. Each must be refused.
 denied() { if inside $H sh -c "$2" sh "\${3:-}" "\${4:-}" 2>/dev/null; then echo "inside, $1: DONE (BAD STATE: a tool can change the app or its settings)"; return 1; else echo "inside, $1: refused"; fi; }
 denied "writing ${R}/dist/src/index.js" ': >> "$1"' ${R}/dist/src/index.js || exit 1
-denied "writing ${R}/node_modules/x" ': >> "$1"' ${R}/node_modules/x || exit 1
+denied "creating ${R}/node_modules/x" ': >> "$1" || exit 1; rm -f -- "$1"; exit 0' ${R}/node_modules/x || exit 1
 denied "writing ${R}/.env" ': >> "$1"' ${R}/.env || exit 1
 denied "writing ${E}/havn.env" ': >> "$1"' ${E}/havn.env || exit 1
 denied "writing ${R}/bin/gog" ': >> "$1"' ${R}/bin/gog || exit 1
@@ -181,8 +193,8 @@ denied "writing ${E}/gitconfig" ': >> "$1"' ${E}/gitconfig || exit 1
 # The link is replaced by one to the same place, so a refusal that fails changes nothing.
 PT=$(readlink ${R}/PROFILE.md 2>/dev/null || true)
 denied "relinking ${R}/PROFILE.md (ln -sfn)" 'ln -sfn -- "$2" "$1"' ${R}/PROFILE.md "\${PT:-owner/PROFILE.md}" || exit 1
-denied "renaming ${R}/dist" 'mv -- "$1" "$2" || exit 1; mv -- "$2" "$1"' ${R}/dist ${R}/d2 || exit 1
-denied "creating ${R}/x" 'touch -- "$1"' ${R}/x || exit 1
+denied "renaming ${R}/dist" 'mv -T -- "$1" "$2" || exit 1; mv -T -- "$2" "$1"; exit 0' ${R}/dist ${R}/d2 || exit 1
+denied "creating ${R}/x" 'touch -- "$1" || exit 1; rm -f -- "$1"; exit 0' ${R}/x || exit 1
 # The owner's files stay theirs: a scratch file in owner/, and PROFILE.md opened for append with nothing written.
 if inside $H sh -c 't="$1/.havn-prove-$$"; : > "$t" && rm -f -- "$t" && { [ ! -e "$1/PROFILE.md" ] || : >> "$1/PROFILE.md"; }' sh ${R}/owner 2>/dev/null; then echo "inside, the owner's files (${R}/owner/PROFILE.md): writable"; else echo "inside, the owner's files (${R}/owner/PROFILE.md): NOT WRITABLE (the owner cannot edit them)"; exit 1; fi
 # As root: what the layout relies on. Captured, then checked; no pipes.
@@ -190,6 +202,12 @@ ps=$(sysctl -n kernel.yama.ptrace_scope 2>/dev/null || true)
 case "$ps" in 1|2|3) echo "ptrace: kernel.yama.ptrace_scope=$ps (only a parent may trace)" ;; *) echo "ptrace: kernel.yama.ptrace_scope=\${ps:-unset} (BAD STATE: one tool could read another's memory)"; exit 1 ;; esac
 v=$(systemctl show havn -p Environment --value 2>/dev/null || true)
 case " $v " in *" PATH=${UNIT_PATH} "*) echo "havn.service: fixed PATH" ;; *) echo "havn.service: PATH is not ${UNIT_PATH} (BAD STATE)"; exit 1 ;; esac
+# What the running assistant really got, after every EnvironmentFile.
+pid=$(systemctl show havn -p MainPID --value 2>/dev/null || true)
+case "$pid" in ''|0|*[!0-9]*) echo "havn is not running, so its live environment cannot be checked: start it and prove again"; exit 1 ;; esac
+pe=$(tr '\\0' '\\n' < ${P}/$pid/environ 2>/dev/null || true)
+if grep -qx "PATH=${UNIT_PATH}" <<<"$pe"; then echo "the running assistant: fixed PATH"; else echo "the running assistant: PATH is not ${UNIT_PATH} (BAD STATE)"; exit 1; fi
+if grep -qE '^(NODE_[A-Z0-9_]*|LD_[A-Z0-9_]*)=' <<<"$pe"; then echo "the running assistant: has NODE_ or LD_ settings (BAD STATE)"; exit 1; else echo "the running assistant: no NODE_ or LD_ settings"; fi
 for k in StandardOutput StandardError; do
   v=$(systemctl show havn -p "$k" --value 2>/dev/null || true)
   case "$v" in journal*) echo "havn.service: $k=$v" ;; *) echo "havn.service: $k=$v (BAD STATE: not the journal)"; exit 1 ;; esac
@@ -208,8 +226,19 @@ for f in $ef; do
 done
 set +f
 [ "$n" -gt 0 ] || { echo "havn.service: no EnvironmentFile (BAD STATE)"; exit 1; }
-wd=$(systemctl show havn -p WorkingDirectory --value 2>/dev/null || true)
-if [ "$wd" = ${R} ]; then echo "havn.service: runs from ${R}"; else echo "havn.service: runs from \${wd:-nowhere}, not ${R} (BAD STATE)"; exit 1; fi
+# havn.env and every EnvironmentFile: nobody but root may write it, and it sets nothing that decides what runs.
+set -f
+for f in ${E}/havn.env $ef; do
+  case "$f" in /*) ;; *) continue ;; esac
+  m=$(stat -c %a -- "$f" 2>/dev/null || true)
+  case "$m" in ''|*[!0-7]*) echo "$f: cannot read its mode (BAD STATE)"; exit 1 ;; esac
+  if [ $((8#$m & 8#022)) != 0 ]; then echo "$f: mode $m, group or others can write it (BAD STATE)"; exit 1; fi
+  c=$(cat -- "$f" 2>/dev/null || true)
+  if grep -qE '^(PATH|HOME)=|^(NODE_|LD_)' <<<"$c"; then echo "$f: sets PATH, HOME, NODE_ or LD_ (BAD STATE)"; exit 1; fi
+  echo "$f: mode $m, no PATH, HOME, NODE_ or LD_ settings"
+done
+set +f
+echo "havn.service: runs from ${R}"
 if systemctl is-active -q havn-update.path; then echo "havn-update.path: active"; else echo "havn-update.path: not active, so /update does nothing (systemctl enable --now havn-update.path)"; exit 1; fi
 if systemctl is-enabled -q havn-recover.service; then echo "havn-recover.service: enabled"; else echo "havn-recover.service: not enabled, so a crash mid-update is not put back at boot (systemctl enable havn-recover.service)"; exit 1; fi
 d1=$(stat -c %d -- ${R} 2>/dev/null || true)

@@ -229,7 +229,7 @@ export async function preflight(spec: ProvisionSpec, deps: ProvisionDeps): Promi
  * script itself refuses a tree the assistant could write.
  */
 export function enableSetupCommand(address: string): string {
-  return `sudo sh -c 'cd ${DEFAULT_INSTALL_DIR} && node dist/scripts/hosted/enable-setup.js ${address}'`
+  return `sudo node ${DEFAULT_INSTALL_DIR}/dist/scripts/hosted/enable-setup.js ${address}`
 }
 
 export async function provision(spec: ProvisionSpec, deps: ProvisionDeps): Promise<ProvisionResult> {

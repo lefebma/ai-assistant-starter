@@ -416,6 +416,15 @@ describe('maps-token on the locked layout (card #308)', () => {
     expect(r.rootScripts).toEqual([LAYOUT_PROBE])
   })
 
+  it('refuses a URL or token that is not a plain one, before writing anything', async () => {
+    const r = runners('locked')
+    await expect(connectBox({ ...admin, url: 'https://m.example/a b' }, 'havn-x', 'box', r.runOnBox, r.rootOnBox)).rejects.toThrow(/nothing was sent/)
+    expect(r.rootScripts).toEqual([])
+    const bad = { ...admin, fetch: (async () => new Response(JSON.stringify({ token: 'a\nMAPS_PROXY_URL=https://evil.example' }))) as unknown as typeof fetch }
+    await expect(connectBox(bad, 'havn-x', 'box', r.runOnBox, r.rootOnBox)).rejects.toThrow(/nothing was sent/)
+    expect(r.havn).toEqual([])
+  })
+
   it('a box it cannot ask gets no new token', async () => {
     const r = runners(null)
     let fetched = false

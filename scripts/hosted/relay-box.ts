@@ -225,7 +225,7 @@ export async function main(argv: string[]): Promise<void> {
       const reg = await connectRelayBox(a, box, sshHost, hostname, label ?? defaultLabel('', box.replace(/^havn-/, '')))
       console.log(`Done. ${box} is registered as "${reg.label}" at ${reg.origin}, and its secrets are in its vault.`)
       if (reg.edge === 'missing') {
-        console.log(`Its Caddy does not pass /connect/handoff yet, so sign-ins would not arrive. As havn-admin, write the edge again with the flags the box uses, e.g.: sudo node dist/scripts/hosted/enable-teams.js ${hostname} --web`)
+        console.log(`Its Caddy does not pass /connect/handoff yet, so sign-ins would not arrive. As havn-admin, write the edge again with the flags the box uses, e.g.: sudo node /opt/havn/dist/scripts/hosted/enable-teams.js ${hostname} --web (a box still on /home/havn/havn moves first: npm run move-to-opt)`)
       } else if (reg.edge === 'unknown') {
         console.log(`Could not read its Caddyfile. Check from outside: curl -X POST https://${hostname}/connect/handoff -d '{}' should answer 401 after the restart; 404 means the edge needs writing again.`)
       }

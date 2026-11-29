@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { movedEnvScript, witnessToken, writeEnvScript, type WitnessDeps } from '../scripts/hosted/witness-token.js'
-import { LAYOUT_PROBE } from '../scripts/hosted/box-ssh.js'
+import { checkSetting, LAYOUT_PROBE } from '../scripts/hosted/box-ssh.js'
 import { ROOT_TOOL } from '../src/deploy/setup-edge.js'
 import { CAN_RUN_BOX_SCRIPTS, fakeBox } from './box-script-fixture.js'
 import { spawnSync } from 'node:child_process'
@@ -153,5 +153,26 @@ describe.skipIf(!CAN_RUN_BOX_SCRIPTS)('the layout probe, run (card #308)', () =>
     expect(LAYOUT_PROBE).not.toMatch(/\|\s*grep/)
     expect(LAYOUT_PROBE).toContain("stat -c '%u %F' -- /opt/havn/dist")
     expect(LAYOUT_PROBE).toContain("stat -c '%u %F' -- /etc/havn/havn.env")
+  })
+})
+
+describe('values are checked before they are sent (card #308)', () => {
+  it('a token is letters, digits, dot, dash and underscore; a URL is a plain https address', () => {
+    for (const ok of ['wt_0123', 'havn-leif.abc', 'A.b-c_d']) expect(() => checkSetting('T', ok, 'token')).not.toThrow()
+    for (const bad of ['', 'a\nb', 'a\rb', 'a b', 'a"b', "a'b", 'a\\b', 'a=b', 'a$b']) expect(() => checkSetting('T', bad, 'token'), JSON.stringify(bad)).toThrow(/nothing was sent/)
+    for (const ok of ['https://w.example', 'https://havn-audit.me.workers.dev', 'https://w.example:8443/v1/x']) expect(() => checkSetting('U', ok, 'url')).not.toThrow()
+    for (const bad of ['http://w.example', 'https://w.example\nX=1', 'https://w.example/a b', 'https://w.example/?q=1', 'https://', 'https://-x.example', 'https://u@w.example']) {
+      expect(() => checkSetting('U', bad, 'url'), JSON.stringify(bad)).toThrow(/nothing was sent/)
+    }
+  })
+
+  it('witness-token refuses a URL with a line break before it asks the box, and a bad token before it writes', async () => {
+    const a = deps('locked')
+    expect(await witnessToken(['havn-x', 'box'], { ...ENV, HAVN_WITNESS_URL: 'https://w.example\nAUDIT_WITNESS_TOKEN=x' }, a.d)).toBe(2)
+    expect(a.calls).toEqual([])
+    const b = deps('locked')
+    b.d.fetch = (async () => new Response(JSON.stringify({ token: 'tok\nNODE_OPTIONS=x' }))) as unknown as typeof fetch
+    expect(await witnessToken(['havn-x', 'box'], ENV, b.d)).toBe(1)
+    expect(b.calls.map((c) => c.stdin)).toEqual([LAYOUT_PROBE])
   })
 })

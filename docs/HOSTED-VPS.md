@@ -197,7 +197,11 @@ The box has two users (card #196), and only one of them logs in:
   (`/etc/ssh/sshd_config.d/11-havn-no-login.conf`). To work as the assistant,
   log in as `havn-admin` and run `sudo -u havn -H bash`, then `cd ~/havn`.
   The operator scripts (`relay-box`, `maps-token`, `witness-token`,
-  `audit-compare`, `enable-audit`) do the same.
+  `audit-compare`, `enable-audit`) do the same. `witness-token` and
+  `maps-token` also take one root step through `havn-admin`'s sudo: they ask
+  the box which layout it runs (from root-owned files only) and, on
+  `/opt/havn`, write root's `havn.env` through env-set. So every box needs
+  `havn-admin` (`npm run split-admin`) before either runs.
 
 A box provisioned before 1.91.0 still logs to a file and lets `havn` in. Close
 both once, from your machine (needs `split-admin` done first):
@@ -872,11 +876,13 @@ instead, and `/browser start` (your own Chrome with your sessions) does not
 apply here.
 
 Boxes provisioned from this release on get the browser and its system
-libraries at first boot. A box provisioned earlier needs them once, as `havn-admin`:
+libraries at first boot. A box provisioned earlier needs them once. Move it
+to `/opt/havn` first (`npm run move-to-opt -- <box>`): root must never run
+code from `/home/havn/havn`, which the assistant can change. Then, as
+`havn-admin`:
 
 ```bash
-cd /home/havn/havn
-sudo node node_modules/playwright-core/cli.js install-deps chromium
+sudo node /opt/havn/node_modules/playwright-core/cli.js install-deps chromium
 ```
 
 then, as `havn` (the browser downloads into its home):
@@ -962,12 +968,22 @@ Two details matter if you ever change it:
   truncate any file on the box.
 
 A box moved to `/opt/havn` (`npm run move-to-opt`) already has it: the move
-writes it. A box still on `/home/havn/havn` needs it once, as `havn-admin`. The first command
-fixes the logs' owner (web setup's `setup.log` was root-owned too), the last
-rotates once now and checks the config:
+writes it. Moving is the better fix for an old box. A box that must stay on
+`/home/havn/havn` for now needs it once. First, as `havn`, give any log root
+wrote (web setup's `setup.log`) back to havn. havn rewrites it in its own
+folder; root never changes anything in there, where a planted link could
+point it anywhere:
 
 ```bash
-sudo chown havn:havn /home/havn/havn/logs/*.log
+# as havn (sudo -u havn -H bash)
+for f in ~/havn/logs/*.log; do [ -O "$f" ] || { cat -- "$f" > "$f.new" && mv -f -- "$f.new" "$f"; }; done
+```
+
+Then, as `havn-admin`, write the config (root writes only `/etc`), rotate
+once now and check it. logrotate does the rotation itself as havn
+(`su havn havn`):
+
+```bash
 sudo tee /etc/logrotate.d/havn >/dev/null <<'EOF'
 /home/havn/havn/logs/*.log {
   su havn havn

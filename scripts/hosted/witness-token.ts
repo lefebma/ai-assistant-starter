@@ -23,7 +23,7 @@
  * dashes, e.g. havn-marina. Reusing a name continues that box's chain.
  */
 import { spawnSync } from 'node:child_process'
-import { LAYOUT_PROBE, parseLayout, runAsHavn, SSH_OPTS } from './box-ssh.js'
+import { checkSetting, LAYOUT_PROBE, parseLayout, runAsHavn, SSH_OPTS } from './box-ssh.js'
 import { BOX_NAME } from '../../src/assurance/witness-protocol.js'
 import { ROOT_TOOL } from '../../src/deploy/setup-edge.js'
 
@@ -92,6 +92,12 @@ export async function witnessToken(argv: string[], env: Record<string, string | 
     d.error(`Bad box name "${box}": lowercase letters, digits and dashes.`)
     return 2
   }
+  try {
+    checkSetting('HAVN_WITNESS_URL', url, 'url')
+  } catch (err) {
+    d.error((err as Error).message)
+    return 2
+  }
   // Asked before a token is issued: a box we cannot reach keeps its current one.
   const probe = d.ssh('havn-admin', host, 'sudo -n bash -s', LAYOUT_PROBE)
   const layout = parseLayout(probe.code, probe.out)
@@ -106,6 +112,12 @@ export async function witnessToken(argv: string[], env: Record<string, string | 
     return 1
   }
   const { token } = (await res.json()) as { token: string }
+  try {
+    checkSetting('The witness token', String(token ?? ''), 'token')
+  } catch (err) {
+    d.error(`${(err as Error).message}. The token is live but unused; re-run to issue another.`)
+    return 1
+  }
   d.log(`== token issued for ${box}`)
   let r: { code: number }
   if (moved) {

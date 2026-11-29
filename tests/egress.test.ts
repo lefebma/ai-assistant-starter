@@ -479,8 +479,11 @@ describe('enable-egress --prove: the root-owned layout (card #308)', () => {
     }
     expect(LAYOUT_PROVE).toContain("'ln -sfn -- \"$2\" \"$1\"' /opt/havn/PROFILE.md")
     expect(LAYOUT_PROVE).toContain('/opt/havn/dist /opt/havn/d2')
-    expect(LAYOUT_PROVE).toContain("'touch -- \"$1\"' /opt/havn/x")
-    expect(LAYOUT_PROVE).toContain('if [ ! -d /opt/havn/dist ]; then echo "Not moved to /opt/havn yet."; exit 0; fi')
+    expect(LAYOUT_PROVE).toContain("'touch -- \"$1\" || exit 1; rm -f -- \"$1\"; exit 0' /opt/havn/x")
+    expect(LAYOUT_PROVE).toContain("'mv -T -- \"$1\" \"$2\" || exit 1; mv -T -- \"$2\" \"$1\"; exit 0' /opt/havn/dist /opt/havn/d2")
+    expect(LAYOUT_PROVE).toContain('if [ "$n_moved" = 0 ]; then echo "Not moved to /opt/havn yet."; exit 0; fi')
+    expect(LAYOUT_PROVE).toContain('Partly moved: ')
+    expect(LAYOUT_PROVE).toContain('export LC_ALL=C')
     // Every havn-side attempt goes through the fence, as a tool would.
     for (const l of LAYOUT_PROVE.split('\n').filter((x) => x.includes('sh -c'))) expect(l).toContain('inside $H sh -c')
   })
@@ -489,7 +492,9 @@ describe('enable-egress --prove: the root-owned layout (card #308)', () => {
     const { LAYOUT_PROVE } = await import('../scripts/hosted/enable-egress.js')
     for (const s of ['kernel.yama.ptrace_scope', 'systemctl show havn -p Environment --value', 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
       'StandardOutput StandardError', 'case "$v" in journal*)', 'sshd_eff=$(sshd -T -C user=havn,host=localhost,addr=127.0.0.1', 'denyusers',
-      'systemctl show havn -p EnvironmentFiles --value', 'systemctl show havn -p WorkingDirectory --value', 'if [ "$wd" = /opt/havn ]',
+      'systemctl show havn -p EnvironmentFiles --value', 'systemctl show havn -p WorkingDirectory --value', '[ "$lk_wd" = /opt/havn ]',
+      "stat -c '%u %F' -- /opt/havn/dist", "stat -c '%u %F' -- /etc/havn/havn.env", 'systemctl show havn -p MainPID --value', "pe=$(tr '\\0' '\\n' < /proc/$pid/environ",
+      'for f in /etc/havn/havn.env $ef; do', 'stat -c %a --', '8#022',
       'systemctl is-active -q havn-update.path', 'systemctl is-enabled -q havn-recover.service',
       'stat -c %d -- /opt/havn', 'stat -c %d -- /var/lib/havn-update', 'stat -c %d -- /var/backups/havn', '.havn-swap.json']) {
       expect(LAYOUT_PROVE, s).toContain(s)
@@ -527,6 +532,7 @@ describe('enable-egress --prove: the root-owned layout (card #308)', () => {
 })
 
 describe.skipIf(!CAN_RUN_BOX_SCRIPTS || process.getuid?.() === 0)('the layout prove, run (card #308)', () => {
+  const UNIT = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
   const made: string[] = []
   afterAll(() => {
     for (const d of made) {
@@ -536,12 +542,18 @@ describe.skipIf(!CAN_RUN_BOX_SCRIPTS || process.getuid?.() === 0)('the layout pr
   })
 
   /** A moved box in a scratch folder, read-only where root owns it, and stand-ins for the root commands. */
-  function box(opts: { moved?: boolean } = {}) {
+  function box(opts: { moved?: boolean; environ?: string; envText?: string; envMode?: number } = {}) {
     const base = mkdtempSync(join(tmpdir(), 'layout-prove-'))
     made.push(base)
-    const p = { root: join(base, 'opt-havn'), etc: join(base, 'etc-havn'), staging: join(base, 'staging'), backups: join(base, 'backups') }
+    const p = { root: join(base, 'opt-havn'), etc: join(base, 'etc-havn'), staging: join(base, 'staging'), backups: join(base, 'backups'), proc: join(base, 'proc') }
     for (const d of Object.values(p)) mkdirSync(d)
-    writeFileSync(join(p.etc, 'havn.env'), 'X=1\n', { mode: 0o440 })
+    // The running assistant's environment, NUL-separated as in /proc.
+    mkdirSync(join(p.proc, '4242'))
+    writeFileSync(join(p.proc, '4242', 'environ'), opts.environ ?? `HOME=/home/havn\0PATH=${UNIT}\0TELEGRAM_BOT_TOKEN=t\0`)
+    if (opts.moved !== false) {
+      writeFileSync(join(p.etc, 'havn.env'), opts.envText ?? 'X=1\n')
+      chmodSync(join(p.etc, 'havn.env'), opts.envMode ?? 0o440)
+    }
     writeFileSync(join(p.etc, 'gitconfig'), '', { mode: 0o444 })
     if (opts.moved !== false) {
       mkdirSync(join(p.root, 'dist', 'src'), { recursive: true })
@@ -568,21 +580,32 @@ describe.skipIf(!CAN_RUN_BOX_SCRIPTS || process.getuid?.() === 0)('the layout pr
     stub('sysctl', 'echo "${FAKE_PTRACE-1}"')
     stub('sshd', 'printf "%s\\n" "${FAKE_SSHD-denyusers havn}"')
     stub('python3', 'exit 0')
-    stub('stat', 'case "$2" in %u) echo 0 ;; %d) [ -e "$4" ] && echo 42 || exit 1 ;; *) exit 1 ;; esac')
+    // GNU stat as root would answer: uid 0 for everything here, the real kind and mode.
+    stub('stat', [
+      '[ -e "$4" ] || [ -L "$4" ] || exit 1',
+      'case "$2" in',
+      '  %u) echo 0 ;;',
+      '  %d) echo 42 ;;',
+      '  %a) /usr/bin/stat -f %Lp "$4" 2>/dev/null || /usr/bin/stat -c %a "$4" ;;',
+      '  "%u %F") if [ -L "$4" ]; then echo "0 symbolic link"; elif [ -d "$4" ]; then echo "0 directory"; elif [ -s "$4" ]; then echo "0 regular file"; else echo "0 regular empty file"; fi ;;',
+      '  *) exit 1 ;;',
+      'esac',
+    ].join('\n'))
+    // GNU mv has -T; the macOS one does not.
+    stub('mv', 'for x; do shift; [ "$x" = -T ] || set -- "$@" "$x"; done\nexec /bin/mv "$@"')
     stub('systemctl', [
       'case "$*" in',
       `  "show havn -p Environment --value") echo "HOME=/home/havn PATH=${UNIT}" ;;`,
       '  "show havn -p StandardOutput --value"|"show havn -p StandardError --value") echo journal ;;',
       `  "show havn -p EnvironmentFiles --value") echo "${join(p.etc, 'havn.env')} (ignore_errors=no)" ;;`,
-      `  "show havn -p WorkingDirectory --value") echo "${p.root}" ;;`,
+      `  "show havn -p WorkingDirectory --value") echo "\${FAKE_WD-${p.root}}" ;;`,
+      '  "show havn -p MainPID --value") echo "${FAKE_PID-4242}" ;;',
       '  "is-active -q havn-update.path"|"is-enabled -q havn-recover.service") exit 0 ;;',
       '  *) exit 1 ;;',
       'esac',
     ].join('\n'))
     return { base, p, bin }
   }
-  const UNIT = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
-
   async function prove(b: ReturnType<typeof box>, env: Record<string, string> = {}) {
     const { layoutProve } = await import('../scripts/hosted/enable-egress.js')
     // PROVE's `inside` joins the tools cgroup as havn; here the test user stands in for havn.
@@ -606,9 +629,43 @@ describe.skipIf(!CAN_RUN_BOX_SCRIPTS || process.getuid?.() === 0)('the layout pr
   })
 
   it('on a box that has not moved says so and passes', async () => {
-    const r = await prove(box({ moved: false }))
+    const r = await prove(box({ moved: false }), { FAKE_WD: '/home/havn/havn' })
     expect(r.out).toBe('Not moved to /opt/havn yet.\n')
     expect(r.code).toBe(0)
+  })
+
+  it('a box where the root markers and the unit disagree fails as partly moved', async () => {
+    const a = await prove(box(), { FAKE_WD: '/home/havn/havn' })
+    expect(a.out).toMatch(/^Partly moved: .*runs from \/home\/havn\/havn \(BAD STATE/)
+    expect(a.code).toBe(1)
+    const b = await prove(box({ moved: false }))
+    expect(b.out).toMatch(/^Partly moved: .*dist is missing.*havn\.env is missing/)
+    expect(b.code).toBe(1)
+  })
+
+  it('fails on a settings file others can write, or one that sets PATH, HOME, NODE_ or LD_', async () => {
+    const a = await prove(box({ envMode: 0o442 }))
+    expect(a.out).toMatch(/havn\.env: mode 442, group or others can write it \(BAD STATE/)
+    expect(a.code).toBe(1)
+    for (const t of ['PATH=/tmp\n', 'HOME=/tmp\n', 'NODE_OPTIONS=--require /x\n', 'LD_PRELOAD=/x.so\n']) {
+      const r = await prove(box({ envText: `X=1\n${t}` }))
+      expect(r.out, t).toMatch(/sets PATH, HOME, NODE_ or LD_ \(BAD STATE/)
+      expect(r.code).toBe(1)
+    }
+  })
+
+  it('reads the running assistant\'s real environment', async () => {
+    const ok = await prove(box())
+    expect(ok.out).toContain('the running assistant: fixed PATH')
+    const a = await prove(box({ environ: `PATH=/tmp/x:${UNIT}\0` }))
+    expect(a.out).toContain('the running assistant: PATH is not')
+    expect(a.code).toBe(1)
+    const b = await prove(box({ environ: `PATH=${UNIT}\0NODE_OPTIONS=--require /x\0` }))
+    expect(b.out).toContain('the running assistant: has NODE_ or LD_ settings (BAD STATE)')
+    expect(b.code).toBe(1)
+    const c = await prove(box(), { FAKE_PID: '0' })
+    expect(c.out).toContain('havn is not running')
+    expect(c.code).toBe(1)
   })
 
   it('fails on a code file a tool can write', async () => {
@@ -630,12 +687,18 @@ describe.skipIf(!CAN_RUN_BOX_SCRIPTS || process.getuid?.() === 0)('the layout pr
     // The rename on its own: refused is good, and one that gets through is put back.
     const { layoutProve } = await import('../scripts/hosted/enable-egress.js')
     const lines = layoutProve(b.p).split('\n')
-    const only = ['set -u', 'inside() { "$@"; }', 'H=', lines.find((l) => l.startsWith('denied() '))!, `${lines.find((l) => l.startsWith('denied "renaming'))!}\necho reached`].join('\n')
-    const m = spawnSync('bash', ['-s'], { input: only, encoding: 'utf-8' })
-    expect(m.stdout).toMatch(/renaming .*dist: DONE \(BAD STATE/)
-    expect(m.stdout).not.toContain('reached')
+    const one = (start: string) => {
+      const only = ['set -u', 'inside() { "$@"; }', 'H=', lines.find((l) => l.startsWith('denied() '))!, `${lines.find((l) => l.startsWith(start))!}\necho reached`].join('\n')
+      return spawnSync('bash', ['-s'], { input: only, encoding: 'utf-8', env: { PATH: `${b.bin}:/usr/bin:/bin` } }).stdout
+    }
+    expect(one('denied "renaming')).toMatch(/renaming .*dist: DONE \(BAD STATE/)
     expect(existsSync(join(b.p.root, 'dist', 'src', 'index.js'))).toBe(true)
     expect(existsSync(join(b.p.root, 'd2'))).toBe(false)
+    // Creating a file in the tree: reported, and the file it made is gone again.
+    const t = one('denied "creating ' + b.p.root + '/x"')
+    expect(t).toMatch(/creating .*\/x: DONE \(BAD STATE/)
+    expect(t).not.toContain('reached')
+    expect(existsSync(join(b.p.root, 'x'))).toBe(false)
   })
 
   it('fails on ptrace_scope 0 and on an sshd that lets havn in', async () => {

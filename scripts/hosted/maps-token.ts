@@ -18,7 +18,7 @@
  * read both fresh, so no restart is needed.
  */
 import { spawnSync } from 'node:child_process'
-import { LAYOUT_PROBE, parseLayout, runAsHavn, SSH_OPTS } from './box-ssh.js'
+import { checkSetting, LAYOUT_PROBE, parseLayout, runAsHavn, SSH_OPTS } from './box-ssh.js'
 import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
 import { BOX_NAME } from '../../src/assurance/witness-protocol.js'
@@ -110,11 +110,17 @@ export async function connectBox(
   runOnBox: (host: string, script: string) => Promise<{ code: number; stderr?: string }> = sshScript,
   rootOnBox: RootRunner = sshRootScript,
 ): Promise<void> {
+  const url = a.url.replace(/\/+$/, '')
+  checkSetting('HAVN_MAPS_URL', url, 'url')
   const probe = await rootOnBox(host, LAYOUT_PROBE)
   const layout = parseLayout(probe.code, probe.out)
   if (!layout) throw new Error(`Cannot ask ${host} where its settings live (ssh havn-admin@${host}, exit ${probe.code}). Nothing was changed.`)
-  const url = a.url.replace(/\/+$/, '')
   const token = await issueToken(a, box)
+  try {
+    checkSetting('The maps token', String(token ?? ''), 'token')
+  } catch (err) {
+    throw new Error(`${(err as Error).message}. The token is live but unused; re-run issue to replace it.`)
+  }
   const r = await runOnBox(host, connectScript(url, token, '$HOME/havn', layout === 'old'))
   if (r.code !== 0) {
     throw new Error(`Writing the maps token on ${host} failed (exit ${r.code}). The new token is live but unused; re-run issue to replace it.`)

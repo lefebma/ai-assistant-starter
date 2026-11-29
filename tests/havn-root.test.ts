@@ -1381,7 +1381,7 @@ describe('env-set', () => {
 
   it('merges allowed keys into havn.env, root:havn 0640, keeping the rest in place', () => {
     const { envFile, deps, fchowns } = setHarness()
-    expect(root.envSet(['PUBLIC_HOSTNAME=box.example', 'HTTP_BEARER_TOKEN=abc123'], deps)).toEqual(['PUBLIC_HOSTNAME', 'HTTP_BEARER_TOKEN'])
+    expect(root.envSet(['PUBLIC_HOSTNAME=box.example', 'HTTP_BEARER_TOKEN=abc123'], deps)).toEqual({ set: ['PUBLIC_HOSTNAME', 'HTTP_BEARER_TOKEN'], dropped: [] })
     expect(readFileSync(envFile, 'utf-8')).toBe('TELEGRAM_BOT_TOKEN=1:a\nPUBLIC_HOSTNAME=box.example\nHTTP_BEARER_TOKEN=abc123\n')
     expect(statSync(envFile).mode & 0o777).toBe(0o640)
     expect(fchowns).toEqual([[0, 4242]])
@@ -1399,13 +1399,35 @@ describe('env-set', () => {
   it('refuses a value with a quote, a backslash or a control character, and never echoes it', () => {
     const { envFile, deps } = setHarness()
     const before = readFileSync(envFile, 'utf-8')
-    for (const v of ['a"b', "a'b", 'a\\b', 'a\rb', 'a\tb', 'a\u0000b', 'a\u007fb']) {
+    for (const v of ['a"b', "a'b", 'a\\b', 'a\rb', 'a\nb', 'a\tb', 'a\u0000b', 'a\u007fb']) {
       let msg = ''
       try { root.envSet([`HTTP_BEARER_TOKEN=${v}`], deps) } catch (e) { msg = (e as Error).message }
       expect(msg, JSON.stringify(v)).toMatch(/HTTP_BEARER_TOKEN.*nothing was changed/)
       expect(msg).not.toContain(v)
     }
     expect(readFileSync(envFile, 'utf-8')).toBe(before)
+  })
+
+  it('a value cannot span lines on stdin: the rest is refused as `line N`, never shown', async () => {
+    const { envFile, deps } = setHarness()
+    const before = readFileSync(envFile, 'utf-8')
+    const err: string[] = []
+    const code = await root.envSetCli(deps, [], 'HTTP_BEARER_TOKEN=abc\nsecretpart\n', { write: () => {} }, { write: (s: string) => { err.push(s) } })
+    expect(code).toBe(1)
+    expect(err.join('')).toContain('line 2 (not KEY=value)')
+    expect(err.join('')).not.toContain('secretpart')
+    expect(readFileSync(envFile, 'utf-8')).toBe(before)
+  })
+
+  it('names the existing lines it drops, never their values', async () => {
+    const { envFile, deps } = setHarness('TELEGRAM_BOT_TOKEN=1:a\nNODE_OPTIONS=--require /tmp/evil\njunkvalue\n# a comment\n')
+    const out: string[] = []
+    const code = await root.envSetCli(deps, ['PUBLIC_HOSTNAME=a.example'], '', { write: (s: string) => { out.push(s) } }, { write: () => {} })
+    expect(code).toBe(0)
+    expect(readFileSync(envFile, 'utf-8')).toBe('TELEGRAM_BOT_TOKEN=1:a\nPUBLIC_HOSTNAME=a.example\n')
+    expect(out.join('')).toContain('Dropped from')
+    expect(out.join('')).toContain('NODE_OPTIONS, line 3')
+    expect(out.join('')).not.toMatch(/evil|junkvalue/)
   })
 
   it('takes KEY=value lines from stdin text, CRLF and blank lines included', async () => {

@@ -157,7 +157,7 @@ describe('provision', () => {
     // Waited through ssh-refused and running before enabling setup.
     expect(w.sshCalls.filter((c) => c.includes('cloud-init status'))).toHaveLength(3)
     // New boxes run from root-owned /opt/havn (card #308); the cd still happens as root.
-    expect(w.sshCalls.at(-1)).toBe("45.77.1.2 sudo sh -c 'cd /opt/havn && node dist/scripts/hosted/enable-setup.js leif.gethavn.ai'")
+    expect(w.sshCalls.at(-1)).toBe('45.77.1.2 sudo node /opt/havn/dist/scripts/hosted/enable-setup.js leif.gethavn.ai')
     // havn has no general sudo (card #196): the root step logs in as havn-admin, polling as havn.
     expect(w.sshUsers.at(-1)).toBe('havn-admin')
     expect(w.sshUsers.slice(0, -1).every((u) => u === 'havn')).toBe(true)
