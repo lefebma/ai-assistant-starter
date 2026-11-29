@@ -12,6 +12,7 @@
  * parseable body is treated as "cannot tell", not as "signed in".
  */
 import { execFile, spawnSync } from 'node:child_process'
+import { inToolsCgroup } from '../egress/hosted.js'
 
 export type AuthStatus = {
   loggedIn: boolean
@@ -108,6 +109,16 @@ export function spawnClaudeAsync(bin: string, args: string[]): Promise<string | 
       resolve(null)
     }
   })
+}
+
+/**
+ * spawnClaudeAsync inside the egress fence: on a locked box the sign-in check
+ * runs in the tools cgroup like every other Claude process. With no
+ * EGRESS_CGROUP, inToolsCgroup leaves the command alone.
+ */
+export const spawnClaudeFencedAsync: RunCommandAsync = (bin, args) => {
+  const f = inToolsCgroup(bin, args)
+  return spawnClaudeAsync(f.command, f.args)
 }
 
 /** Async twin of checkClaudeAuth. */

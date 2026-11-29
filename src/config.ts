@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { readEnvFile, PROJECT_ROOT } from './env.js'
 import { getSecret } from './vault/index.js'
+import { LOCKED_ROLES_FILE, onLockedLayout } from './hosted/layout.js'
 
 // Re-exported rather than recomputed. Counting '..' from __dirname gives a
 // different answer compiled than it does from source, and every module that
@@ -199,7 +200,10 @@ export function defaultAuditDir(root: string = PROJECT_ROOT, platform: NodeJS.Pl
 export const AUDIT_WITNESS_URL = (env['AUDIT_WITNESS_URL'] ?? '').trim()
 export const AUDIT_WITNESS_TOKEN = getSecret('AUDIT_WITNESS_TOKEN') ?? ''
 /** Owner-defined roles for scheduled jobs (card #195), added to the built-in ones. */
-export const ROLES_FILE = resolve(PROJECT_ROOT, 'roles.json')
+export function rolesFile(locked: boolean = onLockedLayout()): string {
+  return locked ? LOCKED_ROLES_FILE : resolve(PROJECT_ROOT, 'roles.json')
+}
+export const ROLES_FILE = rolesFile()
 export const SHORTCUT_WAIT_SECONDS = Math.max(1, parseInt(env['SHORTCUT_WAIT_SECONDS'] ?? '20', 10) || 20)
 export const VOICE_LINK_TTL_HOURS = parseInt(env['VOICE_LINK_TTL_HOURS'] ?? '12', 10) || 12
 /**

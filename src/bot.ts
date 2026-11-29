@@ -1467,8 +1467,10 @@ async function handleBrowserCommand(adapter: PlatformAdapter, chatId: string, te
       return
     }
     const useDefault = text.includes('--default')
-    const ok = launchChrome({ useDefaultProfile: useDefault })
-    if (ok) {
+    const launched = launchChrome({ useDefaultProfile: useDefault })
+    if (!launched.ok && launched.error) {
+      await adapter.sendMessage(chatId, launched.error)
+    } else if (launched.ok) {
       const mode = useDefault ? 'default profile (your logins)' : 'isolated profile'
       await adapter.sendMessage(chatId, `Chrome launched with CDP on port 9222 (${mode}).${EGRESS === 'enforce' ? `\n${EGRESS_BROWSER_NOTE}` : ''}`)
     } else {

@@ -69,7 +69,8 @@ export async function credentialStatus(
   const { readEnvFile, PROJECT_ROOT } = await import('./env.js')
   const { getSecret } = await import('./vault/index.js')
   const { resolveBundledClaude } = await import('./infra/claude-bin.js')
-  const { checkClaudeAuth, checkClaudeAuthAsync, spawnClaude } = await import('./infra/claude-auth.js')
+  const { checkClaudeAuth, checkClaudeAuthAsync, spawnClaude, spawnClaudeFencedAsync } = await import('./infra/claude-auth.js')
+  const { onLockedLayout } = await import('./hosted/layout.js')
   const { checkCredentials } = await import('./setup/credentials.js')
   const { isManagedAi, managedEngine, managedKeyName } = await import('./ai-limit.js')
   const { join } = await import('node:path')
@@ -89,6 +90,8 @@ export async function credentialStatus(
   const auth =
     runtime !== 'claude'
       ? { loggedIn: false, detail: '' }
+      : onLockedLayout()
+        ? await checkClaudeAuthAsync(resolveBundledClaude(process.env, PROJECT_ROOT), spawnClaudeFencedAsync)
       : runAsync
         ? await checkClaudeAuthAsync(resolveBundledClaude(process.env, PROJECT_ROOT), runAsync)
         : checkClaudeAuth(resolveBundledClaude(process.env, PROJECT_ROOT), spawnClaude)

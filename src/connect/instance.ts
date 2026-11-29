@@ -10,10 +10,12 @@ import { getSecret, defaultVault } from '../vault/index.js'
 import { saveTokens, loadTokens, clearTokens, listAuthedAccounts } from '../ms/store.js'
 import { installGogShim, resolveReal } from './gog-shim.js'
 import { resolveGogBin, setGogShim } from '../infra/gog-bin.js'
+import { LOCKED_GOG, onLockedLayout } from '../hosted/layout.js'
 import { readEnvFile } from '../env.js'
 import { STORE_DIR } from '../config.js'
 import { logger } from '../logger.js'
 import { delimiter, join } from 'node:path'
+import { existsSync } from 'node:fs'
 
 let flow: ConnectFlow | null | undefined
 let keeper: GmailTokenKeeper | null = null
@@ -83,12 +85,20 @@ export function getConnectFlow(): ConnectFlow | null {
  * be installed (Windows, no gog): the keeper then uses the single-token
  * fallback.
  */
-function setUpGogShim(): boolean {
+export function setUpGogShim(deps: { locked?: boolean; exists?: (p: string) => boolean; install?: typeof installGogShim } = {}): boolean {
   try {
+    if (deps.locked ?? onLockedLayout()) {
+      // The wrapper is root-owned in /opt/havn/bin. Nothing is installed into
+      // the havn-writable store and PATH is left alone. The real gog comes
+      // from HAVN_GOG_REAL in the unit environment (default /usr/local/bin/gog).
+      if (!(deps.exists ?? existsSync)(LOCKED_GOG)) return false
+      setGogShim(LOCKED_GOG, process.env.HAVN_GOG_REAL || '/usr/local/bin/gog')
+      return true
+    }
     const dir = join(STORE_DIR, 'connect-bin')
     const real = resolveReal(resolveGogBin({ ...process.env, ...readEnvFile(['GOG_BIN']) }), process.env.PATH ?? '', undefined, dir)
     if (!real) return false
-    const path = installGogShim(dir, real, process.execPath)
+    const path = (deps.install ?? installGogShim)(dir, real, process.execPath)
     if (!path) return false
     setGogShim(path, real)
     const rest = (process.env.PATH ?? '').split(delimiter).filter((d) => d && d !== dir)
