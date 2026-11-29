@@ -752,6 +752,41 @@ describe('runUpdate', () => {
     expect(seen).toEqual({ pid: process.pid, boot: 'boot-1', start: 'self-start' })
   })
 
+  it('two processes taking over the same stale lock: exactly one wins', () => {
+    const sys = tmp('havn-sys-')
+    const lock = join(sys, 'run', 'lock')
+    mkdirSync(dirname(lock), { recursive: true })
+    writeFileSync(lock, JSON.stringify({ pid: 999, boot: 'boot-1', start: 'dead' }))
+    const proc = fakeProc({ 111: { start: 'A', uid: 0 }, 222: { start: 'B', uid: 0 } })
+    const base = { paths: { lock }, chown: () => {}, proc }
+    let bResult: unknown = 'not run'
+    // B arrives while A is in the middle of its takeover.
+    const a = root.takeLock({
+      ...base, selfPid: 111,
+      onTakeover: () => { bResult = root.takeLock({ ...base, selfPid: 222 }) },
+    })
+    expect(typeof a).toBe('function')
+    expect(bResult).toBeNull()
+    expect(JSON.parse(readFileSync(lock, 'utf-8'))).toEqual({ pid: 111, boot: 'boot-1', start: 'A' })
+    expect(existsSync(`${lock}.takeover`)).toBe(false)
+    // While A holds it, B still cannot take it.
+    expect(root.takeLock({ ...base, selfPid: 222 })).toBeNull()
+    a()
+    expect(existsSync(lock)).toBe(false)
+  })
+
+  it('a takeover gate left by a dead process is cleared, and the next attempt goes through', () => {
+    const sys = tmp('havn-sys-')
+    const lock = join(sys, 'run', 'lock')
+    mkdirSync(dirname(lock), { recursive: true })
+    writeFileSync(lock, JSON.stringify({ pid: 999, boot: 'boot-1', start: 'dead' }))
+    writeFileSync(`${lock}.takeover`, JSON.stringify({ pid: 998, boot: 'boot-1', start: 'dead' }))
+    const base = { paths: { lock }, chown: () => {}, proc: fakeProc({ 111: { start: 'A', uid: 0 } }), selfPid: 111 }
+    expect(root.takeLock(base)).toBeNull()
+    expect(existsSync(`${lock}.takeover`)).toBe(false)
+    expect(typeof root.takeLock(base)).toBe('function')
+  })
+
   it('a cooldown stamp from the future counts as expired', async () => {
     const h = harness({ release: makeRelease({ version: '1.93.0' }) })
     mkdirSync(h.paths.staging, { recursive: true })
@@ -1011,6 +1046,57 @@ describe('swap', () => {
     expect(left).not.toContain('v1.90.0-100')
   })
 
+  it('the manifest is replaced atomically: a failed write leaves the last good one', () => {
+    const d = tmp()
+    root.writeManifest(d, { complete: false, planned: ['dist'] })
+    // Something in the way of the temp file makes the next write fail part way.
+    mkdirSync(join(d, '.havn-swap.json.tmp'))
+    writeFileSync(join(d, '.havn-swap.json.tmp', 'x'), '')
+    expect(() => root.writeManifest(d, { complete: true })).toThrow()
+    expect(JSON.parse(readFileSync(join(d, '.havn-swap.json'), 'utf-8'))).toEqual({ complete: false, planned: ['dist'] })
+    rmSync(join(d, '.havn-swap.json.tmp'), { recursive: true })
+    root.writeManifest(d, { complete: true })
+    expect(readdirSync(d)).toEqual(['.havn-swap.json'])
+  })
+
+  for (const lost of ['empty', 'missing'] as const) {
+    it(`a backup with code and a ${lost} manifest is put back, the new code quarantined (reviewer probe 2)`, () => {
+      const box = makeBox()
+      const before = snapshot(box)
+      const sys = tmp('havn-sys-')
+      const backups = join(sys, 'backups')
+      const backup = join(backups, 'v1.92.0-1')
+      let w = 0
+      expect(() => root.swap(stageTree(), box, backup, {
+        chown: () => {},
+        writeManifest: (dir: string, m: unknown) => {
+          // Killed while the manifest was being rewritten after the first renames.
+          if (++w === 3) { writeFileSync(join(dir, '.havn-swap.json'), ''); throw new Error('killed mid-write') }
+          writeFileSync(join(dir, '.havn-swap.json'), JSON.stringify(m))
+        },
+      })).toThrow('killed mid-write')
+      if (lost === 'missing') rmSync(join(backup, '.havn-swap.json'))
+      // The box is mixed: new dist, old everything else.
+      expect(readFileSync(join(box, 'dist', 'src', 'index.js'), 'utf-8')).toBe('// new')
+      const logs: string[] = []
+      const deps = recoverDeps(box, sys, { log: (m: string) => logs.push(m), now: () => 77 })
+      const r = root.recover(deps)
+      expect(r.restored).toEqual(['v1.92.0-1'])
+      expect(snapshot(box)).toEqual(before)
+      expect(existsSync(backup)).toBe(false)
+      const q = readdirSync(backups).filter((n) => n.startsWith('quarantine-'))
+      expect(q).toHaveLength(1)
+      expect(readFileSync(join(backups, q[0], 'dist', 'src', 'index.js'), 'utf-8')).toBe('// new')
+      expect(logs.some((l) => /record is lost/.test(l))).toBe(true)
+      expect(JSON.parse(readFileSync(join(sys, 'status.json'), 'utf-8'))).toEqual({
+        state: 'failed', from: '1.92.0', reason: 'an earlier update was interrupted; restored v1.92.0', at: 77,
+      })
+      // A later recover leaves the quarantine folder alone.
+      expect(root.recover(deps).restored).toEqual([])
+      expect(snapshot(box)).toEqual(before)
+    })
+  }
+
   it('restore never deletes old code the manifest failed to record', () => {
     const box = makeBox()
     const backup = join(tmp(), 'b')
@@ -1255,6 +1341,7 @@ describe('deploy/root files', () => {
     expect(t).toMatch(/^\[Unit\][\s\S]*^StartLimitIntervalSec=0$[\s\S]*^\[Service\]/m)
     expect(t).toContain('TimeoutStartSec=50min')
     expect(t).toContain('TimeoutStopSec=3min')
+    expect(t).toContain('KillMode=control-group')
     expect(t).toContain('PrivateTmp=yes')
     expect(t).toContain('UMask=0022')
   })

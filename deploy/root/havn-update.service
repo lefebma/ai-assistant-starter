@@ -18,5 +18,7 @@ ExecStart=/usr/bin/node /usr/local/lib/havn/havn-root.mjs update
 TimeoutStartSec=50min
 # After SIGTERM: finish the renames, go back (30 s health wait at most) and write the status.
 TimeoutStopSec=3min
+# Reaps runuser's children and grandchildren (npm, tsc) when the run is aborted.
+KillMode=control-group
 PrivateTmp=yes
 UMask=0022
