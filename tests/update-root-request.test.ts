@@ -75,6 +75,11 @@ describe('planUpdateCommand', () => {
 })
 
 describe('boot notice', () => {
+  it('keeps the timed-out mark across a restart', () => {
+    const m: Record<string, string> = {}
+    rememberRestartNotice({ chatId: 'c', toVersion: '1.3.0', timedOut: true }, (k, v) => { m[k] = v }, () => 99)
+    expect(pendingRestartNotice((k) => m[k] ?? null)).toEqual({ chatId: 'c', toVersion: '1.3.0', at: 99, timedOut: true })
+  })
   it('stores a timestamp with the restart notice', () => {
     const m: Record<string, string> = {}
     rememberRestartNotice({ chatId: 'c', toVersion: '1.3.0' }, (k, v) => { m[k] = v }, () => 99)
@@ -95,7 +100,7 @@ describe('stale running guard', () => {
 
 describe('watchRootUpdate', () => {
   function rig(opts: { notice?: { at?: number } | null; statuses: (RootUpdateStatus | null)[]; patient?: boolean; startNow?: number }) {
-    let notice: { chatId: string; toVersion: string; at?: number } | null =
+    let notice: { chatId: string; toVersion: string; at?: number; timedOut?: boolean } | null =
       opts.notice === null ? null : { chatId: 'c', toVersion: '1.3.0', ...(opts.notice ?? { at: 100 }) }
     let t = opts.startNow ?? 1000
     let i = 0
@@ -104,6 +109,7 @@ describe('watchRootUpdate', () => {
       patient: opts.patient,
       pending: () => notice,
       clear: () => { notice = null },
+      markTimedOut: () => { if (notice) notice = { ...notice, timedOut: true } },
       read: () => opts.statuses[Math.min(i++, opts.statuses.length - 1)],
       now: () => t,
       sleep: async (ms: number) => { t += ms },
@@ -123,16 +129,49 @@ describe('watchRootUpdate', () => {
     await watchRootUpdate(r.o)
     expect(r.sent).toEqual(['v1.3.0 did not start, so I went back to v1.2.3.'])
   })
-  it('times out with the neutral line', async () => {
+  it('times out with the neutral line after 15 minutes, once, and gives up when root has died', async () => {
+    let sentAt = -1
     const r = rig({ statuses: [st('running', { at: 900 })], startNow: 1000 })
+    const send = r.o.send
+    r.o.send = async (c, text) => { if (sentAt < 0) sentAt = r.o.now(); await send(c, text) }
     expect(await watchRootUpdate(r.o)).toBe('timeout')
     expect(r.sent).toEqual([UPDATE_TIMEOUT_NOTICE])
     expect(UPDATE_TIMEOUT_NOTICE).toBe("The update is taking longer than expected. I'll keep running on the current version.")
+    // Staging runs under `running` too, so the line comes after 15 minutes.
+    expect(sentAt - 1000).toBeGreaterThanOrEqual(15 * 60_000)
+    expect(sentAt - 1000).toBeLessThan(16 * 60_000)
+    // It kept watching until the running status went stale, then let go.
     expect(r.notice).toBeNull()
-    // Staging runs under `running` too, so the watcher waits 15 minutes.
-    expect(r.o.now() - 1000).toBeGreaterThanOrEqual(15 * 60_000)
-    expect(r.o.now() - 1000).toBeLessThan(16 * 60_000)
     expect(STALE_RUNNING_MS).toBe(60 * 60_000)
+  })
+  it('after the timeout line, still reports the final status, once (I3)', async () => {
+    const running = Array.from({ length: 400 }, () => st('running', { at: 900 }))
+    const r = rig({ patient: true, statuses: [...running, st('failed', { reason: 'npm ci failed', at: 2_000_000 })], startNow: 1000 })
+    expect(await watchRootUpdate(r.o)).toBe('sent')
+    expect(r.sent).toEqual([UPDATE_TIMEOUT_NOTICE, 'The update did not install: npm ci failed. Still on v1.2.3.'])
+    expect(r.notice).toBeNull()
+  })
+  it('timeout, then a later boot with updated: the owner gets the timeout line, then the result (I3)', async () => {
+    // The apply side times out; the process is then restarted by root before the watcher sees more.
+    const r = rig({ patient: true, statuses: [st('running', { at: 900 })], startNow: 1000 })
+    let stop = false
+    const sleep = r.o.sleep
+    r.o.sleep = async (ms) => { await sleep(ms); if (r.sent.length) stop = true; if (stop) throw new Error('restarted') }
+    await expect(watchRootUpdate(r.o)).rejects.toThrow('restarted')
+    expect(r.sent).toEqual([UPDATE_TIMEOUT_NOTICE])
+    expect(r.notice).not.toBeNull()
+    expect(r.notice?.timedOut).toBe(true)
+    // Boot: the notice is still pending and root's final word is there.
+    const boot = { ...r.o, patient: false, sleep, read: () => st('updated', { to: '1.3.0', at: 2_000_000 }) }
+    expect(await watchRootUpdate(boot)).toBe('sent')
+    expect(r.sent).toEqual([UPDATE_TIMEOUT_NOTICE, 'Updated to v1.3.0.'])
+    expect(r.notice).toBeNull()
+  })
+  it('a boot watcher on a timed-out notice never repeats the timeout line', async () => {
+    const r = rig({ notice: { at: 100, timedOut: true }, statuses: [st('running', { at: 900 })], startNow: 1000 })
+    expect(await watchRootUpdate(r.o)).toBe('timeout')
+    expect(r.sent).toEqual([])
+    expect(r.notice).toBeNull()
   })
   it('a stale running status is a timeout at once', async () => {
     const r = rig({ statuses: [st('running', { at: 200 })], startNow: 200 + 61 * 60_000 })

@@ -7,7 +7,7 @@
  */
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
-import { clearRestartNotice, pendingRestartNotice, type RestartNotice } from '../infra/restart.js'
+import { clearRestartNotice, pendingRestartNotice, rememberRestartNotice, type RestartNotice } from '../infra/restart.js'
 import { UPDATE_REQUEST_NAME, UPDATE_STATUS_FILE } from '../hosted/layout.js'
 
 export type RootUpdateState = 'running' | 'updated' | 'failed' | 'rolled_back' | 'current'
@@ -133,6 +133,8 @@ export interface WatchOptions {
   patient?: boolean
   pending?: () => RestartNotice | null
   clear?: () => void
+  /** Mark the pending notice as timed out, keeping it pending. */
+  markTimedOut?: () => void
   read?: () => RootUpdateStatus | null
   now?: () => number
   sleep?: (ms: number) => Promise<void>
@@ -147,10 +149,19 @@ export type WatchResult = 'none' | 'fallback' | 'sent' | 'timeout'
  * Wait for root's final word on an update and tell the owner once. The notice is
  * cleared before the send, in the same synchronous step as the check, so two
  * watchers (boot and apply) cannot both send.
+ *
+ * After 15 minutes the owner hears that it is taking longer, once (the notice
+ * is marked, not cleared), and the watch goes on: the final result still
+ * comes, from this watcher or from the boot watcher after root restarts us.
+ * Only a `running` status old enough to mean root died ends it without one.
  */
 export async function watchRootUpdate(opts: WatchOptions): Promise<WatchResult> {
   const pending = opts.pending ?? (() => pendingRestartNotice())
   const clear = opts.clear ?? (() => clearRestartNotice())
+  const markTimedOut = opts.markTimedOut ?? (() => {
+    const n = pendingRestartNotice()
+    if (n) rememberRestartNotice({ ...n, timedOut: true })
+  })
   const read = opts.read ?? (() => readRootUpdateStatus())
   const now = opts.now ?? Date.now
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
@@ -158,6 +169,7 @@ export async function watchRootUpdate(opts: WatchOptions): Promise<WatchResult> 
   // Root writes `running` before it stages (download, npm ci, build), which can take minutes.
   const timeoutMs = opts.timeoutMs ?? 15 * 60 * 1000
   const start = now()
+  let told = false
 
   const claim = (): RestartNotice | null => {
     const n = pending()
@@ -182,14 +194,15 @@ export async function watchRootUpdate(opts: WatchOptions): Promise<WatchResult> 
     } else if (runningIsStale(status, now())) {
       const n = claim()
       if (!n) return 'none'
-      await opts.send(n.chatId, UPDATE_TIMEOUT_NOTICE)
+      if (!n.timedOut && !told) await opts.send(n.chatId, UPDATE_TIMEOUT_NOTICE)
       return 'timeout'
     }
-    if (now() - start >= timeoutMs) {
-      const n = claim()
-      if (!n) return 'none'
-      await opts.send(n.chatId, UPDATE_TIMEOUT_NOTICE)
-      return 'timeout'
+    if (now() - start >= timeoutMs && !notice.timedOut && !told) {
+      // Checked and marked in one synchronous step, so the line goes out once.
+      // `told` holds even if the mark could not be saved.
+      told = true
+      markTimedOut()
+      await opts.send(notice.chatId, UPDATE_TIMEOUT_NOTICE)
     }
     await sleep(pollMs)
   }

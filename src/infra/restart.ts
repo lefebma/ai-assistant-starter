@@ -53,6 +53,11 @@ export interface RestartNotice {
   toVersion: string
   /** When it was remembered (ms). Absent on a notice written by an older build. */
   at?: number
+  /**
+   * The owner was already told a root update is taking longer than expected.
+   * The notice stays pending so the final result is still reported once.
+   */
+  timedOut?: boolean
 }
 
 export function rememberRestartNotice(
@@ -80,6 +85,7 @@ export function pendingRestartNotice(
       chatId: parsed.chatId,
       toVersion: parsed.toVersion ?? '',
       ...(typeof parsed.at === 'number' ? { at: parsed.at } : {}),
+      ...(parsed.timedOut === true ? { timedOut: true } : {}),
     }
   } catch {
     return null
