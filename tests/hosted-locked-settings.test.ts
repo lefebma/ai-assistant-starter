@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { rolesFile, PROJECT_ROOT } from '../src/config.js'
 import { setUpGogShim } from '../src/connect/instance.js'
 import { resolveGogBin, setGogShim } from '../src/infra/gog-bin.js'
-import { spawnClaudeFencedAsync } from '../src/infra/claude-auth.js'
+import { spawnClaude, spawnClaudeFencedAsync } from '../src/infra/claude-auth.js'
 import { launchChrome } from '../src/browser.js'
 
 describe('locked layout settings', () => {
@@ -38,5 +38,35 @@ describe('locked layout settings', () => {
 
   it('refuses to launch Chrome on a locked box', () => {
     expect(launchChrome({ locked: true })).toEqual({ ok: false, error: 'The browser is not available on a hosted box.' })
+  })
+})
+
+describe('fenced auth check argv', () => {
+  it('async: runs through the join helper with a 20 s timeout', async () => {
+    const calls: unknown[][] = []
+    const exec = ((...a: unknown[]) => { calls.push(a); (a[3] as (e: null, o: string) => void)(null, '{"loggedIn":true}') }) as never
+    const out = await spawnClaudeFencedAsync('/c/claude', ['auth', 'status', '--json'], '/sys/fs/cgroup/havn-tools', '/opt/havn/bin/egress-join', exec)
+    expect(out).toBe('{"loggedIn":true}')
+    expect(calls[0][0]).toBe('/bin/sh')
+    expect(calls[0][1]).toEqual(['-c', '"$0" && exec "$@"', '/opt/havn/bin/egress-join', '/c/claude', 'auth', 'status', '--json'])
+    expect((calls[0][2] as { timeout: number }).timeout).toBe(20_000)
+  })
+
+  it('async: with no cgroup the command runs directly', async () => {
+    const calls: unknown[][] = []
+    const exec = ((...a: unknown[]) => { calls.push(a); (a[3] as (e: null, o: string) => void)(null, 'x') }) as never
+    await spawnClaudeFencedAsync('/c/claude', ['auth', 'status', '--json'], '', '', exec)
+    expect(calls[0].slice(0, 2)).toEqual(['/c/claude', ['auth', 'status', '--json']])
+  })
+
+  it('sync spawnClaude (selftest CLI, setup wizard, setup web) is fenced only when locked', () => {
+    const calls: unknown[][] = []
+    const spawn = ((...a: unknown[]) => { calls.push(a); return { stdout: 'ok' } }) as never
+    spawnClaude('/c/claude', ['auth', 'status', '--json'], true, '/sys/fs/cgroup/havn-tools', '/opt/havn/bin/egress-join', spawn)
+    expect(calls[0][0]).toBe('/bin/sh')
+    expect(calls[0][1]).toEqual(['-c', '"$0" && exec "$@"', '/opt/havn/bin/egress-join', '/c/claude', 'auth', 'status', '--json'])
+    expect((calls[0][2] as { timeout: number }).timeout).toBe(20_000)
+    spawnClaude('/c/claude', ['auth'], false, '/sys/fs/cgroup/havn-tools', '/opt/havn/bin/egress-join', spawn)
+    expect(calls[1].slice(0, 2)).toEqual(['/c/claude', ['auth']])
   })
 })
