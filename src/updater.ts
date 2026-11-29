@@ -93,8 +93,10 @@ export function syncReplyConventions(): void {
  *
  * Shared by applySourceUpdate and scripts/post-update.ts, which root runs as
  * havn after it installs a release on a locked box (deploy/root/havn-root.mjs).
+ * There (`locked`) .mcp.json is root-owned code the release rendered in the
+ * stage, so it is not touched.
  */
-export function runPostUpdateSync(): void {
+export function runPostUpdateSync(locked: boolean = false): void {
   try {
     const syncResult = syncAlwaysOnSkills()
     if (syncResult.installed.length > 0) {
@@ -106,7 +108,7 @@ export function runPostUpdateSync(): void {
   } catch (syncErr) {
     logger.warn({ syncErr }, 'Always-on skill sync failed; continuing update')
   }
-  syncPlaywrightMcp()
+  if (!locked) syncPlaywrightMcp()
   syncReplyConventions()
 }
 

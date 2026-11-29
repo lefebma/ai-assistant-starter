@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, statSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  requestRootUpdate, readRootUpdateStatus, rootUpdateNotice, planUpdateCommand, watchRootUpdate, UPDATE_TIMEOUT_NOTICE,
+  requestRootUpdate, readRootUpdateStatus, rootUpdateNotice, planUpdateCommand, watchRootUpdate, UPDATE_TIMEOUT_NOTICE, STALE_RUNNING_MS,
   type RootUpdateStatus,
 } from '../src/update/root-request.js'
 import { rememberRestartNotice, pendingRestartNotice } from '../src/infra/restart.js'
@@ -88,8 +88,8 @@ describe('boot notice', () => {
 describe('stale running guard', () => {
   it('treats a running status older than 10 minutes as not running', () => {
     const now = 100_000_000
-    expect(planUpdateCommand(true, st('running', { at: now - 9 * 60_000 }), now).kind).toBe('already_running')
-    expect(planUpdateCommand(true, st('running', { at: now - 11 * 60_000 }), now).kind).toBe('ask_root')
+    expect(planUpdateCommand(true, st('running', { at: now - 29 * 60_000 }), now).kind).toBe('already_running')
+    expect(planUpdateCommand(true, st('running', { at: now - 31 * 60_000 }), now).kind).toBe('ask_root')
   })
 })
 
@@ -129,9 +129,13 @@ describe('watchRootUpdate', () => {
     expect(r.sent).toEqual([UPDATE_TIMEOUT_NOTICE])
     expect(UPDATE_TIMEOUT_NOTICE).toBe("The update is taking longer than expected. I'll keep running on the current version.")
     expect(r.notice).toBeNull()
+    // Staging runs under `running` too, so the watcher waits 15 minutes.
+    expect(r.o.now() - 1000).toBeGreaterThanOrEqual(15 * 60_000)
+    expect(r.o.now() - 1000).toBeLessThan(16 * 60_000)
+    expect(STALE_RUNNING_MS).toBe(30 * 60_000)
   })
   it('a stale running status is a timeout at once', async () => {
-    const r = rig({ statuses: [st('running', { at: 200 })], startNow: 200 + 11 * 60_000 })
+    const r = rig({ statuses: [st('running', { at: 200 })], startNow: 200 + 31 * 60_000 })
     expect(await watchRootUpdate(r.o)).toBe('timeout')
     expect(r.sent).toEqual([UPDATE_TIMEOUT_NOTICE])
   })

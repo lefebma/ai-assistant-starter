@@ -101,26 +101,164 @@ const reasonOf = (err, fallback) => (err instanceof Plain ? err.reason : fallbac
 
 // ---------- Env filtering ----------
 
-/** Keys that change how programs load code or find binaries. */
+/** The brief's deny list. Kept, and still applied, but the allowlist below is the control. */
 export const ENV_DENY = [/^NODE_OPTIONS$/, /^LD_/, /^PATH$/, /^HOME$/, /_BIN$/]
 const ENV_KEY = /^[A-Z][A-Z0-9_]*$/
 
-/** Keep `KEY=value` lines with a plain key that no deny rule matches. Drop everything else. */
+/**
+ * Keys havn.env may never carry, even if the app reads them. systemd lets an
+ * EnvironmentFile override the unit's own Environment= lines, so anything
+ * here would let a file havn once wrote change what runs outside the fence or
+ * where it connects. tests/havn-root.test.ts scans src/ and scripts/ for env
+ * reads: every key found must be in ENV_ALLOW or match one of these.
+ */
+export const ENV_NEVER = [
+  { match: /^NODE_/, why: 'changes how Node loads code or trusts certificates' },
+  { match: /^LD_/, why: 'changes which libraries load' },
+  { match: /^(PATH|HOME)$/, why: 'decides which programs and settings run; the unit sets it' },
+  { match: /(_BIN|_PATH)$/, why: 'names a program to run' },
+  { match: /^GIT_/, why: 'git runs commands from its env; safe-git and the unit set these' },
+  { match: /^SSH_/, why: 'ssh runs commands from its env' },
+  { match: /^(BASH_ENV|ENV|SHELL|COMSPEC)$/, why: 'a shell runs it' },
+  { match: /_PROXY$/, why: 'decides where traffic goes' },
+  // The root-owned gog shim stays byte-identical to shimSource (Task 4), so it
+  // still reads HAVN_GOG_REAL. The control is here: havn.env can never set it,
+  // and the unit sets it to /usr/local/bin/gog.
+  { match: /^HAVN_/, why: 'operator settings read on the operator machine, and HAVN_GOG_REAL, which the unit sets' },
+  { match: /^EGRESS/, why: 'fence policy; only root-owned /etc/havn/egress.env and the unit set it' },
+  { match: /^SSL_CERT_/, why: 'decides which certificates are trusted' },
+  { match: /^(TMPDIR|XDG_[A-Z0-9_]*)$/, why: 'where programs keep runtime files and look for config' },
+  { match: /^NPM_CONFIG_/, why: 'npm settings, which can run scripts' },
+  { match: /^(PYTHON|PERL|RUBY)/, why: 'interpreter load paths' },
+  { match: /^CLAUDE_CONFIG_DIR$/, why: 'where the Claude CLI reads settings that can run commands' },
+  { match: /^ANTHROPIC_(BASE_URL|AUTH_TOKEN)$/, why: 'routes model traffic; only the app sets it, for the privacy relay' },
+  { match: /^(AGENT_PROJECT_ROOT|AGENT_STORE_DIR|AGENT_VAULT_DIR|DASHBOARD_JOBS_FILE)$/, why: 'dev and test overrides of where the app lives and keeps state; the layout fixes these on a box' },
+  { match: /^GOG_(ACCESS_TOKEN|RELAY_TOKENS|ACCOUNT)$/, why: 'set by the bot for each gog call' },
+  { match: /^(INVOCATION_ID|XPC_SERVICE_NAME|CLAUDECODE|CLAUDE_CODE_SSE_PORT)$/, why: 'set by the service manager or the Claude CLI, never configuration' },
+  { match: /^(VULTR_API_KEY|CLOUDFLARE_API_TOKEN|CLOUDFLARE_ZONE_ID|GITHUB_DEPLOY_TOKEN|TAILSCALE_AUTH_KEY)$/, why: 'operator credentials, never on a box' },
+  { match: /^CLAUDE_CODE_USE_/, why: 'sends Claude Code to another provider, past the privacy relay' },
+  { match: /^SELFTEST_/, why: 'test only' },
+]
+
+/** Keys the app reads from its env file and that change nothing about what runs. */
+export const ENV_ALLOW = new Set([
+  'AGENT_MODEL',
+  'AGENT_RUNTIME',
+  'AGENT_RUNTIME_CRON',
+  'AI_BASE_URL',
+  'AI_HISTORY_MAX_BYTES',
+  'AI_MCP',
+  'AI_MODEL',
+  'AI_MODEL_CHEAP',
+  'AI_MODEL_STRONG',
+  'AI_PROVIDER',
+  'ALLOWED_CHAT_ID',
+  'ANTHROPIC_API_KEY',
+  'APP_NAME',
+  'ASSISTANT_NAME',
+  'AUDIT_DIR',
+  'AUDIT_WITNESS_TOKEN',
+  'AUDIT_WITNESS_URL',
+  'AZURE_API_KEY',
+  'AZURE_API_VERSION',
+  'AZURE_RESOURCE_NAME',
+  'CALENDAR_ACCOUNT',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'COCKPIT_5H_TOKEN_CAP',
+  'COCKPIT_DAILY_SESSION_CAP',
+  'COCKPIT_DAILY_TOKEN_CAP',
+  'CONNECT_BOX_ID',
+  'CONNECT_HANDOFF_KEY',
+  'CONNECT_RELAY_URL',
+  'DASHBOARD_DATA_DIR',
+  'DASHBOARD_DIR',
+  'DISCORD_ALLOWED_USERS',
+  'DISCORD_BOT_TOKEN',
+  'ELEVENLABS_API_KEY',
+  'GITHUB_TOKEN',
+  'GMAIL_CLEANUP_ACCOUNT',
+  'GMAIL_CLEANUP_CHAT_ID',
+  'GOOGLE_API_KEY',
+  'GOOGLE_MAPS_API_KEY',
+  'HTTP_BEARER_TOKEN',
+  'HTTP_PORT',
+  'LIVE_MODEL',
+  'LIVE_PROVIDER',
+  'LIVE_VOICE',
+  'LOG_DEST',
+  'LOG_LEVEL',
+  'MAPS_PROVIDER',
+  'MAPS_PROXY_TOKEN',
+  'MAPS_PROXY_URL',
+  'MONTHLY_AUDIT',
+  'MS_ACCOUNT',
+  'MS_CLIENT_ID',
+  'MS_TENANT_ID',
+  'OPENAI_API_KEY',
+  'OPEN_MODEL_API_KEY',
+  'OWNER_NAME',
+  'PLATFORM',
+  'PRIMARY_CHAT_ID',
+  'PRIVACY',
+  'PRIVACY_FINDER',
+  'PUBLIC_HOSTNAME',
+  'REQUEST_EMAIL',
+  'SCHEDULER_ENABLED',
+  'SEND_RECIPIENT_LIMIT',
+  'SERVICE_LABEL',
+  'SERVICE_NAME',
+  'SESSION_MAX_AGE_HOURS',
+  'SESSION_MAX_MESSAGES',
+  'SESSION_ROTATE_SUMMARY',
+  'SHORTCUT_WAIT_SECONDS',
+  'SLACK_ALLOWED_USERS',
+  'SLACK_APP_TOKEN',
+  'SLACK_BOT_TOKEN',
+  'SUPPORT_EMAIL',
+  'SYNC_BRANCH',
+  'SYNC_REMOTE',
+  'TEAMS_APP_ID',
+  'TEAMS_APP_SECRET',
+  'TEAMS_TENANT_ID',
+  'TELEGRAM_BOT_TOKEN',
+  'TIMEZONE',
+  'TIPS',
+  'TOOL_GUARD',
+  'TTS_VOICE',
+  'UPDATE_NOTICE',
+  'VAULT_KEY_BACKEND',
+  'VOICE_LINK_GRACE_MINUTES',
+  'VOICE_LINK_TTL_HOURS',
+  'VOICE_TRANSCRIPT_DAYS',
+  'WATCHDOG_TIMEOUT_MIN',
+])
+
+/** Per-mailbox names (src/imap/store.ts): IMAP_ACCOUNT_<MAILBOX>, IMAP_PASSWORD_<MAILBOX>. Data only. */
+export const ENV_ALLOW_PREFIXES = ['IMAP_ACCOUNT_', 'IMAP_PASSWORD_']
+
+const neverAllowed = (key) => ENV_NEVER.some((r) => r.match.test(key)) || ENV_DENY.some((r) => r.test(key))
+/** True for a key havn.env may hold. ENV_NEVER and ENV_DENY win over ENV_ALLOW. */
+export const envKeyAllowed = (key) =>
+  ENV_KEY.test(key) && (ENV_ALLOW.has(key) || ENV_ALLOW_PREFIXES.some((p) => key.startsWith(p) && key.length > p.length)) && !neverAllowed(key)
+
+/** Keep `KEY=value` lines whose key is allowed. Drop comments and everything else. */
 export function filterEnv(text) {
   let out = ''
   for (const raw of String(text).split('\n')) {
     const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
     const eq = line.indexOf('=')
     if (eq <= 0) continue
-    const key = line.slice(0, eq)
-    if (!ENV_KEY.test(key)) continue
-    if (ENV_DENY.some((r) => r.test(key))) continue
+    if (!envKeyAllowed(line.slice(0, eq))) continue
     out += `${line}\n`
   }
   return out
 }
 
-/** Existing lines keep their place; a key setup also has takes setup's value; new keys go at the end. */
+/**
+ * Existing allowed lines and comments keep their place; a key setup also has
+ * takes setup's value; new keys go at the end. An existing key that is not
+ * allowed is dropped, so one planted before this release does not survive.
+ */
 function mergeEnv(existing, incoming) {
   const add = new Map()
   for (const line of incoming.split('\n')) {
@@ -130,10 +268,14 @@ function mergeEnv(existing, incoming) {
   const out = []
   const lines = existing.split('\n')
   if (lines.length && lines[lines.length - 1] === '') lines.pop()
-  for (const line of lines) {
+  for (const raw of lines) {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+    const trimmed = line.trim()
+    if (trimmed === '' || trimmed.startsWith('#')) { out.push(line); continue }
     const eq = line.indexOf('=')
     const key = eq > 0 ? line.slice(0, eq) : null
-    if (key !== null && add.has(key)) {
+    if (key === null || !envKeyAllowed(key)) continue
+    if (add.has(key)) {
       out.push(add.get(key))
       add.delete(key)
     } else {
@@ -166,7 +308,14 @@ function inside(dir, p) {
   return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
 }
 
-/** Every symlink under `dir` that is absolute or resolves outside `dir`. Never follows links. */
+/**
+ * Every symlink under `dir` that is not allowed. A link is allowed only when
+ * it is relative, sits inside one of the CODE_PATHS entries, and resolves
+ * inside that same entry. So node_modules/.bin/tsc -> ../typescript/bin/tsc
+ * passes, while dist/x -> ../store/y (root code loading a havn file after the
+ * swap), any absolute link and any link at the top of the tree fail. Never
+ * follows links.
+ */
 export function findEscapingLinks(dir) {
   const bad = []
   const walk = (d) => {
@@ -175,7 +324,10 @@ export function findEscapingLinks(dir) {
       const st = lstatSync(p)
       if (st.isSymbolicLink()) {
         const to = readlinkSync(p)
-        if (isAbsolute(to) || !inside(dir, resolve(dirname(p), to))) bad.push(p)
+        const top = relative(dir, p).split(sep)[0]
+        const home = join(dir, top)
+        const ok = !isAbsolute(to) && p !== home && CODE_PATHS.includes(top) && inside(home, resolve(dirname(p), to))
+        if (!ok) bad.push(p)
       } else if (st.isDirectory()) {
         walk(p)
       }
@@ -185,14 +337,41 @@ export function findEscapingLinks(dir) {
   return bad
 }
 
+/**
+ * Regular files under `dir` with a hard link outside it: the link count is
+ * higher than the names found inside. npm ci makes in-tree hard links (esbuild
+ * links its platform binary), which are fine; a link to a file elsewhere
+ * would let root's chown reach outside the stage.
+ */
+export function findOutsideHardlinks(dir) {
+  const seen = new Map()
+  const walk = (d) => {
+    for (const name of readdirSync(d)) {
+      const p = join(d, name)
+      const st = lstatSync(p)
+      if (st.isDirectory()) walk(p)
+      else if (st.isFile() && st.nlink > 1) {
+        const k = `${st.dev}:${st.ino}`
+        const e = seen.get(k) ?? { path: p, nlink: st.nlink, count: 0 }
+        e.count++
+        seen.set(k, e)
+      }
+    }
+  }
+  walk(dir)
+  return [...seen.values()].filter((e) => e.count < e.nlink).map((e) => e.path)
+}
+
 // ---------- Files root reads and writes ----------
 
 /**
  * Read a small file without following a final symlink. Throws Plain(reason)
- * for a link, a non-regular file, the wrong owner or an oversize file.
+ * for a link, a non-regular file, the wrong owner, an oversize file, or (with
+ * singleLink, for files in havn-writable places) a file with more than one
+ * hard link.
  * Returns null when it does not exist.
  */
-function readNoFollow(path, maxBytes, reason, ownerUid) {
+function readNoFollow(path, maxBytes, reason, ownerUid, singleLink = false) {
   let fd
   try {
     fd = openSync(path, NOFOLLOW_READ)
@@ -203,6 +382,8 @@ function readNoFollow(path, maxBytes, reason, ownerUid) {
   try {
     const st = fstatSync(fd)
     if (!st.isFile()) throw new Plain(reason, 'not a regular file')
+    // A hard link to a file elsewhere would let havn point root at it.
+    if (singleLink && st.nlink !== 1) throw new Plain(reason, 'a hard link')
     if (ownerUid !== undefined && st.uid !== ownerUid) throw new Plain(reason, 'wrong owner')
     if (st.size > maxBytes) throw new Plain(reason, 'too large')
     const buf = Buffer.alloc(maxBytes + 1)
@@ -368,7 +549,7 @@ function readRequest(path) {
   }
   let text
   try {
-    text = readNoFollow(path, MAX_REQUEST_BYTES, 'bad request')
+    text = readNoFollow(path, MAX_REQUEST_BYTES, 'bad request', undefined, true)
   } catch {
     unlinkQuiet(path)
     return 'bad'
@@ -438,6 +619,10 @@ async function stopBuildProcesses(deps) {
 /** Kill build processes, take the tree back as root:root, then look for links out. */
 async function takeBack(dir, deps) {
   await stopBuildProcesses(deps)
+  // Hard links first: chown changes the inode, so one reaching outside must
+  // be refused before root touches it.
+  const hard = findOutsideHardlinks(dir)
+  if (hard.length) throw new Plain('release contains a hard link', hard.slice(0, 3).join(', '))
   chownTree(dir, 0, 0, deps)
   const bad = findEscapingLinks(dir)
   if (bad.length) throw new Plain('release contains a link outside itself', bad.slice(0, 3).join(', '))
@@ -505,6 +690,14 @@ export async function stage(depsIn) {
   if (b.code !== 0) {
     await stopBuildProcesses(deps)
     throw new Plain('the new release could not be built', b.stderr.slice(-300))
+  }
+  // .mcp.json names commands that run, so it is root-owned code on a locked
+  // box: the release renders it here, for the final install path, and swap
+  // moves it in with everything else.
+  const mcp = await asBuild(['/usr/bin/node', join('dist', 'scripts', 'render-mcp.js'), dir, deps.paths.root], dir, home, deps, 60_000)
+  if (mcp.code !== 0) {
+    await stopBuildProcesses(deps)
+    throw new Plain('the new release could not be built', mcp.stderr.slice(-300))
   }
   await takeBack(dir, deps)
   return { dir, version }
@@ -618,7 +811,9 @@ function pruneBackups(dir, keep, deps) {
 /**
  * Restart havn and wait for 60 s of continuous `active`, polling every 5 s.
  * Not active before the first active reading is start-up; any drop after it
- * is a failure. Gives up at 90 s.
+ * fails at once rather than restarting the 60 s window. That is deliberate:
+ * havn runs with Restart=always and RestartSec=70, so a drop means the new
+ * version crashed and will be down past the 90 s limit anyway. Gives up at 90 s.
  */
 async function restartHealthy(deps) {
   const r = await deps.run('systemctl', ['restart', SERVICE], { env: baseEnv() })
@@ -671,23 +866,11 @@ export async function runUpdate(depsIn) {
   if (req === 'bad') return finish({ state: 'failed', from, reason: 'bad request' })
   if (!from) return finish({ state: 'failed', from, reason: 'the running version could not be read' })
 
-  let staged
-  try {
-    staged = await stage(deps)
-  } catch (err) {
-    deps.log(`stage failed: ${err && err.message}`)
-    try { await stopBuildProcesses(deps) } catch { /* best effort */ }
-    try { removeStages(P.staging) } catch { /* best effort */ }
-    return finish({ state: 'failed', from, reason: reasonOf(err, 'the update could not be prepared') })
-  }
-  const to = staged.version
-  if (compareVersions(to, from) <= 0) {
-    removeStages(P.staging)
-    return finish({ state: 'current', from })
-  }
-
-  writeStatus({ state: 'running', from, to, at: deps.now() }, P.status)
+  // `running` goes out as soon as the request is good, so the bot's "already
+  // running" guard covers staging too. From here a terminal state always follows.
+  writeStatus({ state: 'running', from, at: deps.now() }, P.status)
   let final = null
+  let to
   let swapped = false
   let wentBack = false
   const backupDir = join(P.backups, `v${from}-${deps.now()}`)
@@ -707,29 +890,44 @@ export async function runUpdate(depsIn) {
   }
 
   try {
-    ensureDir(P.backups, 0o700, deps)
-    let inPlace = false
+    let staged = null
     try {
-      swap(staged.dir, P.root, backupDir, deps)
-      inPlace = true
+      staged = await stage(deps)
     } catch (err) {
-      deps.log(`swap failed: ${err && err.message}`)
-      const reason = reasonOf(err, 'the new version could not be put in place')
-      // Nothing was moved if the backup was never made (a refused link).
-      final = exists(backupDir) ? await goBack('failed', reason) : { state: 'failed', from, reason }
+      deps.log(`stage failed: ${err && err.message}`)
+      try { await stopBuildProcesses(deps) } catch { /* best effort */ }
+      final = { state: 'failed', from, reason: reasonOf(err, 'the update could not be prepared') }
     }
-    if (inPlace) {
-      swapped = true
-      await postUpdate(P.root, deps)
-      if (await restartHealthy(deps)) {
-        final = { state: 'updated', from, to }
-        pruneBackups(P.backups, KEEP_BACKUPS, deps)
+    if (staged) {
+      to = staged.version
+      if (compareVersions(to, from) <= 0) {
+        final = { state: 'current', from }
       } else {
-        final = await goBack('rolled_back')
+        ensureDir(P.backups, 0o700, deps)
+        let inPlace = false
+        try {
+          swap(staged.dir, P.root, backupDir, deps)
+          inPlace = true
+        } catch (err) {
+          deps.log(`swap failed: ${err && err.message}`)
+          const reason = reasonOf(err, 'the new version could not be put in place')
+          // Nothing was moved if the backup was never made (a refused link).
+          final = exists(backupDir) ? await goBack('failed', reason) : { state: 'failed', from, reason }
+        }
+        if (inPlace) {
+          swapped = true
+          await postUpdate(P.root, deps)
+          if (await restartHealthy(deps)) {
+            final = { state: 'updated', from, to }
+            pruneBackups(P.backups, KEEP_BACKUPS, deps)
+          } else {
+            final = await goBack('rolled_back')
+          }
+        }
       }
     }
   } catch (err) {
-    deps.log(`update failed after the swap: ${err && err.message}`)
+    deps.log(`update failed: ${err && err.message}`)
     if (swapped && !wentBack) final = await goBack('rolled_back')
   } finally {
     if (!final) final = { state: 'failed', from, reason: 'the update stopped unexpectedly' }
@@ -762,7 +960,7 @@ export function importEnv(depsIn) {
   const havn = deps.lookup(APP_USER)
   let text
   try {
-    text = readNoFollow(setupEnv, MAX_SETUP_ENV_BYTES, 'store/setup-env is not a plain file from setup', havn.uid)
+    text = readNoFollow(setupEnv, MAX_SETUP_ENV_BYTES, 'store/setup-env is not a plain file from setup', havn.uid, true)
   } catch (err) {
     unlinkQuiet(setupEnv)
     throw new Error(`${err.message}; nothing imported`)

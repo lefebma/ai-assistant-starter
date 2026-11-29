@@ -9,8 +9,8 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
-  readlinkSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  readlinkSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
@@ -18,6 +18,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import * as root from '../deploy/root/havn-root.mjs'
 import { DATA_DIRS, HAVN_ENV_FILE, LOCKED_ROOT, OWNER_FILES, UPDATE_REQUEST_NAME, UPDATE_STATUS_FILE } from '../src/hosted/layout.js'
 import { readRootUpdateStatus } from '../src/update/root-request.js'
+import { renderPlaywrightMcp } from '../src/setup/mcp-config.js'
 
 const REPO = join(__dirname, '..')
 const dirs: string[] = []
@@ -93,6 +94,7 @@ interface Harness {
   calls: Array<{ file: string; args: string[]; cwd?: string; env?: Record<string, string> }>
   chowns: string[]
   restores: number
+  statusAtFetch?: string
   box: string
   paths: Record<string, string>
 }
@@ -142,6 +144,10 @@ function harness(s: Scenario, box = makeBox()): Harness {
         s.afterInstall?.(opts.cwd!)
         return ok
       }
+      if (cmd[0] === '/usr/bin/node' && cmd[1] === join('dist', 'scripts', 'render-mcp.js')) {
+        writeFileSync(join(cmd[2], '.mcp.json'), renderPlaywrightMcp(cmd[3], '/usr/bin/node'))
+        return ok
+      }
       if (cmd[0] === 'npm' && cmd[1] === 'run' && cmd[2] === 'build') {
         mkdirSync(join(opts.cwd!, 'dist', 'scripts'), { recursive: true })
         mkdirSync(join(opts.cwd!, 'dist', 'src'), { recursive: true })
@@ -154,6 +160,7 @@ function harness(s: Scenario, box = makeBox()): Harness {
     return ok
   }
   const fetchFake = async (url: string) => {
+    h.statusAtFetch ??= existsSync(paths.status) ? JSON.parse(readFileSync(paths.status, 'utf-8')).state : 'none'
     if (url === TAR_URL) {
       const st = s.tarStatus ?? 200
       return st === 200 ? new Response(new Uint8Array(s.release.tar)) : new Response('Not Found', { status: st })
@@ -200,6 +207,41 @@ function snapshot(dir: string): string[] {
   return out
 }
 
+/**
+ * Every env key name the app reads, found the same way ENV_ALLOW was built:
+ * process.env.X, env.X / env['X'], readEnvFile(['X']), getSecret('X') and the
+ * read/pick/lookup/fromEnv helpers, secret-shaped string literals, the setup
+ * renderer's KEY= lines, and .env.example.
+ */
+function scanEnvKeys(): Set<string> {
+  const K = '([A-Z][A-Z0-9_]*)'
+  const pats = [
+    new RegExp(`process\\.env\\.${K}`, 'g'),
+    new RegExp(`process\\.env\\[['"]${K}['"]\\]`, 'g'),
+    new RegExp(`\\benv(?:\\.|\\[['"])${K}`, 'g'),
+    new RegExp(`\\b(?:getSecret|read|fromEnv|lookup|pick|env)\\(['"]${K}['"]`, 'g'),
+    /['"]([A-Z][A-Z0-9_]*_(?:API_KEY|TOKEN|SECRET))['"]/g,
+  ]
+  const keys = new Set<string>()
+  const scan = (p: string) => {
+    const t = readFileSync(p, 'utf-8')
+    for (const r of pats) for (const m of t.matchAll(r)) keys.add(m[1])
+    for (const m of t.matchAll(/readEnvFile\(\[([^\]]*)\]/g)) for (const k of m[1].matchAll(/['"]([A-Z][A-Z0-9_]*)['"]/g)) keys.add(k[1])
+    if (p.includes(`${sep}src${sep}setup${sep}`)) for (const m of t.matchAll(/['"`]#?\s?([A-Z][A-Z0-9_]*)=/g)) keys.add(m[1])
+  }
+  const walk = (d: string) => {
+    for (const n of readdirSync(d)) {
+      const p = join(d, n)
+      if (statSync(p).isDirectory()) walk(p)
+      else if (p.endsWith('.ts')) scan(p)
+    }
+  }
+  walk(join(REPO, 'src'))
+  walk(join(REPO, 'scripts'))
+  for (const m of readFileSync(join(REPO, '.env.example'), 'utf-8').matchAll(/^#?\s?([A-Z][A-Z0-9_]*)=/gm)) keys.add(m[1])
+  return keys
+}
+
 // ---------- pure pieces ----------
 
 describe('filterEnv', () => {
@@ -207,7 +249,34 @@ describe('filterEnv', () => {
     expect(root.filterEnv('NODE_OPTIONS=--require x\nTIMEZONE=UTC\nGOG_BIN=/tmp/x\nLD_PRELOAD=y\n# c\n')).toBe('TIMEZONE=UTC\n')
   })
   it('drops PATH, HOME, lower case, export lines and lines without =', () => {
-    expect(root.filterEnv('PATH=/x\nHOME=/y\nlower=1\nexport A=1\nnoequals\n B=2\nOK_1=a=b\r\n')).toBe('OK_1=a=b\n')
+    expect(root.filterEnv('PATH=/x\nHOME=/y\nlower=1\nexport A=1\nnoequals\n B=2\nTIMEZONE=a=b\r\n')).toBe('TIMEZONE=a=b\n')
+  })
+  it('keeps only allowed keys: unknown keys and every ENV_NEVER key are dropped', () => {
+    const planted = ['HAVN_GOG_REAL=/opt/havn/store/x', 'GIT_SSH_COMMAND=sh', 'GIT_CONFIG_GLOBAL=/tmp/g', 'NODE_PATH=/x', 'BASH_ENV=/x',
+      'HTTPS_PROXY=http://x', 'EGRESS_CGROUP=/', 'EGRESS=off', 'CLAUDE_CONFIG_DIR=/x', 'XDG_CONFIG_HOME=/x', 'TMPDIR=/x', 'SSL_CERT_FILE=/x',
+      'PYTHONPATH=/x', 'NPM_CONFIG_PREFIX=/x', 'ANTHROPIC_BASE_URL=http://x', 'SOMETHING_NEW=1']
+    expect(root.filterEnv(`${planted.join('\n')}\nTELEGRAM_BOT_TOKEN=t\nIMAP_PASSWORD_ME=p\nIMAP_PASSWORD_=x\n`)).toBe('TELEGRAM_BOT_TOKEN=t\nIMAP_PASSWORD_ME=p\n')
+  })
+  it('drops ENV_NEVER and ENV_DENY keys even if someone adds them to ENV_ALLOW', () => {
+    const added = ['NODE_OPTIONS', 'GIT_SSH_COMMAND', 'HAVN_GOG_REAL', 'FOO_BIN']
+    for (const k of added) root.ENV_ALLOW.add(k)
+    try {
+      expect(root.filterEnv(added.map((k) => `${k}=x`).join('\n'))).toBe('')
+    } finally {
+      for (const k of added) root.ENV_ALLOW.delete(k)
+    }
+  })
+  it('ENV_ALLOW and ENV_NEVER do not overlap', () => {
+    for (const k of root.ENV_ALLOW) expect(root.ENV_NEVER.some((r: { match: RegExp }) => r.match.test(k)), k).toBe(false)
+    for (const r of root.ENV_NEVER) expect(typeof r.why === 'string' && r.why.length > 0).toBe(true)
+  })
+  it('drift: every env key read in src/ and scripts/ is allowed or never, by choice', () => {
+    const keys = scanEnvKeys()
+    expect(keys.size).toBeGreaterThan(50)
+    const unsorted = [...keys].filter((k) => !root.ENV_ALLOW.has(k) && !root.ENV_NEVER.some((r: { match: RegExp }) => r.match.test(k)))
+    expect(unsorted, 'add each to ENV_ALLOW or ENV_NEVER in deploy/root/havn-root.mjs').toEqual([])
+    // The scan sees the keys this rule is about.
+    for (const k of ['HAVN_GOG_REAL', 'GIT_SSH_COMMAND', 'TELEGRAM_BOT_TOKEN', 'EGRESS_ALLOW', 'TIMEZONE']) expect(keys.has(k), k).toBe(true)
   })
   it('has the deny list from the brief', () => {
     expect(root.ENV_DENY.map((r: RegExp) => r.source)).toEqual(['^NODE_OPTIONS$', '^LD_', '^PATH$', '^HOME$', '_BIN$'])
@@ -252,16 +321,51 @@ describe('compareVersions and parseSha256File', () => {
 })
 
 describe('findEscapingLinks', () => {
-  it('finds absolute links and relative ones that leave the tree', () => {
+  const bad = (d: string) => root.findEscapingLinks(d).map((p: string) => relative(d, p)).sort()
+
+  it('allows a relative link that stays inside its own code path, like npm .bin links', () => {
     const d = tmp()
-    mkdirSync(join(d, 'a', 'b'), { recursive: true })
-    writeFileSync(join(d, 'a', 'f'), '')
-    symlinkSync('/etc/shadow', join(d, 'a', 'abs'))
-    symlinkSync('../../..', join(d, 'a', 'b', 'up'))
-    symlinkSync('../f', join(d, 'a', 'b', 'in'))
     mkdirSync(join(d, 'node_modules', '.bin'), { recursive: true })
-    symlinkSync('../pkg/cli.js', join(d, 'node_modules', '.bin', 'cli'))
-    expect(root.findEscapingLinks(d).map((p: string) => relative(d, p)).sort()).toEqual([join('a', 'abs'), join('a', 'b', 'up')])
+    mkdirSync(join(d, 'node_modules', 'foo'), { recursive: true })
+    writeFileSync(join(d, 'node_modules', 'foo', 'bin.js'), '')
+    symlinkSync('../foo/bin.js', join(d, 'node_modules', '.bin', 'foo'))
+    mkdirSync(join(d, 'node_modules', 'vite', 'node_modules', '.bin'), { recursive: true })
+    symlinkSync('../esbuild/bin/esbuild', join(d, 'node_modules', 'vite', 'node_modules', '.bin', 'esbuild'))
+    mkdirSync(join(d, 'dist', 'a'), { recursive: true })
+    symlinkSync('../b.js', join(d, 'dist', 'a', 'ok'))
+    expect(bad(d)).toEqual([])
+  })
+
+  it('refuses dist/x -> ../store/y, absolute links, links into another code path and links at the top', () => {
+    const d = tmp()
+    mkdirSync(join(d, 'dist', 'b'), { recursive: true })
+    mkdirSync(join(d, 'store'))
+    mkdirSync(join(d, 'tests'))
+    symlinkSync('../store/y', join(d, 'dist', 'x'))
+    symlinkSync('/etc/shadow', join(d, 'dist', 'abs'))
+    symlinkSync('../../..', join(d, 'dist', 'b', 'up'))
+    symlinkSync('../../node_modules/z', join(d, 'dist', 'b', 'other'))
+    symlinkSync('owner/PROFILE.md', join(d, 'PROFILE.md'))
+    symlinkSync('dist', join(d, 'src'))
+    symlinkSync('a', join(d, 'tests', 'in-non-code'))
+    expect(bad(d)).toEqual([
+      'PROFILE.md', join('dist', 'abs'), join('dist', 'b', 'other'), join('dist', 'b', 'up'), join('dist', 'x'), 'src', join('tests', 'in-non-code'),
+    ].sort())
+  })
+})
+
+describe('findOutsideHardlinks', () => {
+  it('allows hard links whose names are all inside (esbuild does this), refuses one to a file outside', () => {
+    const d = tmp()
+    mkdirSync(join(d, 'node_modules', 'esbuild', 'bin'), { recursive: true })
+    mkdirSync(join(d, 'node_modules', '@esbuild', 'linux-x64', 'bin'), { recursive: true })
+    writeFileSync(join(d, 'node_modules', '@esbuild', 'linux-x64', 'bin', 'esbuild'), 'bin')
+    linkSync(join(d, 'node_modules', '@esbuild', 'linux-x64', 'bin', 'esbuild'), join(d, 'node_modules', 'esbuild', 'bin', 'esbuild'))
+    expect(root.findOutsideHardlinks(d)).toEqual([])
+    const outside = join(tmp(), 'victim')
+    writeFileSync(outside, 'x')
+    linkSync(outside, join(d, 'node_modules', 'planted'))
+    expect(root.findOutsideHardlinks(d)).toEqual([join(d, 'node_modules', 'planted')])
   })
 })
 
@@ -299,6 +403,39 @@ describe('runUpdate', () => {
     const h = harness({ release: makeRelease({ version: '1.93.0' }) })
     request(h, JSON.stringify({ want: 'latest', pad: 'x'.repeat(5000) }))
     expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'failed', reason: 'bad request' })
+  })
+
+  it('refuses a request that is a hard link', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    const elsewhere = join(h.box, 'store', 'other.json')
+    writeFileSync(elsewhere, JSON.stringify({ want: 'latest' }))
+    linkSync(elsewhere, h.paths.request)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'failed', reason: 'bad request' })
+    expect(readFileSync(elsewhere, 'utf-8')).toContain('latest')
+    expect(h.calls).toEqual([])
+  })
+
+  it('a stage with a hard link to a file outside it is refused', async () => {
+    const victim = join(tmp(), 'victim')
+    writeFileSync(victim, 'not yours')
+    const h = harness({
+      release: makeRelease({ version: '1.93.0' }),
+      afterInstall: (dir) => linkSync(victim, join(dir, 'node_modules', 'planted')),
+    })
+    const before = snapshot(h.box)
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'failed', reason: 'release contains a hard link' })
+    expect(snapshot(h.box)).toEqual(before)
+    expect(h.chowns).not.toContain(join(h.paths.staging, 'stage-1.93.0', 'node_modules', 'planted'))
+  })
+
+  it('a release with dist/x -> ../store/y is refused', async () => {
+    const h = harness({
+      release: makeRelease({ version: '1.93.0' }),
+      afterInstall: (dir) => { mkdirSync(join(dir, 'dist'), { recursive: true }); symlinkSync('../store/evil.js', join(dir, 'dist', 'x')) },
+    })
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'failed', reason: 'release contains a link outside itself' })
   })
 
   it('a sha mismatch is failed, checksum mismatch, and the target is untouched', async () => {
@@ -378,6 +515,12 @@ describe('runUpdate', () => {
     expect(lstatSync(join(h.box, 'bin', 'gog')).mode & 0o777).toBe(0o755)
     expect(JSON.parse(readFileSync(join(h.box, 'bin', 'package.json'), 'utf-8'))).toEqual({ type: 'commonjs' })
     expect(lstatSync(join(h.box, 'bin', 'package.json')).mode & 0o777).toBe(0o644)
+    // .mcp.json was rendered in the stage for the final path and moved in as code.
+    expect(JSON.parse(readFileSync(join(h.box, '.mcp.json'), 'utf-8'))).toEqual({
+      mcpServers: { playwright: { command: '/usr/bin/node', args: [join(h.box, 'dist', 'scripts', 'playwright-mcp.js')] } },
+    })
+    // `running` was already out before the download started.
+    expect(h.statusAtFetch).toBe('running')
     // The status file is what the bot reads, with at in epoch ms.
     const read = readRootUpdateStatus(h.paths.status)
     expect(read).toMatchObject({ state: 'updated', from: '1.92.0', to: '1.93.0' })
@@ -402,6 +545,7 @@ describe('runUpdate', () => {
       expect.stringMatching(/^tar -xzf /),
       'npm ci --no-audit --no-fund --onnxruntime-node-install=skip',
       'npm run build',
+      `/usr/bin/node ${join('dist', 'scripts', 'render-mcp.js')} ${build[3]?.cwd} ${h.box}`,
     ])
     for (const c of build) {
       expect(c.args.slice(0, 6)).toEqual(['-u', 'havn-build', '--', '/usr/bin/env', '-i', `PATH=${UNIT_PATH}`])
@@ -601,12 +745,24 @@ describe('importEnv', () => {
     expect(readdirSync(etc)).toEqual([])
   })
 
+  it('throws and writes nothing when setup-env is a hard link', () => {
+    const { etc, deps } = envHarness()
+    const other = join(deps.paths.root, 'store', 'other')
+    writeFileSync(other, 'TIMEZONE=UTC\n')
+    linkSync(other, deps.paths.setupEnv)
+    expect(() => root.importEnv(deps)).toThrow(/hard link/)
+    expect(readdirSync(etc)).toEqual([])
+    expect(existsSync(deps.paths.setupEnv)).toBe(false)
+    expect(readFileSync(other, 'utf-8')).toBe('TIMEZONE=UTC\n')
+  })
+
   it('filters, merges over existing keys with setup winning, writes root:havn 0640 and removes setup-env', () => {
     const { etc, deps, chowns } = envHarness()
-    writeFileSync(deps.paths.envFile, '# kept\nTIMEZONE=UTC\nOLD=1\n')
-    writeFileSync(deps.paths.setupEnv, 'TIMEZONE=America/Toronto\nNODE_OPTIONS=--require /tmp/x\nNEW=2\n')
+    writeFileSync(deps.paths.envFile, '# kept\nTIMEZONE=UTC\nTIPS=on\nNODE_OPTIONS=--require /x\nHAVN_GOG_REAL=/opt/havn/store/g\nPLANTED=1\n')
+    writeFileSync(deps.paths.setupEnv, 'TIMEZONE=America/Toronto\nNODE_OPTIONS=--require /tmp/x\nOWNER_NAME=Sam\nUNKNOWN=2\n')
     expect(root.importEnv(deps)).toBe(true)
-    expect(readFileSync(deps.paths.envFile, 'utf-8')).toBe('# kept\nTIMEZONE=America/Toronto\nOLD=1\nNEW=2\n')
+    // Keys that are not allowed go, including ones already in havn.env.
+    expect(readFileSync(deps.paths.envFile, 'utf-8')).toBe('# kept\nTIMEZONE=America/Toronto\nTIPS=on\nOWNER_NAME=Sam\n')
     expect(lstatSync(deps.paths.envFile).mode & 0o777).toBe(0o640)
     expect(chowns.some(([, u, g]) => u === 0 && g === 4242)).toBe(true)
     expect(existsSync(deps.paths.setupEnv)).toBe(false)

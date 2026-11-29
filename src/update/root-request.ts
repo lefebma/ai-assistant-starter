@@ -100,7 +100,7 @@ export function rootUpdateNotice(s: RootUpdateStatus): string | null {
 }
 
 /** A `running` status this old is a root that died mid-update, not an update in progress. */
-export const STALE_RUNNING_MS = 10 * 60 * 1000
+export const STALE_RUNNING_MS = 30 * 60 * 1000
 
 export function runningIsStale(s: RootUpdateStatus, now: number): boolean {
   return s.state === 'running' && now - s.at > STALE_RUNNING_MS
@@ -152,7 +152,8 @@ export async function watchRootUpdate(opts: WatchOptions): Promise<WatchResult> 
   const now = opts.now ?? Date.now
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const pollMs = opts.pollMs ?? 3000
-  const timeoutMs = opts.timeoutMs ?? 5 * 60 * 1000
+  // Root writes `running` before it stages (download, npm ci, build), which can take minutes.
+  const timeoutMs = opts.timeoutMs ?? 15 * 60 * 1000
   const start = now()
 
   const claim = (): RestartNotice | null => {

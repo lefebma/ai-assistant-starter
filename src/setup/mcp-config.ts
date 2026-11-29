@@ -86,6 +86,17 @@ export function mergePlaywrightServer(existing: string | null, entry: McpServerE
 }
 
 /**
+ * A fresh .mcp.json holding only the Playwright entry, for the install at
+ * `installRoot`. Pure. Used on a locked box, where .mcp.json names commands
+ * that run and so is root-owned code: the release renders it in the staging
+ * folder (scripts/render-mcp.ts) and the root update moves it in. Nobody but
+ * root writes it there, so there is no owner edit to merge.
+ */
+export function renderPlaywrightMcp(installRoot: string, nodeBin: string): string {
+  return mergePlaywrightServer(null, playwrightServerEntry(installRoot, nodeBin)).content as string
+}
+
+/**
  * Read/merge/write .mcp.json at an install root. Idempotent.
  *
  * Called from setup and from both update paths. The update call is what
