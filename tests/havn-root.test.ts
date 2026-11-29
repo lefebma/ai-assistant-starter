@@ -259,6 +259,14 @@ describe('filterEnv', () => {
       'PYTHONPATH=/x', 'NPM_CONFIG_PREFIX=/x', 'ANTHROPIC_BASE_URL=http://x', 'SOMETHING_NEW=1']
     expect(root.filterEnv(`${planted.join('\n')}\nTELEGRAM_BOT_TOKEN=t\nIMAP_PASSWORD_ME=p\nIMAP_PASSWORD_=x\n`)).toBe('TELEGRAM_BOT_TOKEN=t\nIMAP_PASSWORD_ME=p\n')
   })
+  it('drops values systemd would read differently: a bare \\r, a trailing backslash, quotes, backslashes, control characters', () => {
+    expect(root.filterEnv('TIMEZONE=UTC\rNODE_OPTIONS=--require /x\n')).toBe('')
+    expect(root.filterEnv('TIMEZONE=x\\\nNODE_OPTIONS=--require /x\n')).toBe('')
+    expect(root.filterEnv('TIMEZONE="x"\nAI_MODEL=\'m\'\nOWNER_NAME=a\\b\nTIPS=o\u0000n\nTOOL_GUARD=a\tb\nPRIVACY=x\u007f\n')).toBe('')
+    // A normal key-shaped value passes, and a CRLF file loses only its \r.
+    expect(root.filterEnv('ANTHROPIC_API_KEY=sk-ant-api03-AbC_dEf-123xyz\r\nTIMEZONE=America/Toronto\n'))
+      .toBe('ANTHROPIC_API_KEY=sk-ant-api03-AbC_dEf-123xyz\nTIMEZONE=America/Toronto\n')
+  })
   it('drops ENV_NEVER and ENV_DENY keys even if someone adds them to ENV_ALLOW', () => {
     const added = ['NODE_OPTIONS', 'GIT_SSH_COMMAND', 'HAVN_GOG_REAL', 'FOO_BIN']
     for (const k of added) root.ENV_ALLOW.add(k)
@@ -332,10 +340,28 @@ describe('findEscapingLinks', () => {
     writeFileSync(join(d, 'node_modules', 'foo', 'bin.js'), '')
     symlinkSync('../foo/bin.js', join(d, 'node_modules', '.bin', 'foo'))
     mkdirSync(join(d, 'node_modules', 'vite', 'node_modules', '.bin'), { recursive: true })
+    mkdirSync(join(d, 'node_modules', 'vite', 'node_modules', 'esbuild', 'bin'), { recursive: true })
+    writeFileSync(join(d, 'node_modules', 'vite', 'node_modules', 'esbuild', 'bin', 'esbuild'), '')
     symlinkSync('../esbuild/bin/esbuild', join(d, 'node_modules', 'vite', 'node_modules', '.bin', 'esbuild'))
     mkdirSync(join(d, 'dist', 'a'), { recursive: true })
+    writeFileSync(join(d, 'dist', 'b.js'), '')
     symlinkSync('../b.js', join(d, 'dist', 'a', 'ok'))
     expect(bad(d)).toEqual([])
+  })
+
+  it('refuses a link whose target runs through another link out of its code path, and a dangling link', () => {
+    const d = tmp()
+    mkdirSync(join(d, 'node_modules', 'deep', 'er'), { recursive: true })
+    mkdirSync(join(d, 'dist'), { recursive: true })
+    writeFileSync(join(d, 'dist', 'z'), '')
+    // x -> . is fine on its own. y -> x/../dist/z reads as node_modules/dist/z
+    // lexically (inside), but the kernel goes through x to node_modules/, then
+    // up, and lands in dist/z: another code path.
+    symlinkSync('.', join(d, 'node_modules', 'x'))
+    symlinkSync('x/../dist/z', join(d, 'node_modules', 'y'))
+    expect(root.findEscapingLinks(d).length).toBeGreaterThan(0)
+    symlinkSync('missing.js', join(d, 'node_modules', 'gone'))
+    expect(bad(d)).toEqual([join('node_modules', 'gone'), join('node_modules', 'y')])
   })
 
   it('refuses dist/x -> ../store/y, absolute links, links into another code path and links at the top', () => {
@@ -761,7 +787,7 @@ describe('importEnv', () => {
 
   it('filters, merges over existing keys with setup winning, writes root:havn 0640 and removes setup-env', () => {
     const { etc, deps, chowns } = envHarness()
-    writeFileSync(deps.paths.envFile, '# kept\nTIMEZONE=UTC\nTIPS=on\nNODE_OPTIONS=--require /x\nHAVN_GOG_REAL=/opt/havn/store/g\nPLANTED=1\n')
+    writeFileSync(deps.paths.envFile, '# kept\nTIMEZONE=UTC\nTIPS=on\nNODE_OPTIONS=--require /x\nHAVN_GOG_REAL=/opt/havn/store/g\nPLANTED=1\nLOG_LEVEL=info\rNODE_OPTIONS=--require /y\n# c\rNODE_OPTIONS=x\n')
     writeFileSync(deps.paths.setupEnv, 'TIMEZONE=America/Toronto\nNODE_OPTIONS=--require /tmp/x\nMONTHLY_AUDIT=on\nUNKNOWN=2\n')
     expect(root.importEnv(deps)).toBe(true)
     // Keys that are not allowed go, including ones already in havn.env.

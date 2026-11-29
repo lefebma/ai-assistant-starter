@@ -269,6 +269,27 @@ export const SETUP_ENV_ALLOW = new Set([
   'GOOGLE_API_KEY',
 ])
 
+/**
+ * Characters that make systemd's EnvironmentFile parser and the app's own
+ * reader (src/env.ts) see different things: a bare \r is a line break to
+ * systemd, quotes and backslashes are interpreted (and a trailing backslash
+ * joins the next line), and other control characters have no business in a
+ * setting. A value with any of them is dropped whole.
+ */
+// eslint-disable-next-line no-control-regex
+const UNSAFE_VALUE = /[\u0000-\u001f\u007f"'\\]/
+
+/** `KEY=value` with an allowed key and a value both parsers read the same way. */
+function envLineAllowed(line) {
+  const eq = line.indexOf('=')
+  if (eq <= 0) return false
+  if (!envKeyAllowed(line.slice(0, eq))) return false
+  return !UNSAFE_VALUE.test(line.slice(eq + 1))
+}
+
+/** One line of an env file, with a single trailing \r (CRLF) removed and nothing else. */
+const stripCr = (raw) => (raw.endsWith('\r') ? raw.slice(0, -1) : raw)
+
 /** filterEnv, then only the keys setup writes. */
 export function filterSetupEnv(text) {
   return filterEnv(text).split('\n').filter((l) => l && SETUP_ENV_ALLOW.has(l.slice(0, l.indexOf('=')))).map((l) => `${l}\n`).join('')
@@ -278,11 +299,8 @@ export function filterSetupEnv(text) {
 export function filterEnv(text) {
   let out = ''
   for (const raw of String(text).split('\n')) {
-    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
-    const eq = line.indexOf('=')
-    if (eq <= 0) continue
-    if (!envKeyAllowed(line.slice(0, eq))) continue
-    out += `${line}\n`
+    const line = stripCr(raw)
+    if (envLineAllowed(line)) out += `${line}\n`
   }
   return out
 }
@@ -302,12 +320,11 @@ function mergeEnv(existing, incoming) {
   const lines = existing.split('\n')
   if (lines.length && lines[lines.length - 1] === '') lines.pop()
   for (const raw of lines) {
-    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
-    const trimmed = line.trim()
-    if (trimmed === '' || trimmed.startsWith('#')) { out.push(line); continue }
-    const eq = line.indexOf('=')
-    const key = eq > 0 ? line.slice(0, eq) : null
-    if (key === null || !envKeyAllowed(key)) continue
+    const line = stripCr(raw)
+    // A comment is kept only when it is plain text: a \r in it would start a new line for systemd.
+    if (line.trim() === '' || (line.trim().startsWith('#') && !/[\u0000-\u001f\u007f]/.test(line))) { out.push(line); continue }
+    if (!envLineAllowed(line)) continue
+    const key = line.slice(0, line.indexOf('='))
     if (add.has(key)) {
       out.push(add.get(key))
       add.delete(key)
@@ -346,10 +363,12 @@ function inside(dir, p) {
  * it is relative, sits inside one of the CODE_PATHS entries, and resolves
  * inside that same entry. So node_modules/.bin/tsc -> ../typescript/bin/tsc
  * passes, while dist/x -> ../store/y (root code loading a havn file after the
- * swap), any absolute link and any link at the top of the tree fail. Never
- * follows links.
+ * swap), any absolute link and any link at the top of the tree fail. The
+ * walk never descends into a link; each link is then also resolved with
+ * realpath, which must succeed and stay inside the same entry.
  */
 export function findEscapingLinks(dir) {
+  const realDir = realpathSync(dir)
   const bad = []
   const walk = (d) => {
     for (const name of readdirSync(d)) {
@@ -359,7 +378,15 @@ export function findEscapingLinks(dir) {
         const to = readlinkSync(p)
         const top = relative(dir, p).split(sep)[0]
         const home = join(dir, top)
-        const ok = !isAbsolute(to) && p !== home && CODE_PATHS.includes(top) && inside(home, resolve(dirname(p), to))
+        const lexical = !isAbsolute(to) && p !== home && CODE_PATHS.includes(top) && inside(home, resolve(dirname(p), to))
+        // Also as the kernel resolves it: a target that runs through another
+        // link can land somewhere the lexical check did not see. Dangling is
+        // refused. Root calls this only on a tree it owns, so it holds still.
+        let real = null
+        if (lexical) {
+          try { real = realpathSync(p) } catch { real = null }
+        }
+        const ok = lexical && real !== null && inside(join(realDir, top), real)
         if (!ok) bad.push(p)
       } else if (st.isDirectory()) {
         walk(p)
