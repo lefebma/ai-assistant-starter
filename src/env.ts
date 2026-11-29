@@ -37,6 +37,16 @@ export function resolveTimezone(
 }
 
 let cachedTimezone: string | null = null
+let timezoneOverride: string | null = null
+
+/**
+ * On a locked box .env is root-owned, so the owner's timezone lives in the
+ * store and boot hands it here. It wins over TIMEZONE; null undoes it.
+ */
+export function setTimezoneOverride(tz: string | null): void {
+  timezoneOverride = tz?.trim() || null
+  cachedTimezone = null
+}
 
 /**
  * The timezone this install runs in.
@@ -49,6 +59,10 @@ let cachedTimezone: string | null = null
  */
 export function installTimezone(): string {
   if (cachedTimezone) return cachedTimezone
+  if (timezoneOverride) {
+    cachedTimezone = timezoneOverride
+    return cachedTimezone
+  }
   let hostZone: string | undefined
   try {
     hostZone = Intl.DateTimeFormat().resolvedOptions().timeZone

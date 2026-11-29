@@ -5,7 +5,7 @@ import { STORE_DIR, SCHEDULER_ENABLED, PRIMARY_CHAT_ID, UPDATE_NOTICE_ENABLED, T
 import { getAuditTrail } from './assurance/audit-trail.js'
 import { WitnessShipper, startWitnessShipping } from './assurance/witness.js'
 import { WitnessChecker, startWitnessChecks } from './assurance/witness-check.js'
-import { initDatabase } from './db.js'
+import { getAppState, initDatabase } from './db.js'
 import { runDecaySweep } from './memory.js'
 import { cleanupOldUploads } from './media.js'
 import { abortAllRuns, createBot } from './bot.js'
@@ -30,7 +30,8 @@ import { markWelcomeGreeted, shouldGreetWelcome, welcomeGreeting } from './onboa
 import { PROVISIONAL, isProfilePending, loadSetupAnswers } from './setup/saved.js'
 import { auditWanted, ensureAuditTask } from './audit/index.js'
 import { auditScheduleDeps } from './audit/wiring.js'
-import { readEnvFile, installTimezone } from './env.js'
+import { readEnvFile, installTimezone, setTimezoneOverride } from './env.js'
+import { onLockedLayout } from './hosted/layout.js'
 import { startEmailAlerts } from './email-alerts/service.js'
 import { discoverMailboxes } from './email-alerts/sources.js'
 import { triage as triageEmail, withTimeout as withTriageTimeout } from './email-alerts/triage.js'
@@ -121,6 +122,12 @@ async function main(): Promise<void> {
 
   // Initialize database
   initDatabase()
+  // A locked box keeps the owner's timezone in the store (.env is root-owned).
+  // Before anything schedules.
+  if (onLockedLayout()) {
+    const tz = getAppState('timezone')
+    if (tz) setTimezoneOverride(tz)
+  }
   // Sections a newer version teaches CLAUDE.md (the updater that applied it
   // was the old one). Append-only and idempotent; a failure is logged and ignored.
   syncReplyConventions()
