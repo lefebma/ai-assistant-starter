@@ -60,8 +60,9 @@ export type MoveOptions = { keepRoles?: boolean }
  * transient systemd unit, so a dropped ssh session cannot stop it halfway
  * and its output stays in the journal (journalctl -u havn-move-<time>).
  * systemd-run --wait returns the move's exit code; the output is printed
- * from the journal once it is done. Hosted boxes run Ubuntu 24.04 (systemd
- * 255), which has --wait and --collect.
+ * from the journal once it is done. Its own /tmp (PrivateTmp), so nothing
+ * havn left in /tmp is seen by the move, and UMask 0022 for what it creates.
+ * Hosted boxes run Ubuntu 24.04 (systemd 255), which has --wait and --collect.
  */
 export function bootstrap(opts: MoveOptions = {}): string {
   const args = opts.keepRoles ? ' --keep-roles' : ''
@@ -79,7 +80,7 @@ ln -sfn ${WRAPPER_TARGET} ${WRAPPER}
 UNIT="havn-move-$(date +%s)"
 rc=0
 echo "Running the move as $UNIT (journalctl -u $UNIT); building the release takes a few minutes."
-systemd-run --unit="$UNIT" --collect --wait --quiet -p StandardOutput=journal -p StandardError=journal ${WRAPPER}${args} || rc=$?
+systemd-run --unit="$UNIT" --collect --wait --quiet -p StandardOutput=journal -p StandardError=journal -p PrivateTmp=yes -p UMask=0022 ${WRAPPER}${args} || rc=$?
 journalctl --sync 2>/dev/null || true
 journalctl -u "$UNIT" -o cat --no-pager 2>/dev/null || true
 exit "$rc"

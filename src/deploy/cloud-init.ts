@@ -47,7 +47,7 @@ export const DEFAULT_INSTALL_DIR = '/opt/havn'
  */
 export const FETCH_ROOT_TOOL = `TAR=https://github.com/lefebma/ai-assistant-starter/releases/latest/download/havn-src.tar.gz
 fetch_root_tool() {
-  local boot tool
+  local boot tool ver
   boot=$(mktemp -d)
   curl -fsSL "$TAR" -o "$boot/havn-src.tar.gz" || { rm -rf "$boot"; return 75; }
   curl -fsSL "$TAR.sha256" -o "$boot/havn-src.tar.gz.sha256" || { rm -rf "$boot"; return 75; }

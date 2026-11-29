@@ -727,16 +727,26 @@ describe('runUpdate', () => {
     expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'current', from: '1.93.0' })
   })
 
-  it('a live lock drops the request without touching the status; a stale one is taken over', async () => {
+  it('a live lock refuses the request in the status unless an update is running; a stale one is taken over', async () => {
     const h = harness({ release: makeRelease({ version: '1.93.0' }) })
     const proc = h.deps.proc as ReturnType<typeof fakeProc>
     mkdirSync(dirname(h.paths.lock), { recursive: true })
     const held = { pid: 4242, boot: 'boot-1', start: 'S42' }
     writeFileSync(h.paths.lock, JSON.stringify(held))
     proc.table[4242] = { start: 'S42', uid: 0 }
+    // A move (or an env-set) holds it and wrote no status: the bot hears why at once (M6).
+    request(h)
+    const busy = await root.runUpdate(h.deps)
+    expect(busy).toMatchObject({ state: 'failed', from: '1.92.0', reason: 'another update or move is running; try again in a few minutes' })
+    expect(readRootUpdateStatus(h.paths.status)).toMatchObject({ state: 'failed', reason: 'another update or move is running; try again in a few minutes' })
+    expect(existsSync(h.paths.request)).toBe(false)
+    // An update holds it and its `running` status is live: never overwritten.
+    const running = { state: 'running', from: '1.2.3', at: 12345 }
+    writeFileSync(h.paths.status, JSON.stringify(running))
     request(h)
     expect(await root.runUpdate(h.deps)).toBeNull()
-    expect(existsSync(h.paths.status)).toBe(false)
+    expect(JSON.parse(readFileSync(h.paths.status, 'utf-8'))).toEqual(running)
+    rmSync(h.paths.status)
     expect(h.calls).toEqual([])
     expect(JSON.parse(readFileSync(h.paths.lock, 'utf-8'))).toEqual(held)
     // The pid was reused by another process (different start time): stale.

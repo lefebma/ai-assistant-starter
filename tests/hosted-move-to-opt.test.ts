@@ -23,6 +23,12 @@ describe('the bootstrap', () => {
     expect(BOOTSTRAP).not.toMatch(/\/home\/havn\/havn\b/)
   })
 
+  it('fetch_root_tool keeps its variables to itself (M5)', () => {
+    expect(FETCH_ROOT_TOOL).toContain('  local boot tool ver\n')
+    const r = spawnSync('bash', ['-c', `ver=keep; boot=keep; tool=keep\n${FETCH_ROOT_TOOL.replace(/^TAR=.*$/m, 'TAR=file:///nonexistent')}\nfetch_root_tool; echo "$ver $boot $tool"`], { encoding: 'utf-8' })
+    expect(r.stdout.trim().split('\n').pop()).toBe('keep keep keep')
+  })
+
   it('reuses the exact fetch_root_tool that cloud-init runs', () => {
     expect(BOOTSTRAP).toContain(FETCH_ROOT_TOOL)
     const ci = renderTemplate(readFileSync(join(REPO, 'deploy', 'cloud-init.yaml.template'), 'utf-8'), { FETCH_ROOT_TOOL }).text
@@ -37,7 +43,8 @@ describe('the bootstrap', () => {
     expect(wrapper.trimEnd().split('\n')).toHaveLength(2)
     expect(BOOTSTRAP).toContain(`ln -sfn ${WRAPPER_TARGET} ${WRAPPER}`)
     // Run as its own unit, so a dropped ssh cannot stop it; output from its journal.
-    expect(BOOTSTRAP).toContain(`systemd-run --unit="$UNIT" --collect --wait --quiet -p StandardOutput=journal -p StandardError=journal ${WRAPPER} || rc=$?`)
+    // Its own /tmp, and files it makes are not group or world writable (M1).
+    expect(BOOTSTRAP).toContain(`systemd-run --unit="$UNIT" --collect --wait --quiet -p StandardOutput=journal -p StandardError=journal -p PrivateTmp=yes -p UMask=0022 ${WRAPPER} || rc=$?`)
     expect(BOOTSTRAP).toContain('journalctl -u "$UNIT" -o cat --no-pager')
     expect(BOOTSTRAP.trimEnd().split('\n').pop()).toBe('exit "$rc"')
     // Always systemd-run (Ubuntu 24.04, systemd 255): no probe, no direct fallback.

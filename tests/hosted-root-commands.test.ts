@@ -107,6 +107,8 @@ const ROOT_SCRIPTS: Record<string, string> = {
 const LINK_LOOKS: RegExp[] = [
   /^l=\$\(readlink \/home\/havn\/havn 2>\/dev\/null \|\| true\)$/,
   /^if \[ "\$l" = \/opt\/havn \]; then echo "\/home\/havn\/havn: links to \/opt\/havn"; else echo "\/home\/havn\/havn: NOT a link to \/opt\/havn"; fi$/,
+  // PROVE only tests that these do not exist (C1); the loop body is [ -e ] / [ -L ] and an echo.
+  /^for d in \/home\/havn\/\.node_modules \/home\/havn\/\.node_libraries; do$/,
 ]
 
 /** Units and files root writes that run as havn (User=havn), where havn's home is expected. */

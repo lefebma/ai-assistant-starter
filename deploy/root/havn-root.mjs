@@ -1367,6 +1367,9 @@ const yieldToSignals = () => new Promise((r) => setImmediate(r))
  * Install the latest release, or say why not. Returns the status it wrote,
  * or null when there was no request (a spurious trigger writes nothing).
  */
+/** What /update hears when the lock is held by something that is not a running update. */
+export const BUSY_REASON = 'another update or move is running; try again in a few minutes'
+
 export async function runUpdate(depsIn) {
   const deps = resolveDeps(depsIn)
   const P = deps.paths
@@ -1379,9 +1382,13 @@ export async function runUpdate(depsIn) {
   }
   const release = takeLock(deps)
   if (!release) {
-    // No status: the running update owns the status file and will finish it.
-    deps.log('another update is running; this request is dropped')
-    return null
+    // A running update owns the status file and will finish it: never
+    // overwrite its `running`. Anything else holding the lock (a move, an
+    // env-set) writes no status, so say why here, or the bot would wait 15
+    // minutes for a word that never comes.
+    deps.log('another update or move is running; this request is dropped')
+    if (readStatusFile(P.status)?.state === 'running') return null
+    return finish({ state: 'failed', from: readVersion(P.root), reason: BUSY_REASON })
   }
   try {
     // A swap a crash left half done goes back before anything reads the version.

@@ -213,11 +213,11 @@ if grep -qE '^(NODE_[A-Z0-9_]*|LD_[A-Z0-9_]*)=' <<<"$pe"; then echo "the running
 # its first argument, and nothing there to load if it ever were not.
 pc=$(tr '\\0' '\\n' < ${P}/$pid/cmdline 2>/dev/null || true)
 pc_want=$(printf '%s\\n' /usr/bin/node --import ${R}/dist/src/hosted/node-paths.js ${R}/dist/src/index.js)
-if [ "$pc" = "$pc_want" ]; then echo "the running assistant: started with the node-paths preload"; else echo "the running assistant: started without the node-paths preload (BAD STATE: Node may load code from ${HH}/.node_modules)"; exit 1; fi
+if [ "$pc" = "$pc_want" ]; then echo "the running assistant: started with the node-paths preload"; else echo "the running assistant: started without the node-paths preload (BAD STATE: Node may load code from havn's home)"; exit 1; fi
 for d in ${HH}/.node_modules ${HH}/.node_libraries; do
   if [ -e "$d" ] || [ -L "$d" ]; then echo "$d exists (BAD STATE: Node looks there for code; remove it and find out what put it there)"; exit 1; fi
 done
-echo "${HH}: no .node_modules or .node_libraries"
+echo "havn's home: no .node_modules or .node_libraries"
 for k in StandardOutput StandardError; do
   v=$(systemctl show havn -p "$k" --value 2>/dev/null || true)
   case "$v" in journal*) echo "havn.service: $k=$v" ;; *) echo "havn.service: $k=$v (BAD STATE: not the journal)"; exit 1 ;; esac
