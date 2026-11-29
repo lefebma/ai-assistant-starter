@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { STORE_DIR } from '../src/config.js'
+import { join } from 'node:path'
 import {
   GIT_BIN, SAFE_GIT_OVERRIDES, SSH_KEYGEN_BIN, SSH_KEYSCAN_BIN, knownHostsPath, safeGitEnv, sshCommandFor, unsafeRepoConfig,
 } from '../src/workspace/safe-git.js'
@@ -11,25 +11,47 @@ import { makeJoinIO, makeSyncIO } from '../src/workspace/io.js'
 const z = (origin: string, key: string, value = '') => `${origin}\0${key}\n${value}\0`
 
 describe('unsafeRepoConfig', () => {
-  it('flags keys that can run commands', () => {
-    expect(unsafeRepoConfig(z('file:.git/config', 'filter.x.clean', 'sh evil'))).toBe('filter.x.clean')
-    expect(unsafeRepoConfig(z('file:/home/havn/inc', 'diff.a.textconv', 'x'))).toBe('diff.a.textconv')
-    expect(unsafeRepoConfig(z('file:.git/config', 'URL.x.insteadOf', 'git@evil:'))).toBe('url.x.insteadof')
-    expect(unsafeRepoConfig(z('file:.git/config', 'merge.m.driver', 'x'))).toBe('merge.m.driver')
-    expect(unsafeRepoConfig(z('file:.git/config', 'remote.origin.uploadpack', 'x'))).toBe('remote.origin.uploadpack')
+  it('refuses every key that is not on the allowlist', () => {
+    const cases: Array<[string, string]> = [
+      ['include.path', '/x'], ['includeIf.gitdir:/x.path', '/y'], ['submodule.x.update', '!sh'],
+      ['core.worktree', '/'], ['trailer.x.cmd', 'sh'], ['core.alternateRefsCommand', 'sh'],
+      ['gpg.ssh.defaultKeyCommand', 'sh'], ['filter.x.clean', 'sh'], ['diff.a.textconv', 'x'],
+      ['URL.x.insteadOf', 'git@evil:'], ['merge.m.driver', 'x'], ['remote.origin.uploadpack', 'x'],
+      ['core.pager', 'x'], ['alias.x', '!sh'], ['protocol.ext.allow', 'always'], ['extensions.worktreeConfig', 'true'],
+      ['credential.https://a.b.helper', 'x'], ['core.gitproxy', 'x'], ['remote.o.vcs', 'x'], ['core.fsmonitor', 'x'],
+    ]
+    for (const [k, v] of cases) expect(unsafeRepoConfig(z('file:.git/config', k, v))).toBe(k.toLowerCase())
   })
-  it('flags the widened keys', () => {
-    for (const k of ['credential.https://a.b.helper', 'core.gitproxy', 'remote.o.vcs', 'gpg.ssh.program', 'gpg.program',
-      'core.pager', 'pager.log', 'alias.x', 'sequence.editor', 'core.editor']) {
-      expect(unsafeRepoConfig(z('file:.git/config', k, 'x'))).toBe(k.toLowerCase())
-    }
-  })
-  it('refuses non-ssh remotes and protocol keys', () => {
+  it('refuses non-ssh remotes', () => {
     expect(unsafeRepoConfig(z('file:.git/config', 'remote.origin.url', 'ext::sh -c evil'))).toBe('remote.origin.url')
     expect(unsafeRepoConfig(z('file:.git/config', 'remote.origin.url', 'file:///etc'))).toBe('remote.origin.url')
     expect(unsafeRepoConfig(z('file:.git/config', 'remote.o.pushurl', '-oProxy=x'))).toBe('remote.o.pushurl')
-    expect(unsafeRepoConfig(z('file:.git/config', 'protocol.ext.allow', 'always'))).toBe('protocol.ext.allow')
+    expect(unsafeRepoConfig(z('file:.git/config', 'remote.origin.url', 'ssh://-oProxyCommand=x/p'))).toBe('remote.origin.url')
+    expect(unsafeRepoConfig(z('file:.git/config', 'remote.origin.url', 'a@-v:p'))).toBe('remote.origin.url')
     expect(unsafeRepoConfig(z('file:.git/config', 'remote.origin.url', 'ssh://git@github.com/a/b.git'))).toBeNull()
+  })
+  it('accepts a default git init and a repo configured as join does', () => {
+    const d = mkdtempSync(join(tmpdir(), 'sg-'))
+    try {
+      const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+      const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, env, encoding: 'utf-8' })
+      git(d, 'init', '-q', 'bare', '--bare')
+      git(d, 'init', '-q', 'plain')
+      expect(unsafeRepoConfig(git(join(d, 'plain'), 'config', '--list', '--show-origin', '-z'))).toBeNull()
+      git(d, 'clone', '-q', `file://${join(d, 'bare')}`, 'c')
+      const c = join(d, 'c')
+      git(c, 'config', 'remote.origin.url', 'git@havn-ws-w:a/b.git')
+      git(c, 'config', 'user.name', 'Joy (Marina)')
+      git(c, 'config', 'user.email', 'joy@havn.noreply')
+      git(c, 'checkout', '-q', '-b', 'main')
+      git(c, 'config', 'branch.main.remote', 'origin')
+      git(c, 'config', 'branch.main.merge', 'refs/heads/main')
+      expect(unsafeRepoConfig(git(c, 'config', '--list', '--show-origin', '-z'))).toBeNull()
+    } finally { rmSync(d, { recursive: true, force: true }) }
+  })
+  it('ignores only the exact root-owned gitconfig origin', () => {
+    expect(unsafeRepoConfig(z('file:/etc/havn/gitconfig', 'include.path', '/x'))).toBeNull()
+    expect(unsafeRepoConfig(z('file:/etc/havn/gitconfig.evil', 'include.path', '/x'))).toBe('include.path')
   })
   it('passes ordinary config and command line origins', () => {
     expect(unsafeRepoConfig(z('file:.git/config', 'remote.origin.url', 'git@a:b/c.git'))).toBeNull()
@@ -38,7 +60,7 @@ describe('unsafeRepoConfig', () => {
     expect(unsafeRepoConfig('')).toBeNull()
   })
   it('finds an offender after many junk keys', () => {
-    const junk = Array.from({ length: 5000 }, (_, i) => z('file:.git/config', `junk.k${i}`, 'v')).join('')
+    const junk = Array.from({ length: 5000 }, (_, i) => z('file:.git/config', `branch.k${i}.remote`, 'v')).join('')
     expect(unsafeRepoConfig(junk + z('file:.git/config', 'filter.x.clean', 'sh'))).toBe('filter.x.clean')
   })
 })
@@ -168,18 +190,18 @@ describe('makeJoinIO locked', () => {
       expect(seen[1].a[ov.length]).toBe('clone')
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
-  it('keygen and keyscan by full path, known hosts under STORE_DIR/ssh', async () => {
+  it('keygen and keyscan by full path, known hosts at the injected path', async () => {
     const seen: string[] = []
-    const io = makeJoinIO({ locked: true, run: async (f) => { seen.push(f); return { stdout: 'example.test ssh-ed25519 AAAA\n' } } })
-    const kp = join(mkdtempSync(join(tmpdir(), 'sg-')), 'key')
-    await io.generateKey(kp, 'c')
-    const host = `h${Date.now()}.example.test`
-    const r = await io.ensureKnownHost(host)
-    expect(r.ok).toBe(true)
-    expect(seen).toEqual([SSH_KEYGEN_BIN, SSH_KEYSCAN_BIN])
-    const kh = knownHostsPath(STORE_DIR)
-    expect(existsSync(kh)).toBe(true)
-    expect(readFileSync(kh, 'utf-8')).toContain('example.test ssh-ed25519')
-    rmSync(dirname(kp), { recursive: true, force: true })
+    const root = mkdtempSync(join(tmpdir(), 'sg-'))
+    const kh = join(root, 'ssh', 'known_hosts')
+    try {
+      const io = makeJoinIO({ locked: true, knownHostsFile: kh, run: async (f) => { seen.push(f); return { stdout: 'example.test ssh-ed25519 AAAA\n' } } })
+      await io.generateKey(join(root, 'k', 'key'), 'c')
+      expect((await io.ensureKnownHost('h.example.test')).ok).toBe(true)
+      expect(seen).toEqual([SSH_KEYGEN_BIN, SSH_KEYSCAN_BIN])
+      expect(readFileSync(kh, 'utf-8')).toContain('example.test ssh-ed25519')
+      expect(knownHostsPath('/s')).toBe('/s/ssh/known_hosts')
+    } finally { rmSync(root, { recursive: true, force: true }) }
   })
 })
+

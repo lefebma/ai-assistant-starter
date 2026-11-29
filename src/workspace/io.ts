@@ -27,6 +27,8 @@ export type ExecFn = (
 export interface IODeps {
   locked?: boolean
   run?: ExecFn
+  /** Locked known_hosts file; defaults to STORE_DIR/ssh/known_hosts. */
+  knownHostsFile?: string
 }
 
 /** Where the sync and join code learn which key and real host a workspace uses. */
@@ -134,7 +136,7 @@ export function makeJoinIO(deps: IODeps = {}): JoinIO {
   // whatever the owner already has in ~/.ssh/config.
   const wsConfig = resolve(homedir(), '.ssh', 'havn-workspaces.conf')
   const includeLine = 'Include ~/.ssh/havn-workspaces.conf'
-  const knownHostsPath = locked ? lockedKnownHostsPath(STORE_DIR) : resolve(homedir(), '.ssh', 'known_hosts')
+  const knownHostsPath = locked ? (deps.knownHostsFile ?? lockedKnownHostsPath(STORE_DIR)) : resolve(homedir(), '.ssh', 'known_hosts')
   const sshFor = (ctx?: GitCtx): string | undefined =>
     ctx ? sshCommandFor(ctx.keyPath, ctx.realHost, knownHostsPath) : undefined
   return {
