@@ -99,8 +99,11 @@ export function rootUpdateNotice(s: RootUpdateStatus): string | null {
   }
 }
 
-/** A `running` status this old is a root that died mid-update, not an update in progress. */
-export const STALE_RUNNING_MS = 30 * 60 * 1000
+/**
+ * A `running` status this old is a root that died mid-update, not an update in
+ * progress. Above the root step's own limits (about 44 minutes, unit timeout 50).
+ */
+export const STALE_RUNNING_MS = 60 * 60 * 1000
 
 export function runningIsStale(s: RootUpdateStatus, now: number): boolean {
   return s.state === 'running' && now - s.at > STALE_RUNNING_MS

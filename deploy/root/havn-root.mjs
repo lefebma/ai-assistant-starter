@@ -77,6 +77,11 @@ const HEALTH_GIVE_UP_MS = 90_000
 const PLAIN_VERSION = /^\d+\.\d+\.\d+$/
 const BACKUP_NAME = /^v(\d+\.\d+\.\d+)-(\d+)$/
 const SWAP_MANIFEST = '.havn-swap.json'
+/** VERSION moves last, so a tree whose VERSION is new finished its swap. */
+const SWAP_ORDER = [...CODE_PATHS.filter((p) => p !== 'VERSION'), 'VERSION']
+const COOLDOWN_MS = 2 * 60_000
+const ROLLBACK_NEED_MS = 30_000
+const ROLLBACK_GIVE_UP_MS = 60_000
 const NOFOLLOW_READ = FS.O_RDONLY | FS.O_NOFOLLOW | FS.O_NONBLOCK
 
 export const DEFAULT_PATHS = {
@@ -306,7 +311,7 @@ export function filterEnv(text) {
 }
 
 /**
- * Existing allowed lines and comments keep their place; a key setup also has
+ * Existing allowed lines keep their place (comments are dropped); a key setup also has
  * takes setup's value; new keys go at the end. An existing key that is not
  * allowed is dropped, so one planted before this release does not survive.
  */
@@ -321,8 +326,8 @@ function mergeEnv(existing, incoming) {
   if (lines.length && lines[lines.length - 1] === '') lines.pop()
   for (const raw of lines) {
     const line = stripCr(raw)
-    // A comment is kept only when it is plain text: a \r in it would start a new line for systemd.
-    if (line.trim() === '' || (line.trim().startsWith('#') && !/[\u0000-\u001f\u007f]/.test(line))) { out.push(line); continue }
+    // Only allowed KEY=value lines survive: no comments or blank lines, so
+    // nothing can hide a line break that systemd would read and we did not.
     if (!envLineAllowed(line)) continue
     const key = line.slice(0, line.indexOf('='))
     if (add.has(key)) {
@@ -460,12 +465,18 @@ function readNoFollow(path, maxBytes, reason, ownerUid, singleLink = false) {
   }
 }
 
-/** Create or truncate `path` without following a final link, write, fsync, set the mode. */
-function writeNoFollow(path, content, mode) {
-  const fd = openSync(path, FS.O_WRONLY | FS.O_CREAT | FS.O_TRUNC | FS.O_NOFOLLOW, mode)
+/**
+ * Create or truncate `path` without following a final link. It is created
+ * 0600, given its owner (when one is passed) and its final mode through the
+ * fd, and only then written, so the content is never readable more widely
+ * than `mode` allows.
+ */
+function writeNoFollow(path, content, mode, owner, fchown = fchownSync) {
+  const fd = openSync(path, FS.O_WRONLY | FS.O_CREAT | FS.O_TRUNC | FS.O_NOFOLLOW, 0o600)
   try {
-    writeSync(fd, content)
+    if (owner) fchown(fd, owner.uid, owner.gid)
     fchmodSync(fd, mode)
+    writeSync(fd, content)
     fsyncSync(fd)
   } finally {
     closeSync(fd)
@@ -494,12 +505,13 @@ function ensureDir(path, mode, deps) {
  * 0755 for directories and executables and 0644 for other files, which also
  * drops setuid, setgid and group or other write.
  */
-function fixOwner(path, uid, gid) {
+export function fixOwner(path, uid, gid, hooks = {}) {
   const st = lstatSync(path)
   if (st.isSymbolicLink()) {
     lchownSync(path, uid, gid)
     return
   }
+  hooks.afterLstat?.()
   const flags = NOFOLLOW_READ | (st.isDirectory() ? FS.O_DIRECTORY : 0)
   const fd = openSync(path, flags)
   try {
@@ -567,15 +579,58 @@ function resolveDeps(deps = {}) {
     now: Date.now,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     chown: fixOwner,
+    fchown: fchownSync,
     lookup: lookupIds,
     log: (msg) => process.stderr.write(`havn-root: ${msg}\n`),
     restore,
+    signals: process,
+    alive: pidAlive,
     ...deps,
     paths: { ...DEFAULT_PATHS, ...(deps.paths ?? {}) },
   }
 }
 
 const baseEnv = () => ({ PATH: UNIT_PATH })
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return !!err && err.code === 'EPERM'
+  }
+}
+
+// ---------- Lock ----------
+
+/**
+ * One root step at a time: an O_EXCL file holding the pid. A lock whose pid
+ * is gone (a crashed run) is stale and taken over. Returns a release
+ * function, or null when another live run holds it.
+ */
+function takeLock(deps) {
+  const S = deps.paths.staging
+  ensureDir(S, 0o755, deps)
+  const path = join(S, 'lock')
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(path, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o644)
+      try { writeSync(fd, `${process.pid}\n`) } finally { closeSync(fd) }
+      return () => {
+        try {
+          if ((readNoFollow(path, 64, 'lock') ?? '').trim() === String(process.pid)) unlinkSync(path)
+        } catch { /* leave it; a later run sees a dead pid */ }
+      }
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') throw err
+    }
+    let holder = NaN
+    try { holder = Number((readNoFollow(path, 64, 'lock') ?? '').trim()) } catch { /* unreadable: stale */ }
+    if (Number.isInteger(holder) && holder > 0 && holder !== process.pid && deps.alive(holder)) return null
+    unlinkQuiet(path)
+  }
+  return null
+}
 
 // ---------- Status ----------
 
@@ -712,8 +767,15 @@ export async function stage(depsIn) {
   rmSync(dl, { recursive: true, force: true })
   rmSync(home, { recursive: true, force: true })
   ensureDir(dl, 0o755, deps)
+  // Its own fd, not fixOwner: that would reset the mode to 0755.
   mkdirSync(home, { mode: 0o700 })
-  deps.chown(home, build.uid, build.gid)
+  const hfd = openSync(home, FS.O_RDONLY | FS.O_DIRECTORY | FS.O_NOFOLLOW)
+  try {
+    deps.fchown(hfd, build.uid, build.gid)
+    fchmodSync(hfd, 0o700)
+  } finally {
+    closeSync(hfd)
+  }
 
   const tar = await download(TARBALL_URL, MAX_TARBALL_BYTES, deps)
   const shaText = (await download(SHA256_URL, MAX_SHA_BYTES, deps)).toString('utf-8')
@@ -773,15 +835,29 @@ function writeManifest(backupDir, m) {
   writeNoFollow(join(backupDir, SWAP_MANIFEST), JSON.stringify(m), 0o600)
 }
 
+function readManifest(backupDir) {
+  try {
+    const m = JSON.parse(readNoFollow(join(backupDir, SWAP_MANIFEST), 64 * 1024, 'manifest') ?? 'null')
+    return m && typeof m === 'object' ? m : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * Move the staged code into `target`, keeping what it replaces in
  * `backupDir`. Only CODE_PATHS entries are touched: data folders and owner
  * files are never renamed, chowned or read. Also installs the fixed gog shim
  * (bin/gog, 0755) with bin/package.json marking it CommonJS, since the app's
  * package.json says "type": "module" and the shim uses require().
+ *
+ * Crash safe: the manifest lists what will move before anything does, is
+ * rewritten after every rename, and says complete: true only once all have
+ * happened. VERSION moves last. A backup whose manifest is not complete is a
+ * swap that died part way, and `recover` puts it back.
  */
 export function swap(stageDir, target, backupDir, depsIn) {
-  const deps = { chown: fixOwner, log: () => {}, ...depsIn }
+  const deps = { chown: fixOwner, log: () => {}, rename: renameSync, writeManifest, ...depsIn }
 
   // Refuse before moving anything: a link where code should be is not ours.
   for (const p of CODE_PATHS) {
@@ -799,21 +875,22 @@ export function swap(stageDir, target, backupDir, depsIn) {
   writeNoFollow(join(bin, 'package.json'), '{"type":"commonjs"}\n', 0o644)
 
   mkdirSync(backupDir, { recursive: true, mode: 0o700 })
-  const m = { movedOut: [], movedIn: [] }
-  writeManifest(backupDir, m)
-  for (const p of CODE_PATHS) {
-    const from = join(stageDir, p)
-    if (!exists(from)) continue
+  const planned = SWAP_ORDER.filter((p) => exists(join(stageDir, p)))
+  const m = { complete: false, stageDir, planned, movedOut: [], movedIn: [] }
+  deps.writeManifest(backupDir, m)
+  for (const p of planned) {
     const to = join(target, p)
     if (exists(to)) {
-      renameSync(to, join(backupDir, p))
+      deps.rename(to, join(backupDir, p))
       m.movedOut.push(p)
-      writeManifest(backupDir, m)
+      deps.writeManifest(backupDir, m)
     }
-    renameSync(from, to)
+    deps.rename(join(stageDir, p), to)
     m.movedIn.push(p)
-    writeManifest(backupDir, m)
+    deps.writeManifest(backupDir, m)
   }
+  m.complete = true
+  deps.writeManifest(backupDir, m)
   for (const p of m.movedIn) chownTree(join(target, p), 0, 0, deps)
 
   // Owner files live in owner/ (havn's); the top-level names are root's links.
@@ -827,30 +904,97 @@ export function swap(stageDir, target, backupDir, depsIn) {
   return m
 }
 
-/** Undo `swap`: remove what it moved in, put back what it moved out. */
+/**
+ * Undo `swap`, complete or not. What the backup actually holds is the truth
+ * for old code: every CODE_PATHS name in it goes back, whatever the manifest
+ * managed to record. A planned name with no backup copy is new code only if
+ * it has left the stage, and then it is removed. The backup folder is
+ * removed only when no code is left in it; otherwise it is kept and this
+ * throws, so the caller reports the box as needing a hand.
+ */
 export function restore(target, backupDir, depsIn) {
   const deps = { log: () => {}, ...depsIn }
-  let m
-  try {
-    m = JSON.parse(readFileSync(join(backupDir, SWAP_MANIFEST), 'utf-8'))
-  } catch {
-    // No manifest: put back whatever the backup holds.
-    const held = CODE_PATHS.filter((p) => exists(join(backupDir, p)))
-    m = { movedOut: held, movedIn: held }
-  }
-  for (const p of m.movedIn) {
-    if (!CODE_PATHS.includes(p)) continue
+  const m = readManifest(backupDir) ?? {}
+  const planned = Array.isArray(m.planned) ? m.planned.filter((p) => CODE_PATHS.includes(p)) : []
+  const stageDir = typeof m.stageDir === 'string' ? m.stageDir : null
+  const held = CODE_PATHS.filter((p) => exists(join(backupDir, p)))
+  for (const p of held) {
     // Root-owned code; rmSync removes a link itself and never follows one.
     rmSync(join(target, p), { recursive: true, force: true })
+    renameSync(join(backupDir, p), join(target, p))
   }
-  for (const p of m.movedOut) {
-    if (!CODE_PATHS.includes(p)) continue
-    const from = join(backupDir, p)
-    if (!exists(from)) continue
-    rmSync(join(target, p), { recursive: true, force: true })
-    renameSync(from, join(target, p))
+  for (const p of planned) {
+    if (held.includes(p)) continue
+    const stillStaged = stageDir !== null && exists(join(stageDir, p))
+    if (!stillStaged) rmSync(join(target, p), { recursive: true, force: true })
   }
+  const left = CODE_PATHS.filter((p) => exists(join(backupDir, p)))
+  if (left.length) throw new Error(`backup ${backupDir} still holds ${left.join(', ')}`)
   rmSync(backupDir, { recursive: true, force: true })
+}
+
+/** Every backup whose swap never finished, restored. Returns the ones put back. */
+function recoverInterrupted(deps) {
+  const P = deps.paths
+  let names = []
+  try { names = readdirSync(P.backups) } catch { return [] }
+  const done = []
+  for (const n of names) {
+    const dir = join(P.backups, n)
+    try {
+      if (!lstatSync(dir).isDirectory()) continue
+    } catch {
+      continue
+    }
+    // Only a swap's own manifest saying it did not finish counts. No manifest
+    // means nothing was moved (swap writes it before the first rename), or a
+    // folder this tool did not make: neither is put back over the live code.
+    const m = readManifest(dir)
+    if (!m || m.complete === true) continue
+    deps.log(`putting back an update that did not finish: ${n}`)
+    try {
+      deps.restore(P.root, dir, deps)
+      done.push(n)
+    } catch (err) {
+      deps.log(`could not put back ${n}: ${err && err.message}`)
+    }
+  }
+  return done
+}
+
+function readStatusFile(path) {
+  try {
+    const s = JSON.parse(readNoFollow(path, 64 * 1024, 'status') ?? 'null')
+    return s && typeof s === 'object' && typeof s.state === 'string' ? s : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Boot-time and start-of-update repair (havn-recover.service runs it before
+ * havn). Puts back any swap a crash or power cut left half done, and turns a
+ * `running` status nobody will finish into a terminal one.
+ */
+export function recover(depsIn) {
+  const deps = resolveDeps(depsIn)
+  const release = takeLock(deps)
+  if (!release) return { busy: true, restored: [] }
+  try {
+    return { busy: false, restored: recoverLocked(deps) }
+  } finally {
+    release()
+  }
+}
+
+function recoverLocked(deps) {
+  const P = deps.paths
+  const restored = recoverInterrupted(deps)
+  const st = readStatusFile(P.status)
+  if (st && st.state === 'running') {
+    writeStatus({ state: 'failed', from: readVersion(P.root), reason: 'the update was interrupted', at: deps.now() }, P.status)
+  }
+  return restored
 }
 
 function pruneBackups(dir, keep, deps) {
@@ -869,27 +1013,29 @@ function pruneBackups(dir, keep, deps) {
 // ---------- Restart and health ----------
 
 /**
- * Restart havn and wait for 60 s of continuous `active`, polling every 5 s.
- * Not active before the first active reading is start-up; any drop after it
- * fails at once rather than restarting the 60 s window. That is deliberate:
- * havn runs with Restart=always and RestartSec=70, so a drop means the new
- * version crashed and will be down past the 90 s limit anyway. Gives up at 90 s.
+ * Restart havn and wait for `need` ms of continuous `active`, polling every
+ * 5 s. Not active before the first active reading is start-up; any drop after
+ * it fails at once rather than restarting the window. That is deliberate:
+ * havn runs with Restart=always and RestartSec=70, so a drop means the
+ * version crashed and will be down past the limit anyway. Gives up at
+ * `giveUp` ms, or early when a stop was asked for.
  */
-async function restartHealthy(deps) {
-  const r = await deps.run('systemctl', ['restart', SERVICE], { env: baseEnv() })
+async function restartHealthy(deps, need = HEALTH_NEED_MS, giveUp = HEALTH_GIVE_UP_MS, stopped = () => false) {
+  const r = await deps.run('systemctl', ['restart', SERVICE], { env: baseEnv(), timeoutMs: 120_000 })
   if (r.code !== 0) return false
   const start = deps.now()
   let since = null
   for (;;) {
-    const a = await deps.run('systemctl', ['is-active', SERVICE], { env: baseEnv() })
+    if (stopped()) return false
+    const a = await deps.run('systemctl', ['is-active', SERVICE], { env: baseEnv(), timeoutMs: 30_000 })
     const t = deps.now()
     if (a.code === 0 && a.stdout.trim() === 'active') {
       if (since === null) since = t
-      if (t - since >= HEALTH_NEED_MS) return true
+      if (t - since >= need) return true
     } else if (since !== null) {
       return false
     }
-    if (t - start >= HEALTH_GIVE_UP_MS) return false
+    if (t - start >= giveUp) return false
     await deps.sleep(HEALTH_POLL_MS)
   }
 }
@@ -908,6 +1054,8 @@ async function postUpdate(target, deps) {
 
 // ---------- update ----------
 
+const yieldToSignals = () => new Promise((r) => setImmediate(r))
+
 /**
  * Install the latest release, or say why not. Returns the status it wrote,
  * or null when there was no request (a spurious trigger writes nothing).
@@ -917,14 +1065,38 @@ export async function runUpdate(depsIn) {
   const P = deps.paths
   const req = readRequest(P.request)
   if (req === 'none') return null
-  const from = readVersion(P.root)
   const finish = (s) => {
     const st = { ...s, at: deps.now() }
     writeStatus(st, P.status)
     return st
   }
+  const release = takeLock(deps)
+  if (!release) return finish({ state: 'failed', from: readVersion(P.root), reason: 'another update is running' })
+  try {
+    // A swap a crash left half done goes back before anything reads the version.
+    recoverLocked(deps)
+    return await runLocked(deps, req, finish)
+  } finally {
+    release()
+  }
+}
+
+async function runLocked(deps, req, finish) {
+  const P = deps.paths
+  const from = readVersion(P.root)
   if (req === 'bad') return finish({ state: 'failed', from, reason: 'bad request' })
   if (!from) return finish({ state: 'failed', from, reason: 'the running version could not be read' })
+
+  // A real run at most every two minutes, timed from when the last real run
+  // ended (a root-owned stamp, not the status, which a refusal rewrites). A
+  // tool that keeps writing requests gets refusals, not back-to-back builds,
+  // and the owner's /update still gets through once the window passes.
+  const stampPath = join(P.staging, 'last-run')
+  let last = NaN
+  try { last = Number((readNoFollow(stampPath, 64, 'stamp') ?? '').trim()) } catch { /* none */ }
+  if (Number.isFinite(last) && deps.now() - last < COOLDOWN_MS) {
+    return finish({ state: 'failed', from, reason: 'asked again too soon' })
+  }
 
   // `running` goes out as soon as the request is good, so the bot's "already
   // running" guard covers staging too. From here a terminal state always follows.
@@ -933,6 +1105,9 @@ export async function runUpdate(depsIn) {
   let to
   let swapped = false
   let wentBack = false
+  let stopRequested = false
+  const onStop = () => { stopRequested = true; deps.log('asked to stop; finishing safely first') }
+  let listening = false
   const backupDir = join(P.backups, `v${from}-${deps.now()}`)
 
   const goBack = async (state, reason) => {
@@ -942,10 +1117,17 @@ export async function runUpdate(depsIn) {
       deps.restore(P.root, backupDir, deps)
     } catch (err) {
       deps.log(`restore failed: ${err && err.message}`)
-      try { await deps.run('systemctl', ['restart', SERVICE], { env: baseEnv() }) } catch { /* nothing left to try */ }
+      try { await deps.run('systemctl', ['restart', SERVICE], { env: baseEnv(), timeoutMs: 120_000 }) } catch { /* nothing left to try */ }
       return { state: 'failed', from: '', to, reason: 'the new version did not start and going back failed' }
     }
-    try { await deps.run('systemctl', ['restart', SERVICE], { env: baseEnv() }) } catch (err) { deps.log(`restart after restore: ${err && err.message}`) }
+    let oldUp = false
+    try {
+      oldUp = await restartHealthy(deps, ROLLBACK_NEED_MS, ROLLBACK_GIVE_UP_MS, () => stopRequested)
+    } catch (err) {
+      deps.log(`restart after restore: ${err && err.message}`)
+    }
+    // Stopping (shutdown, timeout): the old code is back; whether it runs is the next boot's business.
+    if (!oldUp && !stopRequested) return { state: 'failed', from: '', to, reason: 'the update and the old version both failed to start' }
     return state === 'rolled_back' ? { state, from, to } : { state, from, reason }
   }
 
@@ -955,7 +1137,6 @@ export async function runUpdate(depsIn) {
       staged = await stage(deps)
     } catch (err) {
       deps.log(`stage failed: ${err && err.message}`)
-      try { await stopBuildProcesses(deps) } catch { /* best effort */ }
       final = { state: 'failed', from, reason: reasonOf(err, 'the update could not be prepared') }
     }
     if (staged) {
@@ -964,6 +1145,11 @@ export async function runUpdate(depsIn) {
         final = { state: 'current', from }
       } else {
         ensureDir(P.backups, 0o700, deps)
+        // From the first rename on, SIGTERM and SIGINT only set a flag: the
+        // renames finish, then the update goes back and writes its status.
+        deps.signals.on('SIGTERM', onStop)
+        deps.signals.on('SIGINT', onStop)
+        listening = true
         let inPlace = false
         try {
           swap(staged.dir, P.root, backupDir, deps)
@@ -976,12 +1162,17 @@ export async function runUpdate(depsIn) {
         }
         if (inPlace) {
           swapped = true
-          await postUpdate(P.root, deps)
-          if (await restartHealthy(deps)) {
-            final = { state: 'updated', from, to }
-            pruneBackups(P.backups, KEEP_BACKUPS, deps)
+          await yieldToSignals()
+          if (stopRequested) {
+            final = await goBack('failed', 'the update was stopped')
           } else {
-            final = await goBack('rolled_back')
+            await postUpdate(P.root, deps)
+            if (await restartHealthy(deps, HEALTH_NEED_MS, HEALTH_GIVE_UP_MS, () => stopRequested)) {
+              final = { state: 'updated', from, to }
+              pruneBackups(P.backups, KEEP_BACKUPS, deps)
+            } else {
+              final = await goBack(stopRequested ? 'failed' : 'rolled_back', 'the update was stopped')
+            }
           }
         }
       }
@@ -992,8 +1183,19 @@ export async function runUpdate(depsIn) {
   } finally {
     if (!final) final = { state: 'failed', from, reason: 'the update stopped unexpectedly' }
     final = { ...final, at: deps.now() }
-    try { removeStages(P.staging) } catch (err) { deps.log(`could not remove the stage: ${err && err.message}`) }
+    // Stage removal only once nothing of havn-build's is running.
+    try {
+      await stopBuildProcesses(deps)
+      removeStages(P.staging)
+    } catch (err) {
+      deps.log(`left the stage in place: ${err && err.message}`)
+    }
+    try { writeNoFollow(stampPath, `${deps.now()}\n`, 0o644) } catch (err) { deps.log(`could not stamp the run: ${err && err.message}`) }
     writeStatus(final, P.status)
+    if (listening) {
+      deps.signals.off('SIGTERM', onStop)
+      deps.signals.off('SIGINT', onStop)
+    }
   }
   return final
 }
@@ -1015,7 +1217,7 @@ export const ALREADY_IMPORTED_NOTE = 'Setup settings were already imported; igno
  * its target).
  */
 export function importEnv(depsIn) {
-  const deps = { chown: fixOwner, lookup: lookupIds, log: () => {}, ...depsIn, paths: { ...DEFAULT_PATHS, ...(depsIn?.paths ?? {}) } }
+  const deps = { chown: fixOwner, fchown: fchownSync, lookup: lookupIds, log: () => {}, ...depsIn, paths: { ...DEFAULT_PATHS, ...(depsIn?.paths ?? {}) } }
   const { setupEnv, envFile } = deps.paths
   const parent = dirname(setupEnv)
   try {
@@ -1054,10 +1256,7 @@ export function importEnv(depsIn) {
   const tmp = join(dir, `.havn.env.${process.pid}.tmp`)
   unlinkQuiet(tmp)
   try {
-    writeNoFollow(tmp, merged, 0o640)
-    deps.chown(tmp, 0, havn.gid)
-    const fd = openSync(tmp, FS.O_RDONLY | FS.O_NOFOLLOW)
-    try { fchmodSync(fd, 0o640) } finally { closeSync(fd) }
+    writeNoFollow(tmp, merged, 0o640, { uid: 0, gid: havn.gid }, deps.fchown)
     renameSync(tmp, envFile)
   } catch (err) {
     unlinkQuiet(tmp)
@@ -1066,10 +1265,7 @@ export function importEnv(depsIn) {
   const marker = deps.paths.setupImported
   const mtmp = join(dirname(marker), `.setup-imported.${process.pid}.tmp`)
   unlinkQuiet(mtmp)
-  writeNoFollow(mtmp, `${(deps.now ?? Date.now)()}\n`, 0o644)
-  deps.chown(mtmp, 0, 0)
-  const mfd = openSync(mtmp, FS.O_RDONLY | FS.O_NOFOLLOW)
-  try { fchmodSync(mfd, 0o644) } finally { closeSync(mfd) }
+  writeNoFollow(mtmp, `${(deps.now ?? Date.now)()}\n`, 0o644, { uid: 0, gid: 0 }, deps.fchown)
   renameSync(mtmp, marker)
   unlinkSync(setupEnv)
   return true
@@ -1093,11 +1289,17 @@ async function main(argv) {
       return 1
     }
   }
+  if (cmd === 'recover') {
+    const r = recover()
+    if (r.busy) process.stdout.write('An update is running; nothing to recover.\n')
+    else if (r.restored.length) process.stdout.write(`Put back an unfinished update: ${r.restored.join(', ')}\n`)
+    return 0
+  }
   if (cmd === 'move' || cmd === 'provision') {
     process.stderr.write(`havn-root ${cmd}: not in this version yet\n`)
     return 2
   }
-  process.stderr.write('usage: havn-root.mjs update | import-env | move\n')
+  process.stderr.write('usage: havn-root.mjs update | import-env | recover | move\n')
   return 2
 }
 

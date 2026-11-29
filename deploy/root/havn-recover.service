@@ -1,0 +1,17 @@
+# Installed by havn-root (card #308). Before havn starts at boot, puts back an
+# update a crash or power cut left half done, and ends a `running` status
+# nobody will finish.
+[Unit]
+Description=Repair an unfinished Havn update
+Before=havn.service
+
+[Service]
+Type=oneshot
+User=root
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/node /usr/local/lib/havn/havn-root.mjs recover
+PrivateTmp=yes
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target

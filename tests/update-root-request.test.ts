@@ -88,8 +88,8 @@ describe('boot notice', () => {
 describe('stale running guard', () => {
   it('treats a running status older than 10 minutes as not running', () => {
     const now = 100_000_000
-    expect(planUpdateCommand(true, st('running', { at: now - 29 * 60_000 }), now).kind).toBe('already_running')
-    expect(planUpdateCommand(true, st('running', { at: now - 31 * 60_000 }), now).kind).toBe('ask_root')
+    expect(planUpdateCommand(true, st('running', { at: now - 59 * 60_000 }), now).kind).toBe('already_running')
+    expect(planUpdateCommand(true, st('running', { at: now - 61 * 60_000 }), now).kind).toBe('ask_root')
   })
 })
 
@@ -132,10 +132,10 @@ describe('watchRootUpdate', () => {
     // Staging runs under `running` too, so the watcher waits 15 minutes.
     expect(r.o.now() - 1000).toBeGreaterThanOrEqual(15 * 60_000)
     expect(r.o.now() - 1000).toBeLessThan(16 * 60_000)
-    expect(STALE_RUNNING_MS).toBe(30 * 60_000)
+    expect(STALE_RUNNING_MS).toBe(60 * 60_000)
   })
   it('a stale running status is a timeout at once', async () => {
-    const r = rig({ statuses: [st('running', { at: 200 })], startNow: 200 + 31 * 60_000 })
+    const r = rig({ statuses: [st('running', { at: 200 })], startNow: 200 + 61 * 60_000 })
     expect(await watchRootUpdate(r.o)).toBe('timeout')
     expect(r.sent).toEqual([UPDATE_TIMEOUT_NOTICE])
   })

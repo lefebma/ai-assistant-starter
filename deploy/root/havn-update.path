@@ -2,10 +2,14 @@
 # asks for one: /update writes this file, and only want: latest is honoured.
 [Unit]
 Description=Havn update requested
+# havn can write the request as often as it likes; no rate limit may ever put
+# this unit in a failed state and so block the owner's /update.
+StartLimitIntervalSec=0
 
 [Path]
 PathModified=/opt/havn/store/update-request.json
 Unit=havn-update.service
+TriggerLimitIntervalSec=0
 
 [Install]
 WantedBy=multi-user.target

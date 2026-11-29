@@ -10,7 +10,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
-  readlinkSync, rmSync, statSync, symlinkSync, writeFileSync,
+  readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
@@ -85,8 +85,8 @@ interface Scenario {
   shaText?: string
   /** HTTP status for the tarball. */
   tarStatus?: number
-  /** is-active answer at this many ms after the restart. */
-  activeAt?: (msSinceRestart: number) => boolean
+  /** is-active answer at this many ms after restart number n (1 = into the new version). */
+  activeAt?: (msSinceRestart: number, n: number) => boolean
   /** Runs inside the stage after the fake `npm ci`. */
   afterInstall?: (dir: string) => void
 }
@@ -97,8 +97,20 @@ interface Harness {
   chowns: string[]
   restores: number
   statusAtFetch?: string
+  signals: ReturnType<typeof fakeSignals>
   box: string
   paths: Record<string, string>
+}
+
+function fakeSignals() {
+  const handlers = new Map<string, Array<() => void>>()
+  return {
+    handlers,
+    on(sig: string, fn: () => void) { handlers.set(sig, [...(handlers.get(sig) ?? []), fn]) },
+    off(sig: string, fn: () => void) { handlers.set(sig, (handlers.get(sig) ?? []).filter((f) => f !== fn)) },
+    emit(sig: string) { for (const f of handlers.get(sig) ?? []) f() },
+    count() { return [...handlers.values()].reduce((n, a) => n + a.length, 0) },
+  }
 }
 
 function harness(s: Scenario, box = makeBox()): Harness {
@@ -114,16 +126,17 @@ function harness(s: Scenario, box = makeBox()): Harness {
   }
   let clock = 1_800_000_000_000
   let restartAt = -1
-  const h: Harness = { deps: {}, calls: [], chowns: [], restores: 0, box, paths }
+  let restarts = 0
+  const h: Harness = { deps: {}, calls: [], chowns: [], restores: 0, box, paths, signals: fakeSignals() }
   const run = async (file: string, args: string[], opts: { cwd?: string; env?: Record<string, string> } = {}) => {
     h.calls.push({ file, args, cwd: opts.cwd, env: opts.env })
     const ok = { code: 0, stdout: '', stderr: '' }
     if (file === 'pkill') return ok
     if (file === 'pgrep') return { code: 1, stdout: '', stderr: '' }
     if (file === 'systemctl') {
-      if (args[0] === 'restart') { restartAt = clock; return ok }
+      if (args[0] === 'restart') { restartAt = clock; restarts++; return ok }
       if (args[0] === 'is-active') {
-        const up = (s.activeAt ?? (() => true))(clock - restartAt)
+        const up = (s.activeAt ?? (() => true))(clock - restartAt, restarts)
         return up ? { code: 0, stdout: 'active\n', stderr: '' } : { code: 3, stdout: 'failed\n', stderr: '' }
       }
       return ok
@@ -181,6 +194,8 @@ function harness(s: Scenario, box = makeBox()): Harness {
     lookup: () => ME,
     log: () => {},
     restore: (target: string, backup: string, deps: unknown) => { h.restores++; return realRestore(target, backup, deps) },
+    signals: h.signals,
+    alive: () => false,
   }
   return h
 }
@@ -266,6 +281,9 @@ describe('filterEnv', () => {
     // A normal key-shaped value passes, and a CRLF file loses only its \r.
     expect(root.filterEnv('ANTHROPIC_API_KEY=sk-ant-api03-AbC_dEf-123xyz\r\nTIMEZONE=America/Toronto\n'))
       .toBe('ANTHROPIC_API_KEY=sk-ant-api03-AbC_dEf-123xyz\nTIMEZONE=America/Toronto\n')
+  })
+  it('drops comment lines and keys with a backslash or anything odd', () => {
+    expect(root.filterEnv('#TIMEZONE=UTC\n# x\nTIME\\ZONE=UTC\nTIMEZONE =UTC\nTIMEZONE=UTC\n')).toBe('TIMEZONE=UTC\n')
   })
   it('drops ENV_NEVER and ENV_DENY keys even if someone adds them to ENV_ALLOW', () => {
     const added = ['NODE_OPTIONS', 'GIT_SSH_COMMAND', 'HAVN_GOG_REAL', 'FOO_BIN']
@@ -593,11 +611,11 @@ describe('runUpdate', () => {
   })
 
   it('needs 60 s of continuous active: is-active failing at 20 s restores, once', async () => {
-    const h = harness({ release: makeRelease({ version: '1.93.0' }), activeAt: (ms) => ms < 20_000 })
+    const h = harness({ release: makeRelease({ version: '1.93.0' }), activeAt: (ms, n) => n > 1 || ms < 20_000 })
     const before = snapshot(h.box)
     request(h)
     const s = await root.runUpdate(h.deps)
-    expect(s).toMatchObject({ state: 'rolled_back', from: '1.92.0', to: '1.93.0' })
+    expect(s).toEqual({ state: 'rolled_back', from: '1.92.0', to: '1.93.0', at: expect.any(Number) })
     expect(h.restores).toBe(1)
     // Back to exactly the old tree, apart from the request (consumed) and the
     // owner symlinks swap added, which point into owner/ and hold no code.
@@ -613,11 +631,70 @@ describe('runUpdate', () => {
   })
 
   it('a bot that never comes up within 90 s rolls back', async () => {
-    const h = harness({ release: makeRelease({ version: '1.93.0' }), activeAt: () => false })
+    const h = harness({ release: makeRelease({ version: '1.93.0' }), activeAt: (_ms, n) => n > 1 })
     request(h)
-    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'rolled_back' })
+    expect(await root.runUpdate(h.deps)).toEqual({ state: 'rolled_back', from: '1.92.0', to: '1.93.0', at: expect.any(Number) })
     expect(h.restores).toBe(1)
     expect(readFileSync(join(h.box, 'VERSION'), 'utf-8').trim()).toBe('1.92.0')
+  })
+
+  it('when the old version does not come back either, says so plainly', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }), activeAt: () => false })
+    request(h)
+    expect(await root.runUpdate(h.deps)).toEqual({
+      state: 'failed', from: '', to: '1.93.0', reason: 'the update and the old version both failed to start', at: expect.any(Number),
+    })
+    expect(h.restores).toBe(1)
+    expect(readFileSync(join(h.box, 'VERSION'), 'utf-8').trim()).toBe('1.92.0')
+  })
+
+  it('a stop signal after the swap goes back and still writes a terminal state', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    request(h)
+    // A real signal is queued by Node and handled after the sync renames; a
+    // microtask queued when the handlers go on behaves the same way.
+    const sig = h.signals
+    const on = sig.on.bind(sig)
+    sig.on = (name: string, fn: () => void) => { on(name, fn); if (name === 'SIGINT') queueMicrotask(() => sig.emit('SIGTERM')) }
+    const s = await root.runUpdate(h.deps)
+    expect(s).toMatchObject({ state: 'failed', from: '1.92.0', reason: 'the update was stopped' })
+    expect(readFileSync(join(h.box, 'VERSION'), 'utf-8').trim()).toBe('1.92.0')
+    expect(status(h).state).toBe('failed')
+    expect(h.calls.some((c) => c.file === 'runuser' && c.args[1] === 'havn')).toBe(false)
+    // Handlers are off again.
+    expect(h.signals.count()).toBe(0)
+  })
+
+  it('refuses a second request within two minutes of the last real run, without staging', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    request(h)
+    await root.runUpdate(h.deps)
+    const calls = h.calls.length
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'failed', reason: 'asked again too soon' })
+    expect(h.calls.length).toBe(calls)
+    // The refusal does not restart the window: past two minutes from the real run it goes through.
+    const sleep = h.deps.sleep as (ms: number) => Promise<void>
+    await sleep(60_000)
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'failed', reason: 'asked again too soon' })
+    await sleep(61_000)
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'current', from: '1.93.0' })
+  })
+
+  it('a live lock is another update running; a lock left by a dead run is taken over', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    mkdirSync(h.paths.staging, { recursive: true })
+    writeFileSync(join(h.paths.staging, 'lock'), '4242\n')
+    h.deps.alive = (pid: number) => pid === 4242
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'failed', reason: 'another update is running' })
+    expect(h.calls).toEqual([])
+    h.deps.alive = () => false
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'updated' })
+    expect(existsSync(join(h.paths.staging, 'lock'))).toBe(false)
   })
 
   it('a throw after the swap still ends in a terminal state, never running', async () => {
@@ -708,6 +785,88 @@ describe('swap', () => {
     expect(after).toEqual(before)
   })
 
+  it('moves VERSION last', () => {
+    const box = makeBox()
+    const order: string[] = []
+    root.swap(stageTree(), box, join(tmp(), 'b'), {
+      chown: () => {},
+      rename: (a: string, b: string) => { order.push(b); renameSync(a, b) },
+    })
+    const intoBox = order.filter((p) => relative(box, p) && !relative(box, p).startsWith('..'))
+    expect(relative(box, intoBox[intoBox.length - 1])).toBe('VERSION')
+  })
+
+  it('a kill after any number of renames is put back by recover to the complete old tree', () => {
+    const probe = makeBox()
+    const total: string[] = []
+    root.swap(stageTree(), probe, join(tmp(), 'b'), { chown: () => {}, rename: (a: string, b: string) => { total.push(b); renameSync(a, b) } })
+    // dist, node_modules, deploy, package.json, VERSION and bin, each moved out and/or in.
+    expect(total.length).toBeGreaterThan(8)
+    for (let k = 0; k < total.length; k++) {
+      const box = makeBox()
+      const before = snapshot(box)
+      const sys = tmp('havn-sys-')
+      const backups = join(sys, 'backups')
+      const backup = join(backups, 'v1.92.0-1')
+      const stageDir = stageTree()
+      let n = 0
+      expect(() => root.swap(stageDir, box, backup, {
+        chown: () => {},
+        rename: (a: string, b: string) => { if (n++ === k) throw new Error('killed'); renameSync(a, b) },
+      })).toThrow('killed')
+      const r = root.recover({
+        paths: { root: box, backups, staging: join(sys, 'staging'), status: join(sys, 'status.json') },
+        chown: () => {}, log: () => {}, alive: () => false, now: () => 5,
+      })
+      expect(r.restored, `k=${k}`).toEqual(['v1.92.0-1'])
+      expect(snapshot(box), `k=${k}`).toEqual(before)
+      expect(existsSync(backup), `k=${k}`).toBe(false)
+    }
+  })
+
+  it('recover leaves a finished swap alone and turns a stuck running status into failed', () => {
+    const box = makeBox()
+    const sys = tmp('havn-sys-')
+    const backups = join(sys, 'backups')
+    root.swap(stageTree(), box, join(backups, 'v1.92.0-1'), { chown: () => {} })
+    const statusPath = join(sys, 'status.json')
+    root.writeStatus({ state: 'running', from: '1.92.0', at: 1 }, statusPath)
+    const r = root.recover({ paths: { root: box, backups, staging: join(sys, 'staging'), status: statusPath }, chown: () => {}, log: () => {}, alive: () => false, now: () => 7 })
+    expect(r.restored).toEqual([])
+    expect(readFileSync(join(box, 'VERSION'), 'utf-8').trim()).toBe('1.93.0')
+    expect(JSON.parse(readFileSync(statusPath, 'utf-8'))).toEqual({ state: 'failed', from: '1.93.0', reason: 'the update was interrupted', at: 7 })
+  })
+
+  it('restore never deletes old code the manifest failed to record', () => {
+    const box = makeBox()
+    const backup = join(tmp(), 'b')
+    let writes = 0
+    // The first manifest write (the plan) works; the one after the first rename fails.
+    expect(() => root.swap(stageTree(), box, backup, {
+      chown: () => {},
+      writeManifest: (dir: string, m: unknown) => { if (++writes === 2) throw new Error('disk full'); writeFileSync(join(dir, '.havn-swap.json'), JSON.stringify(m)) },
+    })).toThrow('disk full')
+    // dist went to the backup but the manifest does not say so.
+    expect(existsSync(join(backup, 'dist'))).toBe(true)
+    root.restore(box, backup, {})
+    expect(readFileSync(join(box, 'dist', 'src', 'index.js'), 'utf-8')).toBe('// v1.92.0\n')
+    expect(existsSync(backup)).toBe(false)
+  })
+
+  it('restore keeps the backup and throws when code could not be put back', () => {
+    const box = makeBox()
+    const backup = join(tmp(), 'b')
+    root.swap(stageTree(), box, backup, { chown: () => {} })
+    // The install folder cannot be changed (standing in for any failure part way).
+    chmodSync(box, 0o555)
+    try {
+      expect(() => root.restore(box, backup, {})).toThrow()
+      expect(existsSync(join(backup, 'dist'))).toBe(true)
+    } finally {
+      chmodSync(box, 0o755)
+    }
+  })
+
   it('installs a gog shim that real node runs under a "type": "module" root', () => {
     const box = makeBox()
     root.swap(stageTree(), box, join(tmp(), 'b'), { chown: () => {}, log: () => {} })
@@ -725,6 +884,46 @@ describe('swap', () => {
   })
 })
 
+// ---------- the real fixOwner ----------
+
+describe('fixOwner (real, as the current user)', () => {
+  it('refuses a path swapped for a link after its lstat', () => {
+    const d = tmp()
+    const f = join(d, 'f')
+    writeFileSync(f, 'x')
+    const elsewhere = join(tmp(), 'victim')
+    writeFileSync(elsewhere, 'v')
+    chmodSync(elsewhere, 0o600)
+    expect(() => root.fixOwner(f, ME.uid, ME.gid, {
+      afterLstat: () => { rmSync(f); symlinkSync(elsewhere, f) },
+    })).toThrow(/ELOOP/)
+    expect(lstatSync(elsewhere).mode & 0o777).toBe(0o600)
+  })
+
+  it('refuses a path swapped for another file after its lstat', () => {
+    const d = tmp()
+    const f = join(d, 'f')
+    writeFileSync(f, 'x')
+    expect(() => root.fixOwner(f, ME.uid, ME.gid, {
+      afterLstat: () => { rmSync(f); writeFileSync(f, 'y') },
+    })).toThrow(/changed under us/)
+  })
+
+  it('drops setuid, setgid and group or other write', () => {
+    const d = tmp()
+    const exe = join(d, 'exe')
+    const plain = join(d, 'plain')
+    writeFileSync(exe, 'x')
+    writeFileSync(plain, 'x')
+    chmodSync(exe, 0o6777)
+    chmodSync(plain, 0o666)
+    root.fixOwner(exe, ME.uid, ME.gid)
+    root.fixOwner(plain, ME.uid, ME.gid)
+    expect(statSync(exe).mode & 0o7777).toBe(0o755)
+    expect(statSync(plain).mode & 0o7777).toBe(0o644)
+  })
+})
+
 // ---------- importEnv ----------
 
 describe('importEnv', () => {
@@ -736,6 +935,7 @@ describe('importEnv', () => {
       paths: { root: box, setupEnv: join(box, 'store', 'setup-env'), envFile: join(etc, 'havn.env'), setupImported: join(etc, 'setup-imported') },
       now: () => 1_800_000_000_123,
       chown: (p: string, u: number, g: number) => { chowns.push([p, u, g]) },
+      fchown: (_fd: number, u: number, g: number) => { chowns.push(['fd', u, g]) },
       lookup: (name: string) => (name === 'havn' ? { uid: ME.uid, gid: 4242 } : ME),
       log: () => {},
     }
@@ -791,13 +991,13 @@ describe('importEnv', () => {
     writeFileSync(deps.paths.setupEnv, 'TIMEZONE=America/Toronto\nNODE_OPTIONS=--require /tmp/x\nMONTHLY_AUDIT=on\nUNKNOWN=2\n')
     expect(root.importEnv(deps)).toBe(true)
     // Keys that are not allowed go, including ones already in havn.env.
-    expect(readFileSync(deps.paths.envFile, 'utf-8')).toBe('# kept\nTIMEZONE=America/Toronto\nTIPS=on\nMONTHLY_AUDIT=on\n')
+    expect(readFileSync(deps.paths.envFile, 'utf-8')).toBe('TIMEZONE=America/Toronto\nTIPS=on\nMONTHLY_AUDIT=on\n')
     // The once-only marker: root:root 0644, epoch ms.
     expect(readFileSync(deps.paths.setupImported, 'utf-8')).toBe('1800000000123\n')
     expect(lstatSync(deps.paths.setupImported).mode & 0o777).toBe(0o644)
-    expect(chowns.some(([p, u, g]) => p.includes('setup-imported') && u === 0 && g === 0)).toBe(true)
+    // Both files get their owner through the fd before anything is written.
+    expect(chowns).toEqual([['fd', 0, 4242], ['fd', 0, 0]])
     expect(lstatSync(deps.paths.envFile).mode & 0o777).toBe(0o640)
-    expect(chowns.some(([, u, g]) => u === 0 && g === 4242)).toBe(true)
     expect(existsSync(deps.paths.setupEnv)).toBe(false)
     expect(readdirSync(etc).sort()).toEqual(['havn.env', 'setup-imported'])
   })
@@ -877,11 +1077,32 @@ describe('deploy/root files', () => {
     expect(t).toContain('ExecStart=/usr/bin/node /usr/local/lib/havn/havn-root.mjs update')
     expect(t).toContain('User=root')
     expect(t).toContain('Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin')
+    // havn cannot wedge it by triggering it in a loop, and it cannot hang forever.
+    expect(t).toMatch(/^\[Unit\][\s\S]*^StartLimitIntervalSec=0$[\s\S]*^\[Service\]/m)
+    expect(t).toContain('TimeoutStartSec=50min')
+    expect(t).toContain('PrivateTmp=yes')
+    expect(t).toContain('UMask=0022')
   })
 
-  it('gitconfig holds only the two keys safe-git exempts', () => {
+  it('the path unit cannot be rate-limited into failing', () => {
+    const t = read('havn-update.path')
+    expect(t).toContain('StartLimitIntervalSec=0')
+    expect(t).toContain('TriggerLimitIntervalSec=0')
+  })
+
+  it('havn-recover runs the root tool before havn at boot', () => {
+    const t = read('havn-recover.service')
+    expect(t).toContain('Type=oneshot')
+    expect(t).toContain('Before=havn.service')
+    expect(t).toContain('User=root')
+    expect(t).toContain('ExecStart=/usr/bin/node /usr/local/lib/havn/havn-root.mjs recover')
+    expect(t).toContain('Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin')
+    expect(t).toContain('WantedBy=multi-user.target')
+  })
+
+  it('gitconfig holds only core.hooksPath (no safe.directory: git 2.43 reads the glob literally)', () => {
     const keys = read('gitconfig').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))
-    expect(keys).toEqual(['[core]', 'hooksPath = /dev/null', '[safe]', 'directory = /opt/havn/workspaces/*'])
+    expect(keys).toEqual(['[core]', 'hooksPath = /dev/null'])
   })
 
   it('ssh_config pins host keys and runs nothing local', () => {
