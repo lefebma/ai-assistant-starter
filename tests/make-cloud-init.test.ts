@@ -156,6 +156,11 @@ describe('renderCloudInit', () => {
     expect(rendered).toContain('/etc/update-motd.d/99-havn')
     expect(rendered).toContain('npm run setup')
     expect(rendered).toContain('havn-root.mjs import-env')
+    // havn cannot log in (DenyUsers havn): the way in is havn-admin, then sudo -u havn -H (M2).
+    const motd = rendered.slice(rendered.indexOf("<<'MOTD'"), rendered.indexOf('      MOTD\n'))
+    expect(motd).toContain('Log in as havn-admin')
+    expect(motd).toContain("sudo -u havn -H bash -c 'cd /opt/havn && npm run setup'")
+    expect(motd).not.toMatch(/As the havn user/)
   })
 
   it('runs the NodeSource installer from a file, never piped into bash', () => {
@@ -173,7 +178,9 @@ describe('renderCloudInit', () => {
   })
 
   it('switches to the havn user with runuser, not sudo (root is password-expired on Hetzner images)', () => {
-    expect(rendered).not.toMatch(/sudo -u havn/)
+    // The MOTD is for the operator logged in as havn-admin, where sudo is the way in.
+    const motd = rendered.slice(rendered.indexOf("<<'MOTD'"), rendered.indexOf('      MOTD\n'))
+    expect(rendered.replace(motd, '')).not.toMatch(/sudo -u havn/)
     expect(rendered).toContain("runuser -u havn -- bash -lc 'cd /opt/havn && node node_modules/playwright-core/cli.js install chromium'")
   })
 

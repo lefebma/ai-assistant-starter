@@ -250,6 +250,15 @@ defaults, rather than quietly ignoring them. What is where:
 disk (renames, not copies); `enable-egress --prove` checks it. Releases are
 built as a third user, `havn-build`, never as root or `havn`.
 
+`havn`'s home stays `/home/havn`, which the assistant's tools can write. Node
+looks for code in `$HOME/.node_modules` and `$HOME/.node_libraries` on every
+bare `require`, so every node that runs app code as `havn` outside the egress
+fence (`havn.service`, web setup, the setup link, post-update) starts with
+`--import /opt/havn/dist/src/hosted/node-paths.js`, a root-owned preload that
+takes those folders out before any app code loads. `enable-egress --prove`
+checks that the running assistant was started that way and that neither
+folder exists.
+
 Desktop and Mac installs are not affected; all of this is behind the locked
 layout.
 
@@ -659,7 +668,11 @@ When it finishes you'll see the MOTD on login:
 
 ```
 Havn: provisioned, awaiting first-run setup.
-  As the havn user:  cd /home/havn/havn && npm run setup
+  Log in as havn-admin (havn itself cannot log in over ssh). Setup by hand:
+    sudo -u havn -H bash -c 'cd /opt/havn && npm run setup'
+  Full finishing steps, web setup included: docs/HOSTED-VPS.md in the repo.
+  When setup is done:
+    sudo node /usr/local/lib/havn/havn-root.mjs import-env && sudo systemctl enable --now havn
 ```
 
 Provisioning leaves the systemd unit **registered but disabled**: the
@@ -704,7 +717,11 @@ page they make a Telegram bot, tap Start in it to pair (no chat id to look
 up), and paste their AI key. They are not asked their name or city there: the
 assistant asks in the first Telegram chat. When they finish:
 
-- their keys go into the vault, and `.env` is written without secrets;
+- their keys go into the vault, and the settings are written without
+  secrets. On a box in `/opt/havn` that file is `store/setup-env` (havn
+  cannot write `/etc/havn/havn.env`); the hand-off imports from it only the
+  keys setup writes, into `havn.env`, before it starts the assistant (web
+  setup runs only on a box in `/opt/havn`);
 - the assistant says hello in their Telegram and asks its welcome questions
   (name, its own name, city, tone, what they do), at most three replies' worth;
 - the setup server (which runs as `havn`, with no sudo) writes
@@ -712,10 +729,11 @@ assistant asks in the first Telegram chat. When they finish:
   retires the setup units and enables and starts `havn.service`;
 - the link is used up, and `/setup` is a 404 from then on.
 
-The link works once and expires in 48 hours. To send a new one (as `havn`):
+The link works once and expires in 48 hours. To send a new one, as
+`havn-admin` (havn cannot log in; DenyUsers havn):
 
 ```bash
-node /home/havn/havn/dist/scripts/setup-web.js --issue-link <hostname>
+sudo -u havn -H /usr/bin/node --import /opt/havn/dist/src/hosted/node-paths.js /opt/havn/dist/scripts/setup-web.js --issue-link <hostname>
 ```
 
 A Claude subscription sign-in is not offered on a hosted box. A client with no
@@ -731,14 +749,20 @@ the link if that matters to you; the access log always redacts it. Run
 ## Finishing steps (interactive, over SSH; Teams, or if you prefer)
 
 The wizard and the credential flows are interactive by design; budget 20–30
-minutes the first time. All as the `havn` user:
+minutes the first time. All as the `havn` user: `havn` cannot log in over
+ssh (DenyUsers havn), so log in as `havn-admin` and run `sudo -u havn -H bash`.
 
 ### 1. Run the setup wizard
 
 ```bash
-cd /home/havn/havn
+# as havn (sudo -u havn -H bash, from havn-admin)
+cd /opt/havn
 npm run setup
 ```
+
+On a box in `/opt/havn` the wizard writes its settings to `store/setup-env`.
+Import them as `havn-admin` before you start the service:
+`sudo node /usr/local/lib/havn/havn-root.mjs import-env`.
 
 Answer the questions (owner, personality, platform token, skills) as on any
 install. Two VPS-specific notes:
@@ -1360,12 +1384,16 @@ access, which connections made through this runbook already have.
 ### Known limits of the root-owned layout
 
 - **Workspace `.git` check to exec (R8).** Before every git call for a
-  shared workspace, root-owned code checks the repo's config against an
-  allowlist and runs git with root-owned settings. Between that check and
-  the exec, `havn` (and so a tool it runs) can still rewrite
-  `.git/config`, because the workspace folder is the assistant's. A tool
-  that rewrites it in a loop could win that race on a sync. The git call
-  runs as `havn`, not root, so this is a way past the check, not a way to root.
+  shared workspace, the bot checks the repo's config against an allowlist
+  and runs git with root-owned settings. Between that check and the exec,
+  `havn` (and so a tool it runs) can still rewrite `.git/config`, because
+  the workspace folder is the assistant's. A tool that rewrites it in a loop
+  could win that race on a sync, and git would then follow the repo's config
+  (a filter, for example) and run a command the tool chose. That command
+  runs as `havn` but outside the egress fence, because the bot's own git
+  calls are not fenced: it can reach the network the fence would have
+  blocked. Only boxes with a joined workspace are exposed. It is not a path
+  to root.
 - **First-boot provisioning runs built code as root once (R23).** The
   cloud-init run installs the browser libraries and sets up egress with
   code from the release it just built. It trusts that release (sha256 checked)
