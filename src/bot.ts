@@ -77,7 +77,7 @@ import { checkForUpdate, applyUpdate, getCurrentVersion, getChangelog, getBootVe
 import { canSelfRestart } from './service/supervisor.js'
 import { requestRestart, rememberRestartNotice } from './infra/restart.js'
 import { onLockedLayout } from './hosted/layout.js'
-import { planUpdateCommand, readRootUpdateStatus, requestRootUpdate } from './update/root-request.js'
+import { planUpdateCommand, readRootUpdateStatus, requestRootUpdate, watchRootUpdate } from './update/root-request.js'
 import { workingPhrase } from './working-indicator.js'
 import { SecretFlow } from './secrets/flow.js'
 import { getConnectFlow } from './connect/instance.js'
@@ -2073,6 +2073,13 @@ async function handleUpdateCommand(adapter: PlatformAdapter, chatId: string, tex
         return
       }
       await adapter.sendMessage(chatId, plan.reply)
+      // Root does not restart for `current` or `failed`, so this process is the
+      // one still here to report them. After a restart the boot watcher takes
+      // over; the notice is cleared before any send, so only one of them speaks.
+      void watchRootUpdate({
+        patient: true,
+        send: async (to, text) => { await adapter.sendMessage(to, text) },
+      }).catch((err) => logger.warn({ err }, 'Update watcher failed'))
       return
     }
 

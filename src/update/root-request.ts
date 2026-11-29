@@ -7,6 +7,7 @@
  */
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
+import { clearRestartNotice, pendingRestartNotice, type RestartNotice } from '../infra/restart.js'
 import { UPDATE_REQUEST_NAME, UPDATE_STATUS_FILE } from '../hosted/layout.js'
 
 export type RootUpdateState = 'running' | 'updated' | 'failed' | 'rolled_back' | 'current'
@@ -98,24 +99,94 @@ export function rootUpdateNotice(s: RootUpdateStatus): string | null {
   }
 }
 
+/** A `running` status this old is a root that died mid-update, not an update in progress. */
+export const STALE_RUNNING_MS = 10 * 60 * 1000
+
+export function runningIsStale(s: RootUpdateStatus, now: number): boolean {
+  return s.state === 'running' && now - s.at > STALE_RUNNING_MS
+}
+
+export const UPDATE_TIMEOUT_NOTICE =
+  "The update is taking longer than expected. I'll keep running on the current version."
+
 export type UpdateApplyPlan =
   | { kind: 'in_place' }
   | { kind: 'already_running'; reply: string }
   | { kind: 'ask_root'; reply: string }
 
 /** Which way `/update apply` goes. Pure, so it can be tested without the bot. */
-export function planUpdateCommand(locked: boolean, status: RootUpdateStatus | null): UpdateApplyPlan {
+export function planUpdateCommand(
+  locked: boolean,
+  status: RootUpdateStatus | null,
+  now: number = Date.now(),
+): UpdateApplyPlan {
   if (!locked) return { kind: 'in_place' }
-  if (status?.state === 'running') return { kind: 'already_running', reply: 'An update is already running.' }
+  if (status?.state === 'running' && !runningIsStale(status, now)) return { kind: 'already_running', reply: 'An update is already running.' }
   return { kind: 'ask_root', reply: "Updating now. I'll restart and tell you when it's done." }
 }
 
-/** The boot line for a pending restart notice, or null to use the usual one. */
-export function bootNoticeFromRoot(
-  noticeAt: number | undefined,
-  status: RootUpdateStatus | null,
-): string | null {
-  if (!status) return null
-  if (noticeAt !== undefined && !(status.at > noticeAt)) return null
-  return rootUpdateNotice(status)
+export interface WatchOptions {
+  /** Keep waiting when no newer status exists yet (the apply side, before root has started). */
+  patient?: boolean
+  pending?: () => RestartNotice | null
+  clear?: () => void
+  read?: () => RootUpdateStatus | null
+  now?: () => number
+  sleep?: (ms: number) => Promise<void>
+  send: (chatId: string, text: string) => Promise<void>
+  pollMs?: number
+  timeoutMs?: number
+}
+
+export type WatchResult = 'none' | 'fallback' | 'sent' | 'timeout'
+
+/**
+ * Wait for root's final word on an update and tell the owner once. The notice is
+ * cleared before the send, in the same synchronous step as the check, so two
+ * watchers (boot and apply) cannot both send.
+ */
+export async function watchRootUpdate(opts: WatchOptions): Promise<WatchResult> {
+  const pending = opts.pending ?? (() => pendingRestartNotice())
+  const clear = opts.clear ?? (() => clearRestartNotice())
+  const read = opts.read ?? (() => readRootUpdateStatus())
+  const now = opts.now ?? Date.now
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  const pollMs = opts.pollMs ?? 3000
+  const timeoutMs = opts.timeoutMs ?? 5 * 60 * 1000
+  const start = now()
+
+  const claim = (): RestartNotice | null => {
+    const n = pending()
+    if (!n) return null
+    clear()
+    return n
+  }
+
+  for (;;) {
+    const notice = pending()
+    if (!notice) return 'none'
+    const status = read()
+    const newer = !!status && (notice.at === undefined || status.at > notice.at)
+    if (!status || !newer) {
+      if (!opts.patient) return 'fallback'
+    } else if (status.state !== 'running') {
+      const text = rootUpdateNotice(status)
+      const n = claim()
+      if (!n) return 'none'
+      if (text) await opts.send(n.chatId, text)
+      return 'sent'
+    } else if (runningIsStale(status, now())) {
+      const n = claim()
+      if (!n) return 'none'
+      await opts.send(n.chatId, UPDATE_TIMEOUT_NOTICE)
+      return 'timeout'
+    }
+    if (now() - start >= timeoutMs) {
+      const n = claim()
+      if (!n) return 'none'
+      await opts.send(n.chatId, UPDATE_TIMEOUT_NOTICE)
+      return 'timeout'
+    }
+    await sleep(pollMs)
+  }
 }

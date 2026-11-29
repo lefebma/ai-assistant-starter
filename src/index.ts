@@ -55,7 +55,7 @@ import { bumpCallCount, callCount } from './proactive/store.js'
 import { getAgentRuntime } from './runtime/index.js'
 import { PROJECT_ROOT } from './env.js'
 import { onLockedLayout } from './hosted/layout.js'
-import { bootNoticeFromRoot, readRootUpdateStatus } from './update/root-request.js'
+import { watchRootUpdate } from './update/root-request.js'
 import { clearRestartNotice, pendingRestartNotice, restartNoticeMessage, shutdownExitCode } from './infra/restart.js'
 import { RESTART_EXIT_CODE } from './service/supervisor.js'
 import { logger } from './logger.js'
@@ -195,18 +195,36 @@ async function main(): Promise<void> {
   // them it is over before anything else: they are holding a message.
   const notice = pendingRestartNotice()
   if (notice) {
-    try {
-      // On the locked layout root did the update and left a status; say what
-      // it says when it is newer than this notice, else the usual line.
-      const rootLine = onLockedLayout() ? bootNoticeFromRoot(notice.at, readRootUpdateStatus()) : null
-      await adapter.sendMessage(notice.chatId, rootLine ?? restartNoticeMessage(notice))
-      logger.info({ to: notice.toVersion }, 'Told the client the restart is done')
-    } catch (err) {
-      logger.warn({ err }, 'Could not announce the restart; carrying on')
-    } finally {
-      // Cleared either way. A notice that outlived a failed send would be
-      // announced on every boot from here on.
-      clearRestartNotice()
+    const announceRestart = async (): Promise<void> => {
+      try {
+        await adapter.sendMessage(notice.chatId, restartNoticeMessage(notice))
+        logger.info({ to: notice.toVersion }, 'Told the client the restart is done')
+      } catch (err) {
+        logger.warn({ err }, 'Could not announce the restart; carrying on')
+      } finally {
+        // Cleared either way. A notice that outlived a failed send would be
+        // announced on every boot from here on.
+        clearRestartNotice()
+      }
+    }
+    if (onLockedLayout()) {
+      // Root writes `running`, restarts us, then waits for the new version to
+      // prove healthy before its final word. Watch for that word in the
+      // background so startup is not held. No newer status means no root
+      // update behind this restart, so the usual line applies.
+      void watchRootUpdate({
+        send: async (chatId, text) => {
+          try {
+            await adapter.sendMessage(chatId, text)
+          } catch (err) {
+            logger.warn({ err }, 'Could not announce the update result; carrying on')
+          }
+        },
+      }).then(async (r) => {
+        if (r === 'fallback') await announceRestart()
+      }).catch((err) => logger.warn({ err }, 'Update watcher failed'))
+    } else {
+      await announceRestart()
     }
   }
 

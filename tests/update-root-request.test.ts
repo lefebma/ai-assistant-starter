@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, statSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  requestRootUpdate, readRootUpdateStatus, rootUpdateNotice, planUpdateCommand, bootNoticeFromRoot,
+  requestRootUpdate, readRootUpdateStatus, rootUpdateNotice, planUpdateCommand, watchRootUpdate, UPDATE_TIMEOUT_NOTICE,
   type RootUpdateStatus,
 } from '../src/update/root-request.js'
 import { rememberRestartNotice, pendingRestartNotice } from '../src/infra/restart.js'
@@ -70,7 +70,7 @@ describe('planUpdateCommand', () => {
     expect(planUpdateCommand(true, st('updated', { to: '1.3.0' })).kind).toBe('ask_root')
   })
   it('refuses a second request while one runs', () => {
-    expect(planUpdateCommand(true, st('running'))).toEqual({ kind: 'already_running', reply: 'An update is already running.' })
+    expect(planUpdateCommand(true, st('running'), 20)).toEqual({ kind: 'already_running', reply: 'An update is already running.' })
   })
 })
 
@@ -83,12 +83,80 @@ describe('boot notice', () => {
     m.restart_notice = JSON.stringify({ chatId: 'c', toVersion: '1.0.0' })
     expect(pendingRestartNotice((k) => m[k] ?? null)?.at).toBeUndefined()
   })
-  it('only uses a status newer than the notice', () => {
-    expect(bootNoticeFromRoot(100, st('updated', { to: '1.3.0', at: 200 }))).toBe('Updated to v1.3.0.')
-    expect(bootNoticeFromRoot(100, st('updated', { to: '1.3.0', at: 50 }))).toBeNull()
-    expect(bootNoticeFromRoot(100, st('updated', { to: '1.3.0', at: 100 }))).toBeNull()
-    expect(bootNoticeFromRoot(undefined, st('current'))).toBe('Already on the latest version, v1.2.3.')
-    expect(bootNoticeFromRoot(100, null)).toBeNull()
-    expect(bootNoticeFromRoot(100, st('running', { at: 200 }))).toBeNull()
+})
+
+describe('stale running guard', () => {
+  it('treats a running status older than 10 minutes as not running', () => {
+    const now = 100_000_000
+    expect(planUpdateCommand(true, st('running', { at: now - 9 * 60_000 }), now).kind).toBe('already_running')
+    expect(planUpdateCommand(true, st('running', { at: now - 11 * 60_000 }), now).kind).toBe('ask_root')
+  })
+})
+
+describe('watchRootUpdate', () => {
+  function rig(opts: { notice?: { at?: number } | null; statuses: (RootUpdateStatus | null)[]; patient?: boolean; startNow?: number }) {
+    let notice: { chatId: string; toVersion: string; at?: number } | null =
+      opts.notice === null ? null : { chatId: 'c', toVersion: '1.3.0', ...(opts.notice ?? { at: 100 }) }
+    let t = opts.startNow ?? 1000
+    let i = 0
+    const sent: string[] = []
+    const o = {
+      patient: opts.patient,
+      pending: () => notice,
+      clear: () => { notice = null },
+      read: () => opts.statuses[Math.min(i++, opts.statuses.length - 1)],
+      now: () => t,
+      sleep: async (ms: number) => { t += ms },
+      send: async (_c: string, text: string) => { sent.push(text) },
+    }
+    return { o, sent, get notice() { return notice } }
+  }
+
+  it('boot: running then updated sends once and clears', async () => {
+    const r = rig({ statuses: [st('running', { at: 200 }), st('running', { at: 200 }), st('updated', { to: '1.3.0', at: 300 })] })
+    expect(await watchRootUpdate(r.o)).toBe('sent')
+    expect(r.sent).toEqual(['Updated to v1.3.0.'])
+    expect(r.notice).toBeNull()
+  })
+  it('boot: running then rolled_back sends the went-back copy', async () => {
+    const r = rig({ statuses: [st('running', { at: 200 }), st('rolled_back', { to: '1.3.0', at: 300 })] })
+    await watchRootUpdate(r.o)
+    expect(r.sent).toEqual(['v1.3.0 did not start, so I went back to v1.2.3.'])
+  })
+  it('times out with the neutral line', async () => {
+    const r = rig({ statuses: [st('running', { at: 900 })], startNow: 1000 })
+    expect(await watchRootUpdate(r.o)).toBe('timeout')
+    expect(r.sent).toEqual([UPDATE_TIMEOUT_NOTICE])
+    expect(UPDATE_TIMEOUT_NOTICE).toBe("The update is taking longer than expected. I'll keep running on the current version.")
+    expect(r.notice).toBeNull()
+  })
+  it('a stale running status is a timeout at once', async () => {
+    const r = rig({ statuses: [st('running', { at: 200 })], startNow: 200 + 11 * 60_000 })
+    expect(await watchRootUpdate(r.o)).toBe('timeout')
+    expect(r.sent).toEqual([UPDATE_TIMEOUT_NOTICE])
+  })
+  it('falls back when there is no newer status (not patient)', async () => {
+    for (const statuses of [[null], [st('updated', { to: '1.3.0', at: 50 })]]) {
+      const r = rig({ statuses })
+      expect(await watchRootUpdate(r.o)).toBe('fallback')
+      expect(r.sent).toEqual([])
+      expect(r.notice).not.toBeNull()
+    }
+  })
+  it('does nothing without a pending notice', async () => {
+    const r = rig({ notice: null, statuses: [st('current', { at: 300 })] })
+    expect(await watchRootUpdate(r.o)).toBe('none')
+    expect(r.sent).toEqual([])
+  })
+  it('apply side: waits past an old status, then reports current once', async () => {
+    const r = rig({ patient: true, statuses: [st('updated', { to: '1.0.0', at: 50 }), null, st('current', { at: 300 })] })
+    expect(await watchRootUpdate(r.o)).toBe('sent')
+    expect(r.sent).toEqual(['Already on the latest version, v1.2.3.'])
+  })
+  it('two watchers racing send one message', async () => {
+    const r = rig({ patient: true, statuses: [st('current', { at: 300 })] })
+    const [a, b] = await Promise.all([watchRootUpdate(r.o), watchRootUpdate({ ...r.o, patient: false })])
+    expect(r.sent).toHaveLength(1)
+    expect([a, b].sort()).toEqual(['none', 'sent'])
   })
 })
