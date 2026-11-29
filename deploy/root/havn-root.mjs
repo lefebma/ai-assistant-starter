@@ -907,11 +907,11 @@ function paxPath(body) {
  * Root-side files straight from the checked archive bytes (ruling R22), read
  * in memory: nothing is unpacked to disk and no tree is read, so no build step
  * (an npm lifecycle script included) can change what root later installs as
- * the root tool or a root unit. Any deploy/root entry that is not a plain
- * name, a named file that is not a regular file, or a name given twice is
- * refused. Returns name -> content for the files the release ships.
+ * the root tool or a root unit. A deploy/root entry with a `.` or `..` part
+ * or an odd name, a named file that is not a regular file, or a name given
+ * twice is refused; a nested entry is skipped with a note to `log`. Returns name -> content for the files the release ships.
  */
-export function readRootSide(tarGz) {
+export function readRootSide(tarGz, log = () => {}) {
   const bad = (detail) => new Plain('the release root files are not plain files', detail)
   let b
   try {
@@ -959,7 +959,17 @@ export function readRootSide(tarGz) {
     if (!m) continue
     const rest = m[2].replace(/\/$/, '')
     if (rest === '') continue
-    if (m[1] !== prefix || !PLAIN_NAME.test(rest)) throw bad(name)
+    if (m[1] !== prefix) throw bad(name)
+    // deploy/root stays flat (a test keeps it so): root installs by plain name
+    // only. A nested entry is never installed, so a release that grows one is
+    // noted and skipped rather than failing the whole update. A `.` or `..`
+    // segment is still refused.
+    if (rest.includes('/')) {
+      if (!rest.split('/').every((seg) => PLAIN_NAME.test(seg))) throw bad(name)
+      log(`release has deploy/root/${rest}, which root does not install; skipped`)
+      continue
+    }
+    if (!PLAIN_NAME.test(rest)) throw bad(name)
     if (!want.has(rest)) continue
     if (type !== '0' && type !== '\0') throw bad(`${name} is not a regular file`)
     if (out.has(rest)) throw bad(`${name} appears twice`)
@@ -1008,7 +1018,7 @@ export async function stage(depsIn) {
   const archive = join(dl, 'havn-src.tar.gz')
   writeNoFollow(archive, tar, 0o644)
   // Before any havn-build step, from the bytes that just passed the check.
-  const rootFiles = readRootSide(tar)
+  const rootFiles = readRootSide(tar, deps.log)
 
   const incoming = join(S, 'stage-incoming')
   mkdirSync(incoming, { mode: 0o755 })
@@ -1349,8 +1359,8 @@ async function postUpdate(target, deps, signal) {
 async function refreshRootSide(rootFiles, deps) {
   try {
     const c = await syncRootFiles(rootFiles, deps)
-    if (c.tool || c.units.length || c.etc.length) {
-      deps.log(`root side refreshed:${c.tool ? ' havn-root.mjs' : ''}${[...c.units, ...c.etc].map((n) => ` ${n}`).join('')}`)
+    if (c.tool || c.version || c.units.length || c.etc.length) {
+      deps.log(`root side refreshed:${c.tool ? ' havn-root.mjs' : ''}${c.version ? ' VERSION' : ''}${[...c.units, ...c.etc].map((n) => ` ${n}`).join('')}`)
     }
     return c
   } catch (err) {
@@ -1606,7 +1616,8 @@ function installSection(text) {
  */
 export async function syncRootFiles(files, deps, required = false) {
   const P = deps.paths
-  const changed = { tool: false, units: [], etc: [], enable: [] }
+  const changed = { tool: false, version: false, units: [], etc: [], enable: [] }
+  let toolRefused = false
   const get = (name) => {
     const text = files.get(name)
     if (text === undefined && required) throw new Plain(`the release has no deploy/root/${name}`)
@@ -1625,13 +1636,20 @@ export async function syncRootFiles(files, deps, required = false) {
     if (r.code === 0) {
       renameSync(tmp, P.tool)
       changed.tool = true
-      // The release this tool came from, beside it, as the bootstrap leaves it (move pins on it).
-      const v = (files.get('VERSION') ?? '').trim()
-      if (PLAIN_VERSION.test(v)) installRootFile(join(dirname(P.tool), 'VERSION'), `${v}\n`, 0o644)
     } else {
       unlinkQuiet(tmp)
+      toolRefused = true
       deps.log(`the new havn-root.mjs failed node --check; keeping the old one: ${r.stderr.slice(0, 200)}`)
     }
+  }
+  // The release the tool belongs to, beside it, as the bootstrap leaves it
+  // (move pins on it). Written whenever it differs, also when the tool's text
+  // did not change; never when the release's tool was refused.
+  const v = (files.get('VERSION') ?? '').trim()
+  const verPath = join(dirname(P.tool), 'VERSION')
+  if (!toolRefused && PLAIN_VERSION.test(v) && exists(P.tool) && currentContent(verPath) !== `${v}\n`) {
+    installRootFile(verPath, `${v}\n`, 0o644)
+    changed.version = true
   }
   for (const u of ROOT_UNITS) {
     const text = get(u)

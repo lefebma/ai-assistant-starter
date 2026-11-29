@@ -1785,6 +1785,25 @@ describe('runUpdate refreshes the root side (G1)', () => {
     expect(cmds.some((c) => /^systemctl (restart|stop|start) havn-update/.test(c))).toBe(false)
   })
 
+  it('writes VERSION beside the tool when the release changed but the tool did not (T10)', async () => {
+    const h = harness({ release: rootRelease('1.93.0') })
+    mkdirSync(dirname(h.paths.tool), { recursive: true })
+    writeFileSync(h.paths.tool, '// tool v2\n')
+    const ver = join(dirname(h.paths.tool), 'VERSION')
+    writeFileSync(ver, '1.92.0\n')
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'updated', to: '1.93.0' })
+    expect(readFileSync(h.paths.tool, 'utf-8')).toBe('// tool v2\n')
+    expect(readFileSync(ver, 'utf-8')).toBe('1.93.0\n')
+    expect(statSync(ver).mode & 0o777).toBe(0o644)
+    // Already current: left alone.
+    const before = lstatSync(ver)
+    const c = await root.syncRootFiles(new Map([['havn-root.mjs', '// tool v2\n'], ['VERSION', '1.93.0\n']]), h.deps)
+    expect(c.tool).toBe(false)
+    const after = lstatSync(ver)
+    expect([after.ino, after.mtimeMs]).toEqual([before.ino, before.mtimeMs])
+  })
+
   it('no unit changed: no daemon-reload', async () => {
     const h = harness({ release: makeRelease({ version: '1.93.0' }) })
     request(h)
@@ -1867,11 +1886,34 @@ describe('readRootSide (R22)', () => {
     expect(() => root.readRootSide(t)).toThrow(/root files are not plain files/)
   })
 
-  it('refuses a traversal or nested entry under deploy/root', () => {
-    for (const name of ['havn-src/deploy/root/../../evil', 'havn-src/deploy/root/sub/havn-root.mjs']) {
+  it('refuses a traversal under deploy/root', () => {
+    for (const name of ['havn-src/deploy/root/../../evil', 'havn-src/deploy/root/sub/../havn-root.mjs', 'havn-src/deploy/root/./havn-root.mjs']) {
       const t = ustar([{ name: 'havn-src/VERSION', body: '1.93.0\n' }, { name, body: 'x' }])
       expect(() => root.readRootSide(t), name).toThrow(/root files are not plain files/)
     }
+  })
+
+  it('skips a nested entry under deploy/root with a note, never installing it, and reads the rest (M4)', () => {
+    const t = ustar([
+      { name: 'havn-src/VERSION', body: '1.93.0\n' },
+      { name: 'havn-src/deploy/root/sub/', type: '5' },
+      { name: 'havn-src/deploy/root/sub/havn-root.mjs', body: '// nested\n' },
+      { name: 'havn-src/deploy/root/havn-root.mjs', body: '// flat\n' },
+    ])
+    const logs: string[] = []
+    const files = root.readRootSide(t, (m: string) => logs.push(m))
+    expect(files.get('havn-root.mjs')).toBe('// flat\n')
+    expect([...files.values()]).not.toContain('// nested\n')
+    expect(logs).toEqual(['release has deploy/root/sub/havn-root.mjs, which root does not install; skipped'])
+  })
+
+  // deploy/root stays flat: root installs files by plain name only, and
+  // readRootSide skips anything nested. A nested file here would never ship.
+  it('deploy/root in this repo has no nested paths (M4)', () => {
+    const nested = execFileSync('git', ['ls-files', 'deploy/root'], { cwd: REPO, encoding: 'utf-8' })
+      .split('\n').filter(Boolean).filter((p) => p.slice('deploy/root/'.length).includes('/'))
+    expect(nested).toEqual([])
+    for (const e of readdirSync(join(REPO, 'deploy', 'root'), { withFileTypes: true })) expect(e.isDirectory(), e.name).toBe(false)
   })
 
   it('refuses a root file given twice', () => {
