@@ -2,7 +2,7 @@
  * Move a hosted box to the two-login layout (card #196). Run from your own
  * machine, not on the box:
  *
- *   npm run split-admin -- <ip-or-host>
+ *   npm run split-admin -- <ip-or-host> --ssh-key <key-or-.pub-path>
  *
  * Boxes provisioned before this change have one login, havn, with
  * NOPASSWD: ALL. The assistant runs as havn, so anything it can write (its
@@ -10,7 +10,10 @@
  * logs in or uses an added key. New boxes get the split from cloud-init; this
  * brings an existing one to the same state:
  *
- *   1. Create havn-admin with full sudo and a copy of havn's SSH keys.
+ *   1. Create havn-admin with full sudo and your SSH public key (--ssh-key,
+ *      the same flag as provision). havn's own authorized_keys is never
+ *      read: anything running as havn could have added a key there, and
+ *      copying it would hand that key root.
  *   2. Prove you can log in as havn-admin and sudo. Stops here if not, with
  *      havn's sudo untouched, so this can never lock you out.
  *   3. Narrow havn's sudo to starting, stopping and restarting its own service.
@@ -24,8 +27,20 @@
  * into one remote command line, which loses quoting.
  */
 import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { validateSshPublicKey } from '../../src/deploy/cloud-init.js'
+import { resolveSshKey } from '../make-cloud-init.js'
 
-const STAGE1 = `set -euo pipefail
+/**
+ * Stage 1, run as root: havn-admin with sudo and exactly the operator's key,
+ * written root-side from the script itself (base64, so nothing in the key
+ * reaches the shell). Throws on anything that is not one public key line.
+ */
+export function stage1(pubkey: string): string {
+  const problem = validateSshPublicKey(pubkey)
+  if (problem) throw new Error(problem)
+  const b64 = Buffer.from(`${pubkey.trim()}\n`, 'utf-8').toString('base64')
+  return `set -euo pipefail
 if ! id havn-admin >/dev/null 2>&1; then
   useradd --create-home --shell /bin/bash --comment "Havn box administration" --groups sudo havn-admin
   passwd -l havn-admin >/dev/null
@@ -33,9 +48,11 @@ fi
 chage -d "$(date +%F)" -M -1 -E -1 havn-admin
 chmod 0750 /home/havn-admin
 install -d -m 0700 -o havn-admin -g havn-admin /home/havn-admin/.ssh
-# Copied once: later edits to havn's authorized_keys (which the assistant can
-# make) never reach this file.
-install -m 0600 -o havn-admin -g havn-admin /home/havn/.ssh/authorized_keys /home/havn-admin/.ssh/authorized_keys
+# The operator's key, from this script: havn's authorized_keys is never read.
+key=$(mktemp)
+printf %s '${b64}' | base64 -d > "$key"
+install -m 0600 -o havn-admin -g havn-admin "$key" /home/havn-admin/.ssh/authorized_keys
+rm -f "$key"
 tmp=$(mktemp)
 echo 'havn-admin ALL=(ALL) NOPASSWD:ALL' > "$tmp"
 visudo -cqf "$tmp"
@@ -44,6 +61,7 @@ rm -f "$tmp"
 visudo -cq
 echo "havn-admin ready"
 `
+}
 
 const STAGE3 = `set -euo pipefail
 NARROW='havn ALL=(root) NOPASSWD: /usr/bin/systemctl restart havn, /usr/bin/systemctl start havn, /usr/bin/systemctl stop havn, /usr/bin/systemctl enable --now havn'
@@ -86,10 +104,20 @@ function fail(msg: string): never {
   process.exit(1)
 }
 
+const USAGE = 'Usage: npm run split-admin -- <ip-or-host> --ssh-key <key-or-.pub-path>'
+
 export function main(argv: string[]): void {
   const host = argv[0]
-  if (!host) {
-    console.error('Usage: npm run split-admin -- <ip-or-host>')
+  const i = argv.indexOf('--ssh-key')
+  if (!host || host.startsWith('-') || i < 0 || !argv[i + 1]) {
+    console.error(USAGE)
+    process.exit(2)
+  }
+  let script: string
+  try {
+    script = stage1(resolveSshKey(argv[i + 1], (p) => readFileSync(p, 'utf-8'), existsSync))
+  } catch (err) {
+    console.error(`${(err as Error).message}\n${USAGE}`)
     process.exit(2)
   }
 
@@ -97,7 +125,7 @@ export function main(argv: string[]): void {
   // Stage 1 runs through havn's current sudo. A re-run on a box that is
   // already split has no such sudo, so go straight to the check.
   if (ssh('havn', host, 'sudo -n true', undefined, true).ok) {
-    const s1 = ssh('havn', host, 'sudo -n bash -s', STAGE1)
+    const s1 = ssh('havn', host, 'sudo -n bash -s', script)
     process.stdout.write(s1.out)
     if (!s1.ok) fail('Creating havn-admin failed. Nothing about havn was changed.')
   } else {

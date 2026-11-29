@@ -12,23 +12,20 @@
  * line. The assistant starts shipping at its next restart; this does not
  * restart it.
  *
- * Where they go depends on the box (card #308). One that has moved to
- * /opt/havn (root answers `test -L /home/havn/havn`) keeps its settings in
+ * Where they go depends on the box (card #308). One on the locked layout
+ * (LAYOUT_PROBE, which reads only root-owned state) keeps its settings in
  * root-owned /etc/havn/havn.env, so the write goes through havn-admin's sudo
  * to the root tool's env-set, which applies the same allowlist and value
- * checks as every other write there. One that has not moved gets them in
- * ~/havn/.env as havn, as before.
+ * checks as every other write there. Any other box gets them in ~/havn/.env
+ * as havn, as before.
  *
  * Box names are the witness's storage prefix: lowercase letters, digits and
  * dashes, e.g. havn-marina. Reusing a name continues that box's chain.
  */
 import { spawnSync } from 'node:child_process'
-import { runAsHavn, SSH_OPTS } from './box-ssh.js'
+import { LAYOUT_PROBE, parseLayout, runAsHavn, SSH_OPTS } from './box-ssh.js'
 import { BOX_NAME } from '../../src/assurance/witness-protocol.js'
 import { ROOT_TOOL } from '../../src/deploy/setup-edge.js'
-
-/** Run as root on the box: 0 when ~havn/havn is a link (moved), 1 when it is not. lstat only, nothing followed. */
-export const IS_MOVED = 'sudo -n test -L /home/havn/havn'
 
 /**
  * Run as root on a moved box: both lines to the root tool on stdin. The
@@ -65,7 +62,7 @@ echo "written to $f"
 
 export interface WitnessDeps {
   fetch: typeof fetch
-  ssh: (user: string, host: string, command: string, stdin?: string) => { code: number }
+  ssh: (user: string, host: string, command: string, stdin?: string) => { code: number; out: string }
   runAsHavn: (host: string, script: string) => { code: number }
   log: (m: string) => void
   error: (m: string) => void
@@ -74,8 +71,8 @@ export interface WitnessDeps {
 export const realWitnessDeps = (): WitnessDeps => ({
   fetch: (input, init) => fetch(input, init),
   ssh: (user, host, command, stdin) => {
-    const r = spawnSync('ssh', [...SSH_OPTS, `${user}@${host}`, command], { input: stdin, encoding: 'utf-8', stdio: ['pipe', 'inherit', 'inherit'] })
-    return { code: r.status ?? 255 }
+    const r = spawnSync('ssh', [...SSH_OPTS, `${user}@${host}`, command], { input: stdin, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'inherit'] })
+    return { code: r.status ?? 255, out: r.stdout ?? '' }
   },
   runAsHavn: (host, script) => ({ code: runAsHavn(host, script, { stdio: ['pipe', 'inherit', 'inherit'] }).status ?? 255 }),
   log: (m) => console.log(m),
@@ -96,12 +93,13 @@ export async function witnessToken(argv: string[], env: Record<string, string | 
     return 2
   }
   // Asked before a token is issued: a box we cannot reach keeps its current one.
-  const probe = d.ssh('havn-admin', host, IS_MOVED)
-  if (probe.code !== 0 && probe.code !== 1) {
+  const probe = d.ssh('havn-admin', host, 'sudo -n bash -s', LAYOUT_PROBE)
+  const layout = parseLayout(probe.code, probe.out)
+  if (!layout) {
     d.error(`Cannot ask ${host} where its settings live (ssh havn-admin@${host}, exit ${probe.code}). Nothing was changed.`)
     return 1
   }
-  const moved = probe.code === 0
+  const moved = layout === 'locked'
   const res = await d.fetch(`${url}/v1/admin/boxes/${box}/token`, { method: 'POST', headers: { authorization: `Bearer ${admin}` } })
   if (!res.ok) {
     d.error(`The witness refused (${res.status}): ${await res.text()}`)
@@ -109,9 +107,14 @@ export async function witnessToken(argv: string[], env: Record<string, string | 
   }
   const { token } = (await res.json()) as { token: string }
   d.log(`== token issued for ${box}`)
-  const r = moved
-    ? d.ssh('havn-admin', host, 'sudo -n bash -s', movedEnvScript(url, token))
-    : d.runAsHavn(host, writeEnvScript(url, token))
+  let r: { code: number }
+  if (moved) {
+    const w = d.ssh('havn-admin', host, 'sudo -n bash -s', movedEnvScript(url, token))
+    if (w.out) d.log(w.out.trimEnd())
+    r = w
+  } else {
+    r = d.runAsHavn(host, writeEnvScript(url, token))
+  }
   if (r.code !== 0) {
     d.error(`Writing ${moved ? '/etc/havn/havn.env' : '.env'} on ${host} failed. The new token is live but unused; re-run to issue another.`)
     return 1

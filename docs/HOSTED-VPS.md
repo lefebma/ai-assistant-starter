@@ -209,11 +209,31 @@ npm run lock-box -- <ip-or-host>   # restarts the assistant once
 The split exists because the assistant can write to `havn`'s own
 `~/.bashrc` and `~/.ssh/authorized_keys`. With full sudo on `havn`, either one
 would be a step to root at the next login. Inside the running service, sudo is
-already blocked by `NoNewPrivileges=true`. One gap remains: root steps that
-run code from the install (`enable-teams`, Playwright's `install-deps`) run
-files `havn` can write, so run them only on a box you have no reason to
-distrust, right after an update. Boxes provisioned before this
-change: run `npm run split-admin -- <ip>` from your machine once.
+already blocked by `NoNewPrivileges=true`. Root steps that run code from the
+install (`enable-setup`, `enable-teams`) run only from the root-owned
+`/opt/havn`; on a box still on `/home/havn/havn`, whose files `havn` can
+write, they refuse until it moves (`npm run move-to-opt -- <box>`). Boxes
+provisioned before this change: run
+`npm run split-admin -- <ip> --ssh-key ~/.ssh/id_ed25519.pub` from your
+machine once. `havn-admin` gets that key only, never a copy of `havn`'s
+`authorized_keys`, which the assistant could have added a key to.
+
+### Settings on a box in /opt/havn
+
+On a box moved to (or provisioned in) `/opt/havn`, `.env` is a link to
+`/etc/havn/havn.env`, which root owns and the assistant can only read.
+Wherever this guide says to put a line in `.env`, set it as `havn-admin`
+instead, then restart:
+
+```bash
+printf 'KEY=value\n' | sudo /usr/bin/node /usr/local/lib/havn/havn-root.mjs env-set
+sudo systemctl restart havn
+```
+
+Only settings a box may hold are accepted, and a value with a quote, a
+backslash or a control character is refused; the rest of the file is kept.
+`printf` is a shell builtin, so the value never shows on a command line. A
+box still on `/home/havn/havn` keeps editing `.env` as `havn`.
 
 ### Audit log
 
@@ -551,7 +571,8 @@ detour. Two candidate paths, **neither yet proven on a headless Havn VPS**:
   ```
 
   Sign in as the account carrying the client's Pro/Max plan, then put the
-  resulting token in the VPS's `.env` as `CLAUDE_CODE_OAUTH_TOKEN=...`. The
+  resulting token in the VPS's `.env` as `CLAUDE_CODE_OAUTH_TOKEN=...` (on a
+  box in `/opt/havn`, with env-set: see "Settings on a box in /opt/havn"). The
   systemd unit exports `.env` into the service environment, which is how the
   engine should pick it up. *Pilot check: confirm the engine honours the token
   from `.env` on this box (`--selftest --live` below proves it either way).*
@@ -577,7 +598,8 @@ havn-test (178.156.205.93) on 2026-08-23. Two headless wrinkles, both solved:
   ```
 
   (That's a config key, not a CLI flag.) File-backend tokens are encrypted
-  with `GOG_KEYRING_PASSWORD`. Put it in `.env` (systemd's `EnvironmentFile`
+  with `GOG_KEYRING_PASSWORD`. Put it in `.env` (on a box in `/opt/havn`,
+  with env-set: see "Settings on a box in /opt/havn"; systemd's `EnvironmentFile`
   picks it up for the service automatically), but it must **also** be
   exported by hand in any interactive SSH session, since `.env` isn't
   auto-sourced by a plain shell:
@@ -774,7 +796,8 @@ the credentials blank).
    wants the bot in its own Microsoft 365 tenant, register it there: sign in
    with an account that can create app registrations in that tenant, or pass
    `--tenant`. It prints the lines for the box's `.env`: `TEAMS_APP_ID`,
-   `TEAMS_APP_SECRET`, and `TEAMS_TENANT_ID`. Paste them in (or use `/secret set`
+   `TEAMS_APP_SECRET`, and `TEAMS_TENANT_ID`. Paste them in (on a box in
+   `/opt/havn`, with env-set: see "Settings on a box in /opt/havn"; or use `/secret set`
    for the secret once the bot is up), then `sudo systemctl restart havn`.
    The secret expires in 24 months; note the date next to the box in your
    records, as with the Claude token.
@@ -798,7 +821,7 @@ the credentials blank).
    Upload new app) and the user installs it from there.
 
 5. **Claim the chat.** Adding the app makes the bot announce the chat id (the adapter treats the install event as `/chatid`; sending `/chatid` shows it again). Put that id in
-   `ALLOWED_CHAT_ID` in `.env` and restart the service.
+   `ALLOWED_CHAT_ID` in `.env` (on a box in `/opt/havn`, with env-set) and restart the service.
 
 What works: text with Markdown, typing indicator, approval buttons (a card
 takes one answer; a second click is refused, which matters on desktop where

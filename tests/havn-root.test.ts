@@ -289,6 +289,13 @@ function scanEnvKeys(): Set<string> {
   return keys
 }
 
+/**
+ * Keys a program the app starts reads from the bot's environment, which the
+ * source scan cannot see. Each must be allowed (or never) by choice, like a
+ * scanned key; add one here when a tool starts reading another.
+ */
+const EXTERNAL_ENV_KEYS = ['GOG_KEYRING_PASSWORD']
+
 // ---------- pure pieces ----------
 
 describe('filterEnv', () => {
@@ -330,11 +337,17 @@ describe('filterEnv', () => {
   })
   it('drift: every env key read in src/ and scripts/ is allowed or never, by choice', () => {
     const keys = scanEnvKeys()
+    for (const k of EXTERNAL_ENV_KEYS) keys.add(k)
     expect(keys.size).toBeGreaterThan(50)
     const unsorted = [...keys].filter((k) => !root.ENV_ALLOW.has(k) && !root.ENV_NEVER.some((r: { match: RegExp }) => r.match.test(k)))
     expect(unsorted, 'add each to ENV_ALLOW or ENV_NEVER in deploy/root/havn-root.mjs').toEqual([])
     // The scan sees the keys this rule is about.
     for (const k of ['HAVN_GOG_REAL', 'GIT_SSH_COMMAND', 'TELEGRAM_BOT_TOKEN', 'EGRESS_ALLOW', 'TIMEZONE']) expect(keys.has(k), k).toBe(true)
+  })
+  it('externally read keys are tracked, and GOG_KEYRING_PASSWORD may live in havn.env', () => {
+    expect(EXTERNAL_ENV_KEYS).toContain('GOG_KEYRING_PASSWORD')
+    for (const k of EXTERNAL_ENV_KEYS) expect(root.envKeyAllowed(k) || root.ENV_NEVER.some((r: { match: RegExp }) => r.match.test(k)), k).toBe(true)
+    expect(root.envKeyAllowed('GOG_KEYRING_PASSWORD')).toBe(true)
   })
   it('has the deny list from the brief', () => {
     expect(root.ENV_DENY.map((r: RegExp) => r.source)).toEqual(['^NODE_OPTIONS$', '^LD_', '^PATH$', '^HOME$', '_BIN$'])

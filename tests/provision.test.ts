@@ -1,3 +1,4 @@
+import { LAYOUT_PROBE } from '../scripts/hosted/box-ssh.js'
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -215,7 +216,9 @@ describe('provision', () => {
       const runOnBox = async (_host: string, script: string) => box.run(script)
       const okFetch = (answer: unknown) => (async () => new Response(JSON.stringify(answer), { status: 200 })) as unknown as typeof fetch
       w.deps.connectMaps = (b, host) =>
-        connectBox({ url: 'https://maps.example', adminToken: 'm', fetch: okFetch({ token: 'maps-tok' }) }, b, host, runOnBox)
+        // Before setup there is no /etc/havn/havn.env, so the probe says old (card #308).
+        connectBox({ url: 'https://maps.example', adminToken: 'm', fetch: okFetch({ token: 'maps-tok' }) }, b, host, runOnBox,
+          async (_h, script) => (script === LAYOUT_PROBE ? { code: 0, out: 'old\n' } : { code: 1, out: '' }))
       w.deps.connectRelay = async (b, host, address) =>
         void (await connectRelayBox(
           { url: 'https://connect.example', adminToken: 'r', fetch: okFetch({ box: b, origin: `https://${address}`, label: 'L', handoffKey: 'h'.repeat(43) }) },

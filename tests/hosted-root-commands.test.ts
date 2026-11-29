@@ -6,7 +6,8 @@
  *
  * Two root steps name it on purpose, and are checked to do no more than look
  * at the link itself (lstat, readlink), never follow, run or write it:
- * witness-token's probe and move-to-opt's final check.
+ * cloud-init's link check and move-to-opt's final check. Operator scripts
+ * decide the layout from root-owned state only (LAYOUT_PROBE).
  */
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -16,7 +17,10 @@ import { SETUP as AUDIT_SETUP } from '../scripts/hosted/enable-audit.js'
 import { PROVE, setupScript } from '../scripts/hosted/enable-egress.js'
 import { CHECK as LOCK_CHECK, LOCK } from '../scripts/hosted/lock-box.js'
 import { BOOTSTRAP, CHECK as MOVE_CHECK, UNDO } from '../scripts/hosted/move-to-opt.js'
-import { IS_MOVED, movedEnvScript } from '../scripts/hosted/witness-token.js'
+import { movedEnvScript } from '../scripts/hosted/witness-token.js'
+import { LAYOUT_PROBE } from '../scripts/hosted/box-ssh.js'
+import { lockedEnvScript } from '../scripts/hosted/maps-token.js'
+import { stage1 as splitAdminStage1 } from '../scripts/hosted/split-admin.js'
 import { enableSetup, type SetupDeps } from '../scripts/hosted/enable-setup.js'
 import { enableTeams, type TeamsDeps } from '../scripts/hosted/enable-teams.js'
 import { renderCloudInit } from '../src/deploy/cloud-init.js'
@@ -89,6 +93,9 @@ describe('no root command for the locked layout goes through /home/havn/havn', (
     'enable-audit': AUDIT_SETUP,
     'move-to-opt bootstrap and undo': `${BOOTSTRAP}\n${UNDO}`,
     'witness-token, moved box': movedEnvScript('https://w.example', 'tok'),
+    'the layout probe': LAYOUT_PROBE,
+    'maps-token, locked box': lockedEnvScript('https://m.example'),
+    'split-admin stage 1': splitAdminStage1('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleEx0 op@laptop'),
     'cloud-init root steps, apart from its link check': cloudInit.split('\n').filter((l) => !/^\s*test -L \/home\/havn\/havn \|\|/.test(l)).join('\n'),
     'operator docs and help text: sudo node': operatorSudoLines().join('\n'),
   }
@@ -108,7 +115,6 @@ describe('no root command for the locked layout goes through /home/havn/havn', (
   })
 
   it('the two steps that name the link only look at it', () => {
-    expect(IS_MOVED).toBe('sudo -n test -L /home/havn/havn')
     const named = MOVE_CHECK.split('\n').filter((l) => OLD.test(l))
     expect(named.length).toBeGreaterThan(0)
     for (const l of named) expect(l).toMatch(/^(l=\$\(readlink \/home\/havn\/havn 2>\/dev\/null \|\| true\)|if \[ "\$l" = \/opt\/havn \]; then echo "\/home\/havn\/havn: )/)

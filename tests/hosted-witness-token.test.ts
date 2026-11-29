@@ -4,11 +4,12 @@
  * one that has not. ssh and fetch are faked; the box-side scripts are run
  * for real against a scratch folder where bash is available.
  */
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { IS_MOVED, movedEnvScript, witnessToken, writeEnvScript, type WitnessDeps } from '../scripts/hosted/witness-token.js'
+import { movedEnvScript, witnessToken, writeEnvScript, type WitnessDeps } from '../scripts/hosted/witness-token.js'
+import { LAYOUT_PROBE } from '../scripts/hosted/box-ssh.js'
 import { ROOT_TOOL } from '../src/deploy/setup-edge.js'
 import { CAN_RUN_BOX_SCRIPTS, fakeBox } from './box-script-fixture.js'
 import { spawnSync } from 'node:child_process'
@@ -60,13 +61,15 @@ describe('the unmoved-box script (as today)', () => {
   })
 })
 
-function deps(moved: number) {
+/** The box answers the layout probe with `answer` (or fails with `code`). */
+function deps(answer: 'locked' | 'old' | null, code = 0) {
   const calls: Array<{ kind: string; user?: string; command?: string; stdin?: string }> = []
   const d: WitnessDeps = {
     fetch: (async () => new Response(JSON.stringify({ token: TOKEN }), { status: 200 })) as unknown as typeof fetch,
     ssh: (user, _host, command, stdin) => {
       calls.push({ kind: 'ssh', user, command, stdin })
-      return { code: command === IS_MOVED ? moved : 0 }
+      if (stdin === LAYOUT_PROBE) return answer === null ? { code, out: '' } : { code: 0, out: `${answer}\n` }
+      return { code: 0, out: '' }
     },
     runAsHavn: (_host, script) => {
       calls.push({ kind: 'havn', stdin: script })
@@ -81,30 +84,74 @@ function deps(moved: number) {
 const ENV = { HAVN_WITNESS_URL: URL, HAVN_WITNESS_ADMIN_TOKEN: 'admin' }
 
 describe('witnessToken', () => {
-  it('asks the box (as root, no follow) whether ~/havn is the link to /opt/havn', () => {
-    expect(IS_MOVED).toBe('sudo -n test -L /home/havn/havn')
+  it('asks the box as root, from root-owned state only', async () => {
+    const { d, calls } = deps('old')
+    await witnessToken(['havn-x', 'box'], ENV, d)
+    expect(calls[0]).toEqual({ kind: 'ssh', user: 'havn-admin', command: 'sudo -n bash -s', stdin: LAYOUT_PROBE })
   })
 
-  it('a moved box gets the write through havn-admin sudo and the root tool', async () => {
-    const { d, calls } = deps(0)
+  it('a locked box gets the write through havn-admin sudo and the root tool', async () => {
+    const { d, calls } = deps('locked')
     expect(await witnessToken(['havn-x', 'box'], ENV, d)).toBe(0)
     expect(calls.map((c) => c.kind)).toEqual(['ssh', 'ssh'])
     expect(calls[1]).toEqual({ kind: 'ssh', user: 'havn-admin', command: 'sudo -n bash -s', stdin: movedEnvScript(URL, TOKEN) })
   })
 
   it('a box that has not moved gets today\'s write as havn', async () => {
-    const { d, calls } = deps(1)
+    const { d, calls } = deps('old')
     expect(await witnessToken(['havn-x', 'box'], ENV, d)).toBe(0)
     expect(calls.map((c) => c.kind)).toEqual(['ssh', 'havn'])
     expect(calls[1].stdin).toBe(writeEnvScript(URL, TOKEN))
   })
 
   it('a box it cannot reach is not written, before any token is issued', async () => {
-    const { d, calls } = deps(255)
+    const { d, calls } = deps(null, 255)
     let fetched = false
     d.fetch = (async () => { fetched = true; return new Response('{}') }) as unknown as typeof fetch
     expect(await witnessToken(['havn-x', 'box'], ENV, d)).toBe(1)
     expect(fetched).toBe(false)
     expect(calls.map((c) => c.kind)).toEqual(['ssh'])
+  })
+})
+
+describe.skipIf(!CAN_RUN_BOX_SCRIPTS)('the layout probe, run (card #308)', () => {
+  /**
+   * A stand-in for GNU stat -c '%u %F': answers from FAKE_STAT ("path=uid kind;..."),
+   * fails for any other path. The probe never names ~havn/havn, so the link's state
+   * cannot reach it; each case sets the link both ways to show that.
+   */
+  function run(markers: Record<string, string>, link: 'present' | 'missing') {
+    const d = mkdtempSync(join(tmpdir(), 'probe-'))
+    dirs.push(d)
+    const bin = join(d, 'bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'stat'), '#!/bin/sh\nIFS=";"; for kv in $FAKE_STAT; do [ "${kv%%=*}" = "$4" ] && { echo "${kv#*=}"; exit 0; }; done; exit 1\n', { mode: 0o755 })
+    const fake = { ...markers, ...(link === 'present' ? { '/home/havn/havn': '1000 symbolic link' } : {}) }
+    const r = spawnSync('bash', ['-s'], {
+      input: LAYOUT_PROBE,
+      encoding: 'utf-8',
+      env: { PATH: `${bin}:/usr/bin:/bin`, FAKE_STAT: Object.entries(fake).map(([k, v]) => `${k}=${v}`).join(';') },
+    })
+    return { code: r.status, out: r.stdout }
+  }
+  const ROOT_MARKERS = { '/opt/havn/dist': '0 directory', '/etc/havn/havn.env': '0 regular file' }
+
+  it('link missing but root markers present: locked, so the write goes through env-set', () => {
+    expect(run(ROOT_MARKERS, 'missing')).toEqual({ code: 0, out: 'locked\n' })
+    expect(run({ ...ROOT_MARKERS, '/etc/havn/havn.env': '0 regular empty file' }, 'missing').out).toBe('locked\n')
+  })
+
+  it('link present but root markers absent or not root\'s: old, so today\'s havn write', () => {
+    expect(run({}, 'present').out).toBe('old\n')
+    expect(run({ '/opt/havn/dist': '0 directory' }, 'present').out).toBe('old\n')
+    expect(run({ ...ROOT_MARKERS, '/opt/havn/dist': '1000 directory' }, 'present').out).toBe('old\n')
+    expect(run({ ...ROOT_MARKERS, '/etc/havn/havn.env': '0 symbolic link' }, 'present').out).toBe('old\n')
+  })
+
+  it('names only root-owned paths, with no pipe', () => {
+    expect(LAYOUT_PROBE).not.toContain('/home/havn')
+    expect(LAYOUT_PROBE).not.toMatch(/\|\s*grep/)
+    expect(LAYOUT_PROBE).toContain("stat -c '%u %F' -- /opt/havn/dist")
+    expect(LAYOUT_PROBE).toContain("stat -c '%u %F' -- /etc/havn/havn.env")
   })
 })

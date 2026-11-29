@@ -212,6 +212,10 @@ export const ENV_ALLOW = new Set([
   'GITHUB_TOKEN',
   'GMAIL_CLEANUP_ACCOUNT',
   'GMAIL_CLEANUP_CHAT_ID',
+  // Read by gog (the Google CLI) from the bot's environment, not by the app,
+  // so the source scan cannot see it; tests list it in EXTERNAL_ENV_KEYS. It
+  // unlocks gog's file keyring and changes nothing about what runs.
+  'GOG_KEYRING_PASSWORD',
   'GOOGLE_API_KEY',
   'GOOGLE_MAPS_API_KEY',
   'HTTP_BEARER_TOKEN',
