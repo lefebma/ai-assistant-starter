@@ -1,6 +1,11 @@
 import { parseWorkspaceManifest } from './manifest.js'
 import type { WorkspaceManifest } from './types.js'
 
+export interface GitCtx {
+  keyPath: string
+  realHost: string
+}
+
 export interface JoinIO {
   keyExists(keyPath: string): boolean
   generateKey(keyPath: string, comment: string): Promise<void>
@@ -8,8 +13,8 @@ export interface JoinIO {
   sshConfigHas(alias: string): boolean
   appendSshConfig(block: string): void
   ensureKnownHost(host: string): Promise<{ ok: boolean; message?: string }>
-  gitLsRemote(url: string): Promise<boolean>
-  gitClone(url: string, dir: string): Promise<{ ok: boolean; out: string }>
+  gitLsRemote(url: string, ctx?: GitCtx): Promise<boolean>
+  gitClone(url: string, dir: string, ctx?: GitCtx): Promise<{ ok: boolean; out: string }>
   gitConfig(dir: string, key: string, value: string): Promise<void>
   readManifest(dir: string): string | null
   dirExists(dir: string): boolean
@@ -69,7 +74,7 @@ export function validateRepoUrl(repo: string): { ok: true; host: string } | { ok
 }
 
 /** Host of a validated scp-style or ssh:// git url. */
-function hostOf(repo: string): string {
+export function hostOf(repo: string): string {
   const v = validateRepoUrl(repo)
   return v.ok ? v.host : 'github.com'
 }
@@ -154,13 +159,14 @@ export async function runJoin(io: JoinIO, opts: JoinOptions): Promise<JoinOutcom
   if (created) return { stage: 'key-ready', publicKey, created }
 
   const host = hostOf(opts.repo)
+  const ctx: GitCtx = { keyPath: opts.keyPath, realHost: host }
   const known = await io.ensureKnownHost(host)
   if (!known.ok) return { stage: 'host-unverified', message: known.message ?? 'unknown error' }
 
-  if (!(await io.gitLsRemote(url))) return { stage: 'access-denied', publicKey }
+  if (!(await io.gitLsRemote(url, ctx))) return { stage: 'access-denied', publicKey }
 
   if (!io.dirExists(opts.dir)) {
-    const clone = await io.gitClone(url, opts.dir)
+    const clone = await io.gitClone(url, opts.dir, ctx)
     if (!clone.ok) return { stage: 'clone-failed', message: clone.out.trim() }
   }
   await io.gitConfig(opts.dir, 'user.name', `${opts.assistant} (${opts.owner})`)

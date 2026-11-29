@@ -99,7 +99,7 @@ let warnedNoPatterns = false
 export async function defaultSyncOne(entry: WorkspaceEntry): Promise<WorkspaceSyncResult> {
   const dir = workspaceDir(entry)
   const { assistant } = identity()
-  const io = makeSyncIO(dir, (l) => logLine(`[${entry.name}] ${l}`))
+  const io = makeSyncIO(dir, (l) => logLine(`[${entry.name}] ${l}`), {}, { name: entry.name, repo: entry.repo })
   const { patterns, present } = readPrivatePatterns()
   if (!present && !warnedNoPatterns) {
     warnedNoPatterns = true
