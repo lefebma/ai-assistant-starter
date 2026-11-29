@@ -21,7 +21,7 @@ const execFileAsync = promisify(execFile)
 export type ExecFn = (
   file: string,
   args: string[],
-  opts?: { cwd?: string; timeout?: number; env?: NodeJS.ProcessEnv },
+  opts?: { cwd?: string; timeout?: number; env?: NodeJS.ProcessEnv; maxBuffer?: number },
 ) => Promise<{ stdout: string; stderr?: string }>
 
 export interface IODeps {
@@ -64,7 +64,7 @@ export function readPrivatePatterns(root: string = PROJECT_ROOT): { patterns: st
 export function makeSyncIO(dir: string, log: (line: string) => void, deps: IODeps = {}, target?: SyncTarget): SyncIO {
   const locked = deps.locked ?? onLockedLayout()
   const run: ExecFn = deps.run ?? (execFileAsync as unknown as ExecFn)
-  let configChecked = false
+  let lastRefusal = ''
   const sshCommand = locked && target
     ? sshCommandFor(keyPathFor(target.name), hostOf(target.repo), lockedKnownHostsPath(STORE_DIR))
     : undefined
@@ -81,23 +81,26 @@ export function makeSyncIO(dir: string, log: (line: string) => void, deps: IODep
   }
   return {
     git: async (...args) => {
-      if (locked && !configChecked) {
-        const listed = await (async () => {
-          try {
-            const { stdout } = await run(GIT_BIN, ['config', '--list', '--show-origin'], { cwd: dir, env: safeGitEnv(process.env) })
-            return stdout
-          } catch (err) {
-            const e = err as { stdout?: string }
-            return e.stdout ?? ''
-          }
-        })()
-        const bad = unsafeRepoConfig(listed)
-        if (bad) {
-          const msg = `Workspace sync refused: this repo sets ${bad}, which can run commands.`
-          log(msg)
-          return { ok: false, out: msg }
+      if (locked) {
+        let refusal: string | null = null
+        try {
+          const { stdout } = await run(GIT_BIN, ['config', '--list', '--show-origin', '-z'], {
+            cwd: dir,
+            env: safeGitEnv(process.env),
+            maxBuffer: 16 * 1024 * 1024,
+            timeout: 20_000,
+          })
+          const bad = unsafeRepoConfig(stdout)
+          if (bad) refusal = `Workspace sync refused: this repo sets ${bad}, which can run commands.`
+        } catch {
+          refusal = "Workspace sync refused: could not read this repo's settings."
         }
-        configChecked = true
+        if (refusal) {
+          if (refusal !== lastRefusal) log(refusal)
+          lastRefusal = refusal
+          return { ok: false, out: refusal }
+        }
+        lastRefusal = ''
       }
       return runGit(args)
     },
@@ -141,7 +144,7 @@ export function makeJoinIO(deps: IODeps = {}): JoinIO {
       await run(locked ? SSH_KEYGEN_BIN : 'ssh-keygen', ['-t', 'ed25519', '-N', '', '-C', comment, '-f', keyPath])
     },
     readPublicKey: (keyPath) => readFileSync(`${keyPath}.pub`, 'utf-8'),
-    sshConfigHas: (alias) => locked || existsSync(wsConfig) && readFileSync(wsConfig, 'utf-8').includes(`Host ${alias}\n`),
+    sshConfigHas: (alias) => locked || (existsSync(wsConfig) && readFileSync(wsConfig, 'utf-8').includes(`Host ${alias}\n`)),
     appendSshConfig: (block) => {
       if (locked) return
       mkdirSync(dirname(wsConfig), { recursive: true, mode: 0o700 })

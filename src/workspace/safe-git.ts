@@ -16,6 +16,9 @@ export const SAFE_GIT_OVERRIDES: readonly string[] = [
   'commit.gpgSign=false',
   'gpg.program=',
   'core.askPass=',
+  'protocol.allow=never',
+  'protocol.ssh.allow=always',
+  'core.gitProxy=',
 ]
 
 export function knownHostsPath(storeDir: string): string {
@@ -39,10 +42,13 @@ export function sshCommandFor(keyPath: string, realHost: string, knownHosts: str
 
 export function safeGitEnv(base: NodeJS.ProcessEnv, sshCommand?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base }
-  for (const k of ['GIT_DIR', 'GIT_EXEC_PATH', 'GIT_CONFIG', 'GIT_ASKPASS']) delete env[k]
+  for (const k of ['GIT_DIR', 'GIT_EXEC_PATH', 'GIT_CONFIG', 'GIT_ASKPASS', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT']) delete env[k]
+  for (const k of Object.keys(env)) if (/^GIT_CONFIG_(KEY|VALUE)_/.test(k)) delete env[k]
   env.GIT_CONFIG_GLOBAL = GITCONFIG_FILE
   env.GIT_CONFIG_NOSYSTEM = '1'
   env.GIT_TERMINAL_PROMPT = '0'
+  env.GIT_ALLOW_PROTOCOL = 'ssh'
+  env.GIT_PROTOCOL_FROM_USER = '0'
   if (sshCommand) env.GIT_SSH_COMMAND = sshCommand
   return env
 }
@@ -60,19 +66,41 @@ const OFFENDING = [
   /^remote\..+\.receivepack$/,
   /^url\..+\.insteadof$/,
   /^url\..+\.pushinsteadof$/,
+  /^credential\..+\.helper$/,
+  /^core\.gitproxy$/,
+  /^remote\..+\.vcs$/,
+  /^gpg\.(.+\.)?program$/,
+  /^core\.pager$/,
+  /^pager\..+/,
+  /^alias\..+/,
+  /^sequence\.editor$/,
+  /^core\.editor$/,
+  /^protocol\..+/,
 ]
 
-/** First key in `git config --list --show-origin` output that can run commands, or null. */
+const URL_KEY = /^remote\..+\.(url|pushurl)$/
+
+/** Only ssh:// or scp-style user@host:path is allowed as a remote. */
+function sshOnlyUrl(v: string): boolean {
+  if (v.startsWith('-')) return false
+  if (/^ssh:\/\/[^\s/]+\/\S*$/.test(v)) return true
+  return /^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^\s:][^\s]*$/.test(v) && !v.includes('::')
+}
+
+/**
+ * First key in `git config --list --show-origin -z` output that can run
+ * commands, or null. Records are origin NUL key LF value NUL; a key with no
+ * value has no LF. Entries from the command line never count.
+ */
 export function unsafeRepoConfig(listOutput: string): string | null {
-  for (const line of listOutput.split('\n')) {
-    const tab = line.indexOf('\t')
-    if (tab < 0) continue
-    const origin = line.slice(0, tab)
-    if (origin.startsWith('command line:')) continue
-    const kv = line.slice(tab + 1)
-    const eq = kv.indexOf('=')
-    const key = (eq < 0 ? kv : kv.slice(0, eq)).trim().toLowerCase()
+  const parts = listOutput.split('\0')
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    if (parts[i].startsWith('command line:')) continue
+    const entry = parts[i + 1]
+    const nl = entry.indexOf('\n')
+    const key = (nl < 0 ? entry : entry.slice(0, nl)).trim().toLowerCase()
     if (OFFENDING.some((re) => re.test(key))) return key
+    if (URL_KEY.test(key) && !sshOnlyUrl(nl < 0 ? '' : entry.slice(nl + 1))) return key
   }
   return null
 }
