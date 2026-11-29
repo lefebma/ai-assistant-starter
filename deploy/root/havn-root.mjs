@@ -93,6 +93,7 @@ export const DEFAULT_PATHS = {
   setupEnv: `${LOCKED_ROOT}/store/setup-env`,
   envFile: HAVN_ENV_FILE,
   setupImported: '/etc/havn/setup-imported',
+  lock: '/run/havn-update/lock',
 }
 
 /** A failure with a reason plain enough to show the owner. */
@@ -563,6 +564,7 @@ function defaultRun(file, args, opts = {}) {
       env: opts.env ?? { PATH: UNIT_PATH },
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: opts.timeoutMs,
+      signal: opts.signal,
       killSignal: 'SIGKILL',
     })
     child.stdout.on('data', (d) => { if (stdout.length < cap) stdout += d })
@@ -584,7 +586,7 @@ function resolveDeps(deps = {}) {
     log: (msg) => process.stderr.write(`havn-root: ${msg}\n`),
     restore,
     signals: process,
-    alive: pidAlive,
+    proc: realProc,
     ...deps,
     paths: { ...DEFAULT_PATHS, ...(deps.paths ?? {}) },
   }
@@ -592,44 +594,86 @@ function resolveDeps(deps = {}) {
 
 const baseEnv = () => ({ PATH: UNIT_PATH })
 
-function pidAlive(pid) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (err) {
-    return !!err && err.code === 'EPERM'
-  }
+/** Reads from /proc, so a lock can tell a live holder from a reused pid. Linux only. */
+const realProc = {
+  bootId() {
+    try { return readFileSync('/proc/sys/kernel/random/boot_id', 'utf-8').trim() } catch { return null }
+  },
+  /** Field 22 of /proc/<pid>/stat (start time in clock ticks since boot), or null. */
+  startTime(pid) {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8')
+      // comm (field 2) is in parentheses and may hold spaces; fields from 3 on follow the last ')'.
+      const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+      return rest[22 - 3] ?? null
+    } catch {
+      return null
+    }
+  },
+  ownerUid(pid) {
+    try { return lstatSync(`/proc/${pid}`).uid } catch { return null }
+  },
 }
 
 // ---------- Lock ----------
 
+function lockRecord(deps) {
+  return { pid: process.pid, boot: deps.proc.bootId(), start: deps.proc.startTime(process.pid) }
+}
+
+function readLock(path) {
+  try {
+    const v = JSON.parse(readNoFollow(path, 1024, 'lock') ?? 'null')
+    return v && typeof v === 'object' ? v : null
+  } catch {
+    return null
+  }
+}
+
+const sameLock = (a, b) => !!a && !!b && a.pid === b.pid && a.boot === b.boot && a.start === b.start
+
 /**
- * One root step at a time: an O_EXCL file holding the pid. A lock whose pid
- * is gone (a crashed run) is stale and taken over. Returns a release
- * function, or null when another live run holds it.
+ * Live only when the same process still holds it: same boot, same pid with
+ * the same start time, and that process is root's. A reused pid, a lock from
+ * before a reboot or an unreadable lock is stale.
+ */
+function lockIsLive(l, deps) {
+  if (!l || !Number.isInteger(l.pid) || l.pid <= 0 || l.pid === process.pid) return false
+  const boot = deps.proc.bootId()
+  if (!boot || l.boot !== boot) return false
+  const start = deps.proc.startTime(l.pid)
+  if (!start || l.start !== start) return false
+  return deps.proc.ownerUid(l.pid) === 0
+}
+
+/**
+ * One root step at a time. The lock lives in /run/havn-update (tmpfs, so a
+ * reboot clears it) and records pid, boot id and process start time. A stale
+ * lock is taken over by writing a new one to a temp name and renaming it over
+ * the old, then reading it back: there is no unlink-then-create gap. Returns
+ * a release function, or null when a live run holds it.
  */
 function takeLock(deps) {
-  const S = deps.paths.staging
-  ensureDir(S, 0o755, deps)
-  const path = join(S, 'lock')
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const fd = openSync(path, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o644)
-      try { writeSync(fd, `${process.pid}\n`) } finally { closeSync(fd) }
-      return () => {
-        try {
-          if ((readNoFollow(path, 64, 'lock') ?? '').trim() === String(process.pid)) unlinkSync(path)
-        } catch { /* leave it; a later run sees a dead pid */ }
-      }
-    } catch (err) {
-      if (!err || err.code !== 'EEXIST') throw err
-    }
-    let holder = NaN
-    try { holder = Number((readNoFollow(path, 64, 'lock') ?? '').trim()) } catch { /* unreadable: stale */ }
-    if (Number.isInteger(holder) && holder > 0 && holder !== process.pid && deps.alive(holder)) return null
-    unlinkQuiet(path)
+  const path = deps.paths.lock
+  ensureDir(dirname(path), 0o755, deps)
+  const mine = lockRecord(deps)
+  const body = `${JSON.stringify(mine)}\n`
+  const release = () => {
+    try { if (sameLock(readLock(path), mine)) unlinkSync(path) } catch { /* a later run sees it stale */ }
   }
-  return null
+  try {
+    const fd = openSync(path, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o644)
+    try { writeSync(fd, body) } finally { closeSync(fd) }
+    return release
+  } catch (err) {
+    if (!err || err.code !== 'EEXIST') throw err
+  }
+  if (lockIsLive(readLock(path), deps)) return null
+  const tmp = `${path}.${process.pid}.tmp`
+  unlinkQuiet(tmp)
+  writeNoFollow(tmp, body, 0o644)
+  renameSync(tmp, path)
+  return sameLock(readLock(path), mine) ? release : null
 }
 
 // ---------- Status ----------
@@ -889,8 +933,6 @@ export function swap(stageDir, target, backupDir, depsIn) {
     m.movedIn.push(p)
     deps.writeManifest(backupDir, m)
   }
-  m.complete = true
-  deps.writeManifest(backupDir, m)
   for (const p of m.movedIn) chownTree(join(target, p), 0, 0, deps)
 
   // Owner files live in owner/ (havn's); the top-level names are root's links.
@@ -901,39 +943,71 @@ export function swap(stageDir, target, backupDir, depsIn) {
     // Root creates it in a root-owned directory, so it is root's already.
     symlinkSync(`owner/${name}`, at)
   }
+  // Only now is the swap finished; a crash before this line is put back.
+  m.complete = true
+  deps.writeManifest(backupDir, m)
   return m
 }
 
 /**
- * Undo `swap`, complete or not. What the backup actually holds is the truth
- * for old code: every CODE_PATHS name in it goes back, whatever the manifest
- * managed to record. A planned name with no backup copy is new code only if
- * it has left the stage, and then it is removed. The backup folder is
- * removed only when no code is left in it; otherwise it is kept and this
- * throws, so the caller reports the box as needing a hand.
+ * Undo `swap`, complete or not, and safe to run again after it was itself
+ * cut short. Progress goes in the manifest (`restoring: true`, `restored`),
+ * rewritten after each step, and a name already restored is never touched
+ * again.
+ *
+ * Old code: every name in movedOut or actually present in the backup goes
+ * back. One in movedOut but no longer in the backup was put back by a restore
+ * that died before recording it, so the target holds the old code and it is
+ * left alone. New code: only names swap recorded in movedIn (plus the single
+ * in-flight planned name once it has left the stage) are removed, and only
+ * when they had no old version. The backup folder is removed only when no
+ * code is left in it; otherwise it is kept and this throws.
  */
 export function restore(target, backupDir, depsIn) {
-  const deps = { log: () => {}, ...depsIn }
+  const deps = { log: () => {}, rename: renameSync, writeManifest, ...depsIn }
+  // Already finished (the folder goes last): nothing to do.
+  if (!exists(backupDir)) return
   const m = readManifest(backupDir) ?? {}
-  const planned = Array.isArray(m.planned) ? m.planned.filter((p) => CODE_PATHS.includes(p)) : []
+  const only = (a) => (Array.isArray(a) ? a.filter((p) => CODE_PATHS.includes(p)) : [])
+  const planned = only(m.planned)
+  const movedOut = only(m.movedOut)
+  const movedIn = only(m.movedIn)
   const stageDir = typeof m.stageDir === 'string' ? m.stageDir : null
-  const held = CODE_PATHS.filter((p) => exists(join(backupDir, p)))
-  for (const p of held) {
-    // Root-owned code; rmSync removes a link itself and never follows one.
-    rmSync(join(target, p), { recursive: true, force: true })
-    renameSync(join(backupDir, p), join(target, p))
+  const restored = only(m.restored)
+  const record = () => {
+    m.restoring = true
+    m.restored = restored
+    deps.writeManifest(backupDir, m)
   }
-  for (const p of planned) {
-    if (held.includes(p)) continue
-    const stillStaged = stageDir !== null && exists(join(stageDir, p))
-    if (!stillStaged) rmSync(join(target, p), { recursive: true, force: true })
+  record()
+
+  // The one name swap may have moved in without recording it.
+  const inFlight = planned.find((p) => !movedIn.includes(p))
+  const wasMovedIn = (p) => movedIn.includes(p) || (p === inFlight && stageDir !== null && !exists(join(stageDir, p)))
+
+  const old = SWAP_ORDER.filter((p) => movedOut.includes(p) || exists(join(backupDir, p)))
+  for (const p of old) {
+    if (restored.includes(p)) continue
+    if (exists(join(backupDir, p))) {
+      // Root-owned code; rmSync removes a link itself and never follows one.
+      if (wasMovedIn(p)) rmSync(join(target, p), { recursive: true, force: true })
+      deps.rename(join(backupDir, p), join(target, p))
+    }
+    restored.push(p)
+    record()
+  }
+  for (const p of SWAP_ORDER) {
+    if (restored.includes(p) || old.includes(p) || !wasMovedIn(p)) continue
+    rmSync(join(target, p), { recursive: true, force: true })
+    restored.push(p)
+    record()
   }
   const left = CODE_PATHS.filter((p) => exists(join(backupDir, p)))
   if (left.length) throw new Error(`backup ${backupDir} still holds ${left.join(', ')}`)
   rmSync(backupDir, { recursive: true, force: true })
 }
 
-/** Every backup whose swap never finished, restored. Returns the ones put back. */
+/** Every backup whose swap or rollback never finished, restored. Returns the ones put back. */
 function recoverInterrupted(deps) {
   const P = deps.paths
   let names = []
@@ -950,7 +1024,7 @@ function recoverInterrupted(deps) {
     // means nothing was moved (swap writes it before the first rename), or a
     // folder this tool did not make: neither is put back over the live code.
     const m = readManifest(dir)
-    if (!m || m.complete === true) continue
+    if (!m || (m.complete === true && m.restoring !== true)) continue
     deps.log(`putting back an update that did not finish: ${n}`)
     try {
       deps.restore(P.root, dir, deps)
@@ -1003,6 +1077,11 @@ function pruneBackups(dir, keep, deps) {
   const found = names
     .map((n) => ({ n, m: BACKUP_NAME.exec(n) }))
     .filter((e) => e.m)
+    // Never one a swap or rollback has not finished with: recover needs it.
+    .filter((e) => {
+      const man = readManifest(join(dir, e.n))
+      return !man || (man.complete === true && man.restoring !== true)
+    })
     .sort((a, b) => Number(b.m[2]) - Number(a.m[2]))
   for (const e of found.slice(keep)) {
     deps.log(`removing old backup ${e.n}`)
@@ -1040,12 +1119,14 @@ async function restartHealthy(deps, need = HEALTH_NEED_MS, giveUp = HEALTH_GIVE_
   }
 }
 
-async function postUpdate(target, deps) {
+async function postUpdate(target, deps, signal) {
   const script = join(target, 'dist', 'scripts', 'post-update.js')
+  // A stop request kills it (signal), so the rollback starts at once.
   const r = await deps.run('runuser', ['-u', APP_USER, '--', '/usr/bin/env', '-i', `PATH=${UNIT_PATH}`, `HOME=${APP_HOME}`, '/usr/bin/node', script], {
     cwd: target,
     env: baseEnv(),
     timeoutMs: 2 * 60_000,
+    signal,
   })
   // Best effort, as in the old updater: skills and CLAUDE.md conventions. The
   // health check decides whether the release is good.
@@ -1071,7 +1152,11 @@ export async function runUpdate(depsIn) {
     return st
   }
   const release = takeLock(deps)
-  if (!release) return finish({ state: 'failed', from: readVersion(P.root), reason: 'another update is running' })
+  if (!release) {
+    // No status: the running update owns the status file and will finish it.
+    deps.log('another update is running; this request is dropped')
+    return null
+  }
   try {
     // A swap a crash left half done goes back before anything reads the version.
     recoverLocked(deps)
@@ -1094,7 +1179,9 @@ async function runLocked(deps, req, finish) {
   const stampPath = join(P.staging, 'last-run')
   let last = NaN
   try { last = Number((readNoFollow(stampPath, 64, 'stamp') ?? '').trim()) } catch { /* none */ }
-  if (Number.isFinite(last) && deps.now() - last < COOLDOWN_MS) {
+  const age = deps.now() - last
+  // A stamp from the future (clock moved back) counts as expired.
+  if (Number.isFinite(age) && age >= 0 && age < COOLDOWN_MS) {
     return finish({ state: 'failed', from, reason: 'asked again too soon' })
   }
 
@@ -1106,19 +1193,23 @@ async function runLocked(deps, req, finish) {
   let swapped = false
   let wentBack = false
   let stopRequested = false
-  const onStop = () => { stopRequested = true; deps.log('asked to stop; finishing safely first') }
+  let restoreFailed = false
+  const stopper = new AbortController()
+  const onStop = () => { stopRequested = true; stopper.abort(); deps.log('asked to stop; finishing safely first') }
   let listening = false
   const backupDir = join(P.backups, `v${from}-${deps.now()}`)
 
-  const goBack = async (state, reason) => {
+  const goBack = async (state, reason, failedBack = 'the new version did not start and going back failed') => {
     if (wentBack) return final
     wentBack = true
     try {
       deps.restore(P.root, backupDir, deps)
     } catch (err) {
       deps.log(`restore failed: ${err && err.message}`)
+      // Keep the stage: a later restore may need it to tell new code from old.
+      restoreFailed = true
       try { await deps.run('systemctl', ['restart', SERVICE], { env: baseEnv(), timeoutMs: 120_000 }) } catch { /* nothing left to try */ }
-      return { state: 'failed', from: '', to, reason: 'the new version did not start and going back failed' }
+      return { state: 'failed', from: '', to, reason: failedBack }
     }
     let oldUp = false
     try {
@@ -1158,7 +1249,7 @@ async function runLocked(deps, req, finish) {
           deps.log(`swap failed: ${err && err.message}`)
           const reason = reasonOf(err, 'the new version could not be put in place')
           // Nothing was moved if the backup was never made (a refused link).
-          final = exists(backupDir) ? await goBack('failed', reason) : { state: 'failed', from, reason }
+          final = exists(backupDir) ? await goBack('failed', reason, 'the update failed and going back failed') : { state: 'failed', from, reason }
         }
         if (inPlace) {
           swapped = true
@@ -1166,8 +1257,10 @@ async function runLocked(deps, req, finish) {
           if (stopRequested) {
             final = await goBack('failed', 'the update was stopped')
           } else {
-            await postUpdate(P.root, deps)
-            if (await restartHealthy(deps, HEALTH_NEED_MS, HEALTH_GIVE_UP_MS, () => stopRequested)) {
+            await postUpdate(P.root, deps, stopper.signal)
+            if (stopRequested) {
+              final = await goBack('failed', 'the update was stopped')
+            } else if (await restartHealthy(deps, HEALTH_NEED_MS, HEALTH_GIVE_UP_MS, () => stopRequested)) {
               final = { state: 'updated', from, to }
               pruneBackups(P.backups, KEEP_BACKUPS, deps)
             } else {
@@ -1186,7 +1279,7 @@ async function runLocked(deps, req, finish) {
     // Stage removal only once nothing of havn-build's is running.
     try {
       await stopBuildProcesses(deps)
-      removeStages(P.staging)
+      if (!restoreFailed) removeStages(P.staging)
     } catch (err) {
       deps.log(`left the stage in place: ${err && err.message}`)
     }

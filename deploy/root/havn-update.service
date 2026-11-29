@@ -16,5 +16,7 @@ ExecStart=/usr/bin/node /usr/local/lib/havn/havn-root.mjs update
 # sends SIGTERM; during the swap havn-root finishes the renames, goes back and
 # writes its status, and havn-recover repairs anything left at the next boot.
 TimeoutStartSec=50min
+# After SIGTERM: finish the renames, go back (30 s health wait at most) and write the status.
+TimeoutStopSec=3min
 PrivateTmp=yes
 UMask=0022

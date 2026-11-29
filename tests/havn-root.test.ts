@@ -13,7 +13,7 @@ import {
   readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative, sep } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import * as root from '../deploy/root/havn-root.mjs'
 import { DATA_DIRS, HAVN_ENV_FILE, LOCKED_ROOT, OWNER_FILES, UPDATE_REQUEST_NAME, UPDATE_STATUS_FILE } from '../src/hosted/layout.js'
@@ -102,6 +102,26 @@ interface Harness {
   paths: Record<string, string>
 }
 
+/** A stand-in for /proc: pid -> { start, uid }. Our own process is always there, as root. */
+function fakeProc(table: Record<number, { start: string; uid: number }> = {}, boot = 'boot-1') {
+  return {
+    table,
+    boot,
+    bootId() { return this.boot },
+    startTime(pid: number) { return pid === process.pid ? 'self-start' : (this.table[pid]?.start ?? null) },
+    ownerUid(pid: number) { return pid === process.pid ? 0 : (this.table[pid]?.uid ?? null) },
+  }
+}
+
+/** recover()'s deps for a box and a scratch system folder. */
+function recoverDeps(box: string, sys: string, extra: Record<string, unknown> = {}) {
+  return {
+    paths: { root: box, backups: join(sys, 'backups'), staging: join(sys, 'staging'), status: join(sys, 'status.json'), lock: join(sys, 'run', 'lock') },
+    chown: () => {}, log: () => {}, proc: fakeProc(), now: () => 5,
+    ...extra,
+  }
+}
+
 function fakeSignals() {
   const handlers = new Map<string, Array<() => void>>()
   return {
@@ -120,6 +140,7 @@ function harness(s: Scenario, box = makeBox()): Harness {
     staging: join(base, 'var-lib-havn-update'),
     backups: join(base, 'var-backups-havn'),
     status: join(base, 'run-havn-update', 'status.json'),
+    lock: join(base, 'run-havn-update', 'lock'),
     request: join(box, 'store', 'update-request.json'),
     setupEnv: join(box, 'store', 'setup-env'),
     envFile: join(base, 'etc-havn', 'havn.env'),
@@ -195,7 +216,7 @@ function harness(s: Scenario, box = makeBox()): Harness {
     log: () => {},
     restore: (target: string, backup: string, deps: unknown) => { h.restores++; return realRestore(target, backup, deps) },
     signals: h.signals,
-    alive: () => false,
+    proc: fakeProc(),
   }
   return h
 }
@@ -683,18 +704,100 @@ describe('runUpdate', () => {
     expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'current', from: '1.93.0' })
   })
 
-  it('a live lock is another update running; a lock left by a dead run is taken over', async () => {
+  it('a live lock drops the request without touching the status; a stale one is taken over', async () => {
     const h = harness({ release: makeRelease({ version: '1.93.0' }) })
-    mkdirSync(h.paths.staging, { recursive: true })
-    writeFileSync(join(h.paths.staging, 'lock'), '4242\n')
-    h.deps.alive = (pid: number) => pid === 4242
+    const proc = h.deps.proc as ReturnType<typeof fakeProc>
+    mkdirSync(dirname(h.paths.lock), { recursive: true })
+    const held = { pid: 4242, boot: 'boot-1', start: 'S42' }
+    writeFileSync(h.paths.lock, JSON.stringify(held))
+    proc.table[4242] = { start: 'S42', uid: 0 }
     request(h)
-    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'failed', reason: 'another update is running' })
+    expect(await root.runUpdate(h.deps)).toBeNull()
+    expect(existsSync(h.paths.status)).toBe(false)
     expect(h.calls).toEqual([])
-    h.deps.alive = () => false
+    expect(JSON.parse(readFileSync(h.paths.lock, 'utf-8'))).toEqual(held)
+    // The pid was reused by another process (different start time): stale.
+    proc.table[4242] = { start: 'S99', uid: 0 }
     request(h)
     expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'updated' })
-    expect(existsSync(join(h.paths.staging, 'lock'))).toBe(false)
+    expect(existsSync(h.paths.lock)).toBe(false)
+  })
+
+  it('a lock from another boot, or held by a non-root process, is stale', async () => {
+    for (const [proc, lock] of [
+      [fakeProc({ 4242: { start: 'S42', uid: 0 } }, 'boot-2'), { pid: 4242, boot: 'boot-1', start: 'S42' }],
+      [fakeProc({ 4242: { start: 'S42', uid: 1000 } }), { pid: 4242, boot: 'boot-1', start: 'S42' }],
+      [fakeProc({}), { pid: 4242, boot: 'boot-1', start: 'S42' }],
+      [fakeProc({}), 'not json'],
+    ] as const) {
+      const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+      h.deps.proc = proc
+      mkdirSync(dirname(h.paths.lock), { recursive: true })
+      writeFileSync(h.paths.lock, typeof lock === 'string' ? lock : JSON.stringify(lock))
+      request(h)
+      expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'updated' })
+    }
+  })
+
+  it('the lock records pid, boot id and start time while the update runs', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    let seen: unknown = null
+    const run = h.deps.run as (f: string, a: string[], o: unknown) => Promise<unknown>
+    h.deps.run = async (f: string, a: string[], o: unknown) => {
+      if (seen === null) seen = JSON.parse(readFileSync(h.paths.lock, 'utf-8'))
+      return run(f, a, o)
+    }
+    request(h)
+    await root.runUpdate(h.deps)
+    expect(seen).toEqual({ pid: process.pid, boot: 'boot-1', start: 'self-start' })
+  })
+
+  it('a cooldown stamp from the future counts as expired', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    mkdirSync(h.paths.staging, { recursive: true })
+    writeFileSync(join(h.paths.staging, 'last-run'), `${(h.deps.now as () => number)() + 3_600_000}\n`)
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'updated' })
+  })
+
+  it('a stop during post-update kills it and goes back', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    const run = h.deps.run as (f: string, a: string[], o: { signal?: AbortSignal }) => Promise<unknown>
+    let aborted = false
+    h.deps.run = async (f: string, a: string[], o: { signal?: AbortSignal }) => {
+      if (f === 'runuser' && a[1] === 'havn') {
+        h.signals.emit('SIGTERM')
+        aborted = !!o.signal?.aborted
+        return { code: 137, stdout: '', stderr: 'killed' }
+      }
+      return run(f, a, o)
+    }
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'failed', from: '1.92.0', reason: 'the update was stopped' })
+    expect(aborted).toBe(true)
+    expect(readFileSync(join(h.box, 'VERSION'), 'utf-8').trim()).toBe('1.92.0')
+    expect(h.calls.some((c) => c.file === 'systemctl' && c.args[0] === 'restart')).toBe(true)
+  })
+
+  it('when the swap fails and going back fails too, says so and keeps the stage', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    const box = h.box
+    const sys = tmp('havn-sys-')
+    let writes = 0
+    h.deps.writeManifest = (dir: string, m: unknown) => {
+      // The swap fails after its second manifest write; the restore that follows cannot write at all.
+      writes++
+      if (writes === 3 || (m as { restoring?: boolean }).restoring) throw new Error('disk full')
+      writeFileSync(join(dir, '.havn-swap.json'), JSON.stringify(m))
+    }
+    const before = snapshot(box)
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'failed', from: '', reason: 'the update failed and going back failed' })
+    expect(readdirSync(h.paths.staging).some((n) => n.startsWith('stage-'))).toBe(true)
+    // The next start repairs it.
+    const r = root.recover({ ...recoverDeps(box, sys), paths: h.paths })
+    expect(r.restored).toHaveLength(1)
+    expect(snapshot(box).filter((l) => !l.startsWith(join('store', UPDATE_REQUEST_NAME)))).toEqual(before)
   })
 
   it('a throw after the swap still ends in a terminal state, never running', async () => {
@@ -806,18 +909,14 @@ describe('swap', () => {
       const box = makeBox()
       const before = snapshot(box)
       const sys = tmp('havn-sys-')
-      const backups = join(sys, 'backups')
-      const backup = join(backups, 'v1.92.0-1')
+      const backup = join(sys, 'backups', 'v1.92.0-1')
       const stageDir = stageTree()
       let n = 0
       expect(() => root.swap(stageDir, box, backup, {
         chown: () => {},
         rename: (a: string, b: string) => { if (n++ === k) throw new Error('killed'); renameSync(a, b) },
       })).toThrow('killed')
-      const r = root.recover({
-        paths: { root: box, backups, staging: join(sys, 'staging'), status: join(sys, 'status.json') },
-        chown: () => {}, log: () => {}, alive: () => false, now: () => 5,
-      })
+      const r = root.recover(recoverDeps(box, sys))
       expect(r.restored, `k=${k}`).toEqual(['v1.92.0-1'])
       expect(snapshot(box), `k=${k}`).toEqual(before)
       expect(existsSync(backup), `k=${k}`).toBe(false)
@@ -827,14 +926,89 @@ describe('swap', () => {
   it('recover leaves a finished swap alone and turns a stuck running status into failed', () => {
     const box = makeBox()
     const sys = tmp('havn-sys-')
-    const backups = join(sys, 'backups')
-    root.swap(stageTree(), box, join(backups, 'v1.92.0-1'), { chown: () => {} })
+    root.swap(stageTree(), box, join(sys, 'backups', 'v1.92.0-1'), { chown: () => {} })
     const statusPath = join(sys, 'status.json')
     root.writeStatus({ state: 'running', from: '1.92.0', at: 1 }, statusPath)
-    const r = root.recover({ paths: { root: box, backups, staging: join(sys, 'staging'), status: statusPath }, chown: () => {}, log: () => {}, alive: () => false, now: () => 7 })
+    const r = root.recover(recoverDeps(box, sys, { now: () => 7 }))
     expect(r.restored).toEqual([])
     expect(readFileSync(join(box, 'VERSION'), 'utf-8').trim()).toBe('1.93.0')
     expect(JSON.parse(readFileSync(statusPath, 'utf-8'))).toEqual({ state: 'failed', from: '1.93.0', reason: 'the update was interrupted', at: 7 })
+  })
+
+  it('a crash during the chown after the renames is rolled back by recover', () => {
+    const box = makeBox()
+    const before = snapshot(box)
+    const sys = tmp('havn-sys-')
+    const backup = join(sys, 'backups', 'v1.92.0-1')
+    let n = 0
+    expect(() => root.swap(stageTree(), box, backup, { chown: () => { if (++n === 3) throw new Error('killed') } })).toThrow('killed')
+    expect(JSON.parse(readFileSync(join(backup, '.havn-swap.json'), 'utf-8')).complete).toBe(false)
+    expect(root.recover(recoverDeps(box, sys)).restored).toEqual(['v1.92.0-1'])
+    expect(snapshot(box)).toEqual(before)
+  })
+
+  it('a rollback cut short after any number of steps is finished by recover, with the old tree whole', () => {
+    // How many steps a full restore of a finished swap takes.
+    const probe = makeBox()
+    const pb = join(tmp(), 'b')
+    root.swap(stageTree(), probe, pb, { chown: () => {} })
+    let steps = 0
+    root.restore(probe, pb, { rename: (a: string, b: string) => { steps++; renameSync(a, b) } })
+    expect(steps).toBeGreaterThan(3)
+    for (let k = 0; k <= steps; k++) {
+      const box = makeBox()
+      const before = snapshot(box)
+      const sys = tmp('havn-sys-')
+      const backup = join(sys, 'backups', 'v1.92.0-1')
+      root.swap(stageTree(), box, backup, { chown: () => {} })
+      let n = 0
+      try {
+        root.restore(box, backup, { rename: (a: string, b: string) => { if (n++ === k) throw new Error('killed'); renameSync(a, b) } })
+      } catch { /* killed part way */ }
+      // complete: true, restoring: true: recover must still act on it.
+      root.recover(recoverDeps(box, sys))
+      const addedLinks = (l: string) => OWNER_FILES.some((f) => l === `${f} -> owner/${f}`) && !before.includes(l)
+      expect(snapshot(box).filter((l) => !addedLinks(l)), `k=${k}`).toEqual(before)
+      expect(existsSync(backup), `k=${k}`).toBe(false)
+    }
+  })
+
+  it('restore twice in a row never removes old code (the reviewer probe)', () => {
+    for (const stageRemoved of [false, true]) {
+      const box = makeBox()
+      const backup = join(tmp(), 'b')
+      const stageDir = stageTree()
+      let n = 0
+      try {
+        root.swap(stageDir, box, backup, { chown: () => {}, rename: (a: string, b: string) => { if (n++ >= 4) throw new Error('crash'); renameSync(a, b) } })
+      } catch { /* crash part way */ }
+      // A first restore puts dist back, then dies before it can record it.
+      rmSync(join(box, 'dist'), { recursive: true, force: true })
+      renameSync(join(backup, 'dist'), join(box, 'dist'))
+      if (stageRemoved) rmSync(stageDir, { recursive: true, force: true })
+      root.restore(box, backup, {})
+      expect(readFileSync(join(box, 'dist', 'src', 'index.js'), 'utf-8'), `stageRemoved=${stageRemoved}`).toBe('// v1.92.0\n')
+      expect(existsSync(join(box, 'node_modules', 'old')), `stageRemoved=${stageRemoved}`).toBe(true)
+      root.restore(box, backup, {})
+      expect(readFileSync(join(box, 'VERSION'), 'utf-8').trim()).toBe('1.92.0')
+    }
+  })
+
+  it('prune never removes a backup a swap or rollback has not finished with', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    mkdirSync(h.paths.backups, { recursive: true })
+    for (const [n, m] of [['v1.80.0-10', { complete: true, restoring: true }], ['v1.81.0-20', { complete: false }], ['v1.90.0-100', null], ['v1.91.0-200', null]] as const) {
+      mkdirSync(join(h.paths.backups, n))
+      if (m) writeFileSync(join(h.paths.backups, n, '.havn-swap.json'), JSON.stringify(m))
+    }
+    // Recover at the start would try to restore the unfinished two into the box; keep them out of its way.
+    h.deps.restore = () => { throw new Error('left for the operator') }
+    request(h)
+    await root.runUpdate(h.deps)
+    const left = readdirSync(h.paths.backups).sort()
+    expect(left).toContain('v1.80.0-10')
+    expect(left).toContain('v1.81.0-20')
+    expect(left).not.toContain('v1.90.0-100')
   })
 
   it('restore never deletes old code the manifest failed to record', () => {
@@ -1080,6 +1254,7 @@ describe('deploy/root files', () => {
     // havn cannot wedge it by triggering it in a loop, and it cannot hang forever.
     expect(t).toMatch(/^\[Unit\][\s\S]*^StartLimitIntervalSec=0$[\s\S]*^\[Service\]/m)
     expect(t).toContain('TimeoutStartSec=50min')
+    expect(t).toContain('TimeoutStopSec=3min')
     expect(t).toContain('PrivateTmp=yes')
     expect(t).toContain('UMask=0022')
   })
