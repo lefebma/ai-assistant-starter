@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  DEFAULT_GIT_REPO,
+  DEFAULT_INSTALL_DIR,
   buildVars,
   knownTimezones,
   providerCommands,
@@ -14,6 +14,7 @@ import {
   type ClientSpec,
 } from '../src/deploy/cloud-init.js'
 import { parseArgs, resolveSshKey } from '../scripts/make-cloud-init.js'
+import { TARBALL_URL, SHA256_URL } from '../deploy/root/havn-root.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEPLOY = join(ROOT, 'deploy')
@@ -147,29 +148,24 @@ describe('renderCloudInit', () => {
     expect(rendered).toContain('      RestartSec=70')
     expect(rendered).toContain('      StartLimitIntervalSec=0')
     expect(rendered).not.toContain('Restart=on-failure')
-    expect(rendered).toContain('      EnvironmentFile=-/home/havn/havn/.env')
     // Registered but never enabled: first-run setup is interactive.
     expect(rendered).toContain('systemctl daemon-reload')
     // (The havn sudoers rule names these verbs; only the provision script matters here.)
     expect(rendered.slice(rendered.indexOf('provision.sh'))).not.toMatch(/^\s*systemctl (enable|start) havn/m)
   })
 
-  it('clones with the deploy token when one is given, then scrubs it from the git remote', () => {
-    expect(rendered).toContain(`x-access-token:test-deploy-token-not-real@github.com/${DEFAULT_GIT_REPO}.git`)
-    expect(rendered).toContain(`remote set-url origin "https://github.com/${DEFAULT_GIT_REPO}.git"`)
+  it('never puts a deploy token or a git clone in the user-data: boxes install the release (card #308)', () => {
+    expect(rendered).not.toContain('test-deploy-token-not-real')
+    expect(rendered).not.toContain('x-access-token')
+    expect(rendered).not.toMatch(/git clone/)
+    expect(rendered).not.toMatch(/runuser -u havn -- git clone/)
+    expect(rendered).not.toMatch(/runuser -u havn -- bash -lc '[^']*npm (ci|run build)/)
   })
 
-  it('clones anonymously when no deploy token is given, and no credential shape appears anywhere', () => {
-    const anon = renderCloudInit(cloudInitTemplate, unitTemplate, { ...SPEC, githubDeployToken: undefined })
-    expect(anon).toContain(`git clone --branch main "https://github.com/${DEFAULT_GIT_REPO}.git"`)
-    expect(anon).not.toContain('x-access-token')
-    expect(anon).not.toMatch(/\{\{[A-Z_]+\}\}/)
-  })
-
-  it('builds as the havn user and leaves a ready marker', () => {
-    expect(rendered).toContain("npm ci --no-audit --no-fund && npm run build'")
+  it('leaves a ready marker and tells the operator what is next', () => {
     expect(rendered).toContain('/etc/update-motd.d/99-havn')
     expect(rendered).toContain('npm run setup')
+    expect(rendered).toContain('havn-root.mjs import-env')
   })
 
   it('runs the NodeSource installer from a file, never piped into bash', () => {
@@ -188,18 +184,17 @@ describe('renderCloudInit', () => {
 
   it('switches to the havn user with runuser, not sudo (root is password-expired on Hetzner images)', () => {
     expect(rendered).not.toMatch(/sudo -u havn/)
-    expect(rendered).toContain('runuser -u havn -- git clone')
-    expect(rendered).toContain("runuser -u havn -- bash -lc 'cd /home/havn/havn && npm ci --no-audit --no-fund && npm run build'")
+    expect(rendered).toContain("runuser -u havn -- bash -lc 'cd /opt/havn && node node_modules/playwright-core/cli.js install chromium'")
   })
 
-  it('installs the browser the Playwright tools drive, after the build, without making it fatal', () => {
+  it('installs the browser the Playwright tools drive, after the release, without making it fatal', () => {
     // Without the system libraries every launch died with "Target page,
     // context or browser has been closed" (havn-test, 2026-09-28).
-    const deps = 'node /home/havn/havn/node_modules/playwright-core/cli.js install-deps chromium'
-    const browser = "runuser -u havn -- bash -lc 'cd /home/havn/havn && node node_modules/playwright-core/cli.js install chromium'"
+    const deps = 'node /opt/havn/node_modules/playwright-core/cli.js install-deps chromium'
+    const browser = "runuser -u havn -- bash -lc 'cd /opt/havn && node node_modules/playwright-core/cli.js install chromium'"
     expect(rendered).toContain(deps)
     expect(rendered).toContain(browser)
-    expect(rendered.indexOf(deps)).toBeGreaterThan(rendered.indexOf('npm run build'))
+    expect(rendered.indexOf(deps)).toBeGreaterThan(rendered.indexOf('havn-root.mjs provision'))
     // Browser automation is optional; a failed download must not stop the box
     // from reaching the ready marker.
     expect(rendered).toMatch(/install-deps chromium \|\| echo "WARNING/)
@@ -211,11 +206,8 @@ describe('renderCloudInit', () => {
     // instead of paging. Both pilot boxes were found this way, 2026-09-30.
     expect(rendered).toContain('mkswap /swapfile')
     expect(rendered).toContain('swapon /swapfile')
-    // Before the build, because the build is itself a memory spike. Match the
-    // command, not the string 'npm ci', which also appears in a comment above.
-    expect(rendered.indexOf('mkswap /swapfile')).toBeLessThan(
-      rendered.indexOf('npm ci --no-audit --no-fund && npm run build')
-    )
+    // Before the release is built (npm ci in the stage), which is itself a memory spike.
+    expect(rendered.indexOf('mkswap /swapfile')).toBeLessThan(rendered.indexOf('node /usr/local/lib/havn/havn-root.mjs provision'))
   })
 
   it('survives a reboot and leaves an existing swap setup alone', () => {
@@ -235,7 +227,7 @@ describe('renderCloudInit', () => {
 
   it('rotates the service logs by copy-truncate, as havn', () => {
     expect(rendered).toContain('- path: /etc/logrotate.d/havn')
-    expect(rendered).toContain(`/home/havn/havn/logs/*.log {`)
+    expect(rendered).toContain(`/opt/havn/logs/*.log {`)
     // systemd holds the log open in append mode; a rename would orphan it.
     expect(rendered).toMatch(/^\s+copytruncate$/m)
     // Rotating as root in a folder havn can write would let a planted symlink
@@ -283,6 +275,99 @@ describe('renderCloudInit', () => {
   })
 })
 
+describe('the root-owned layout (card #308)', () => {
+  const rendered = renderCloudInit(cloudInitTemplate, unitTemplate, SPEC).replace(/\r\n/g, '\n')
+  const unit = renderTemplate(unitTemplate, buildVars(SPEC)).text
+  const script = rendered.slice(rendered.indexOf('provision.sh'))
+
+  it('installs into /opt/havn by default', () => {
+    expect(DEFAULT_INSTALL_DIR).toBe('/opt/havn')
+  })
+
+  it('runs the service from root-owned /opt/havn with fixed settings, each line once', () => {
+    const lines = [
+      'WorkingDirectory=/opt/havn',
+      'ExecStart=/usr/bin/node /opt/havn/dist/src/index.js',
+      'EnvironmentFile=/etc/havn/havn.env',
+      'Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+      'Environment=HOME=/home/havn',
+      'Environment=GIT_CONFIG_GLOBAL=/etc/havn/gitconfig',
+      'Environment=GIT_CONFIG_NOSYSTEM=1',
+      'Environment=HAVN_GOG_REAL=/usr/local/bin/gog',
+      'NoNewPrivileges=true',
+      'StandardOutput=journal',
+      'StandardError=journal',
+    ]
+    const unitLines = unit.split('\n')
+    for (const l of lines) expect(unitLines.filter((u) => u === l), l).toHaveLength(1)
+    // The same unit is what lands in the user-data.
+    for (const l of lines) expect(rendered).toContain(`      ${l}`)
+  })
+
+  it('has no optional env file and nothing left of the old havn-owned tree', () => {
+    expect(unit).not.toMatch(/EnvironmentFile=-/)
+    expect(unit).not.toMatch(/\/home\/havn\/havn/)
+    expect(rendered).not.toMatch(/EnvironmentFile=-/)
+    // Never a root command inside havn.service (card #307).
+    expect(unit).not.toMatch(/^Exec[A-Za-z]*=[-@:!]*\+/m)
+  })
+
+  it('makes the build user before anything is built', () => {
+    expect(script).toContain('useradd --system --no-create-home --shell /usr/sbin/nologin havn-build')
+    expect(script.indexOf('useradd --system')).toBeLessThan(script.indexOf('havn-root.mjs provision'))
+  })
+
+  it('takes the root tool from the checked release, not from a clone', () => {
+    const base = TARBALL_URL.slice(0, TARBALL_URL.lastIndexOf('/'))
+    expect(base).toContain('/releases/latest/download')
+    expect(script).toContain(base)
+    expect(SHA256_URL).toBe(`${base}/havn-src.tar.gz.sha256`)
+    expect(script).toMatch(/curl -fsSL "\$REL\/havn-src\.tar\.gz" -o/)
+    expect(script).toMatch(/curl -fsSL "\$REL\/havn-src\.tar\.gz\.sha256" -o/)
+    expect(script).toContain('sha256sum -c havn-src.tar.gz.sha256')
+    // Checked before anything comes out of the archive.
+    expect(script.indexOf('sha256sum -c')).toBeLessThan(script.indexOf('tar -xzf "$BOOT/havn-src.tar.gz"'))
+    expect(script).toContain('install -m 0644 -o root -g root')
+    expect(script).toContain('/usr/local/lib/havn/havn-root.mjs')
+  })
+
+  it('extracts the member the release workflow actually writes', () => {
+    const wf = readFileSync(join(ROOT, '.github', 'workflows', 'release-assets.yml'), 'utf-8')
+    expect(wf).toContain('--prefix=havn-src/')
+    expect(script).toContain('havn-src/deploy/root/havn-root.mjs')
+  })
+
+  it('installs Node before the root tool runs, and runs provision once', () => {
+    expect(script.indexOf('apt-get install -y nodejs')).toBeLessThan(script.indexOf('node /usr/local/lib/havn/havn-root.mjs provision'))
+    expect(script.match(/havn-root\.mjs provision/g)).toHaveLength(1)
+  })
+
+  it('checks the update units and the ptrace setting provision leaves', () => {
+    expect(script).toContain('havn-update.path')
+    expect(script).toContain('havn-recover.service')
+    expect(script).toContain('ptrace_scope = 1')
+  })
+
+  it('builds nothing as havn and runs no app code from a havn-owned tree', () => {
+    expect(script).not.toMatch(/runuser -u havn -- git/)
+    // Commands only: the swap comment still names npm ci as a memory spike.
+    expect(script).not.toMatch(/^\s*[^#\s][^\n]*npm (ci|run build)/m)
+    expect(script).not.toContain('/home/havn/havn')
+  })
+})
+
+describe('spec options a release install cannot honour', () => {
+  it('refuses another install dir, repo or ref instead of ignoring it', () => {
+    expect(validateSpec({ ...SPEC, installDir: '/home/havn/havn' }).join('\n')).toContain('installDir')
+    expect(validateSpec({ ...SPEC, gitRepo: 'someone/fork' }).join('\n')).toContain('gitRepo')
+    expect(validateSpec({ ...SPEC, gitRef: 'feature-x' }).join('\n')).toContain('gitRef')
+  })
+
+  it('still accepts the defaults spelled out', () => {
+    expect(validateSpec({ ...SPEC, installDir: '/opt/havn', gitRef: 'main' })).toEqual([])
+  })
+})
+
 describe('buildVars SSH toggle', () => {
   it('is the single source of the ufw decision', () => {
     expect(buildVars(SPEC).UFW_SSH_CMD).toBe('ufw allow OpenSSH')
@@ -318,7 +403,6 @@ describe('shipped templates', () => {
   })
 
   it('every credential is a placeholder, not a value', () => {
-    expect(cloudInitTemplate).toContain('{{GIT_CLONE_URL}}')
     expect(cloudInitTemplate).toContain('{{SSH_PUBLIC_KEY}}')
   })
 

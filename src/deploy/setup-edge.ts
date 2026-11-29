@@ -15,6 +15,8 @@ export const HANDOFF_PATH_UNIT = 'havn-setup-done.path'
 export const HANDOFF_SERVICE_UNIT = 'havn-setup-done.service'
 /** Relative to the install dir; written by setup-web when setup is complete. */
 export const SETUP_FINISHED_MARKER = 'store/setup-finished'
+/** The root tool (deploy/root/havn-root.mjs), installed root-owned outside the app tree. */
+export const ROOT_TOOL = '/usr/local/lib/havn/havn-root.mjs'
 
 function checkDir(installDir: string): void {
   if (!/^\/[A-Za-z0-9._/-]+$/.test(installDir)) throw new Error(`Not a plain absolute path: ${installDir}`)
@@ -83,6 +85,11 @@ export function buildHandoffService(): string {
     '',
     '[Service]',
     'Type=oneshot',
+    // Setup wrote its settings to havn's store/setup-env; root takes the keys
+    // setup writes into /etc/havn/havn.env, once (card #308). A failure here
+    // stops the hand-off, so the assistant never starts on settings that were
+    // refused. Nothing to import is not a failure.
+    `ExecStartPre=/usr/bin/node ${ROOT_TOOL} import-env`,
     `ExecStart=/bin/systemctl disable --now ${SETUP_UNIT_NAME}.service ${HANDOFF_PATH_UNIT}`,
     'ExecStart=/bin/systemctl enable --now havn.service',
     '',

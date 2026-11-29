@@ -22,23 +22,24 @@ export interface ClientSpec {
   /** The operator's SSH public key line (authorized_keys format). */
   sshPublicKey: string
   /**
-   * GitHub token able to read the repo. Only needed when deploying a private
-   * fork; the public repo clones anonymously. Never logged, never in argv.
+   * Not used any more: new boxes install the latest public release (card
+   * #308), so there is no clone to authenticate. Still checked for shape and
+   * never written into the user-data.
    */
   githubDeployToken?: string
   /** When set, Tailscale is installed and inbound SSH stays closed. */
   tailscaleAuthKey?: string
-  /** owner/name on GitHub. */
+  /** owner/name on GitHub. Only the default: the release URL is fixed in the root tool. */
   gitRepo?: string
-  /** Branch or tag to deploy. */
+  /** Only the default: a new box installs the latest release, not a branch. */
   gitRef?: string
-  /** Where the app lives on the box. */
+  /** Only the default, /opt/havn: the root tool and the unit are fixed to it. */
   installDir?: string
 }
 
 export const DEFAULT_GIT_REPO = 'lefebma/ai-assistant-starter'
 export const DEFAULT_GIT_REF = 'main'
-export const DEFAULT_INSTALL_DIR = '/home/havn/havn'
+export const DEFAULT_INSTALL_DIR = '/opt/havn'
 
 /**
  * Everything the box could be told to accept for login. Public-key line
@@ -109,15 +110,22 @@ export function validateSpec(spec: ClientSpec, timezones: string[] = knownTimezo
     problems.push('tailscaleAuthKey is set but empty or malformed')
   }
 
-  const repo = spec.gitRepo ?? DEFAULT_GIT_REPO
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) problems.push(`gitRepo '${repo}' must be owner/name`)
+  // A new box installs the latest release of the public repo into /opt/havn
+  // (card #308): the root tool fixes the URL and the path. Asking for anything
+  // else is refused rather than quietly ignored.
+  const repo = spec.gitRepo?.trim() || DEFAULT_GIT_REPO
+  if (repo !== DEFAULT_GIT_REPO) {
+    problems.push(`gitRepo '${repo}' is not supported: new boxes install the latest release of ${DEFAULT_GIT_REPO}`)
+  }
 
-  const ref = spec.gitRef ?? DEFAULT_GIT_REF
-  if (!/^[\w./-]+$/.test(ref)) problems.push(`gitRef '${ref}' is not a plausible branch or tag name`)
+  const ref = spec.gitRef?.trim() || DEFAULT_GIT_REF
+  if (ref !== DEFAULT_GIT_REF) {
+    problems.push(`gitRef '${ref}' is not supported: new boxes install the latest release, not a branch or tag`)
+  }
 
-  const dir = spec.installDir ?? DEFAULT_INSTALL_DIR
-  if (!/^\/[\w./-]*[\w-]$/.test(dir)) {
-    problems.push(`installDir '${dir}' must be an absolute path without spaces or a trailing slash`)
+  const dir = spec.installDir?.trim() || DEFAULT_INSTALL_DIR
+  if (dir !== DEFAULT_INSTALL_DIR) {
+    problems.push(`installDir '${dir}' is not supported: new boxes always install into ${DEFAULT_INSTALL_DIR}`)
   }
 
   return problems
@@ -153,20 +161,11 @@ export function renderTemplate(
 export function buildVars(spec: ClientSpec): Record<string, string> {
   const hostName = spec.hostName.trim()
   const tailscaleKey = spec.tailscaleAuthKey?.trim()
-  const token = spec.githubDeployToken?.trim()
-  const gitRepo = spec.gitRepo?.trim() || DEFAULT_GIT_REPO
   return {
     HOST_NAME: hostName,
     TIMEZONE: spec.timezone.trim(),
     SSH_PUBLIC_KEY: spec.sshPublicKey.trim(),
-    // The token rides only in the clone URL; the remote is scrubbed right
-    // after the clone either way, so it never persists in .git/config.
-    GIT_CLONE_URL: token
-      ? `https://x-access-token:${token}@github.com/${gitRepo}.git`
-      : `https://github.com/${gitRepo}.git`,
-    GIT_REPO: gitRepo,
-    GIT_REF: spec.gitRef?.trim() || DEFAULT_GIT_REF,
-    INSTALL_DIR: spec.installDir?.trim() || DEFAULT_INSTALL_DIR,
+    INSTALL_DIR: DEFAULT_INSTALL_DIR,
     UFW_SSH_CMD: tailscaleKey
       ? 'true  # inbound SSH stays closed; connect over Tailscale'
       : 'ufw allow OpenSSH',

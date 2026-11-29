@@ -9,7 +9,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  chmodSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -1425,5 +1425,121 @@ describe('deploy/root files', () => {
     expect(specs.length).toBeGreaterThan(0)
     for (const s of specs) expect(s.startsWith('node:')).toBe(true)
     expect(src).not.toMatch(/(^|[^.\w])exec\(|execSync\(|shell:\s*true/m)
+  })
+})
+
+describe('provision (Task 9: a new box starts locked)', () => {
+  /** A release with everything provision installs from deploy/root. */
+  const fullRelease = (version = '1.92.0') =>
+    makeRelease({
+      version,
+      extra: (src) => {
+        for (const f of root.ROOT_UNITS) writeFileSync(join(src, 'deploy', 'root', f), readFileSync(join(REPO, 'deploy', 'root', f)))
+        for (const f of root.ETC_FILES) writeFileSync(join(src, 'deploy', 'root', f), readFileSync(join(REPO, 'deploy', 'root', f)))
+      },
+    })
+
+  function provisionHarness(release = fullRelease()) {
+    const sys = tmp('havn-prov-')
+    const target = join(sys, 'opt-havn')
+    const h = harness({ release }, target)
+    const extra = {
+      etc: join(sys, 'etc-havn'),
+      envFile: join(sys, 'etc-havn', 'havn.env'),
+      units: join(sys, 'etc-systemd-system'),
+      sysctl: join(sys, 'etc-sysctl.d', '60-havn-ptrace.conf'),
+      homeLink: join(sys, 'home-havn', 'havn'),
+    }
+    mkdirSync(extra.units, { recursive: true })
+    mkdirSync(dirname(extra.sysctl), { recursive: true })
+    Object.assign(h.paths, extra)
+    const HAVN = { uid: ME.uid, gid: ME.gid }
+    const fdChowns: Array<{ ino: number; uid: number; gid: number }> = []
+    h.deps.paths = h.paths
+    h.deps.lookup = (name: string) => (name === 'havn' ? HAVN : ME)
+    h.deps.fchown = (fd: number, uid: number, gid: number) => {
+      fdChowns.push({ ino: fstatSync(fd).ino, uid, gid })
+    }
+    return { h, target, fdChowns, HAVN }
+  }
+
+  it('puts the release into an empty /opt/havn and lays out data, owner links and settings', async () => {
+    const { h, target, fdChowns, HAVN } = provisionHarness()
+    const r = await root.provision(h.deps)
+    expect(r).toEqual({ version: '1.92.0' })
+
+    // Code from the release, the gog shim beside it, nothing left in staging or backups.
+    expect(readFileSync(join(target, 'VERSION'), 'utf-8').trim()).toBe('1.92.0')
+    expect(readFileSync(join(target, 'dist', 'src', 'index.js'), 'utf-8')).toContain('built 1.92.0')
+    expect(statSync(join(target, 'bin', 'gog')).mode & 0o777).toBe(0o755)
+    expect(readFileSync(join(target, 'bin', 'package.json'), 'utf-8')).toBe('{"type":"commonjs"}\n')
+    expect(existsSync(join(target, 'tests'))).toBe(false)
+    expect(readdirSync(h.paths.staging).filter((n) => n.startsWith('stage-'))).toEqual([])
+    expect(existsSync(h.paths.backups) ? readdirSync(h.paths.backups) : []).toEqual([])
+
+    // Every data folder, havn's, 0750, chowned through its own fd.
+    for (const d of DATA_DIRS) {
+      const st = lstatSync(join(target, d))
+      expect(st.isDirectory(), d).toBe(true)
+      expect(st.mode & 0o777, d).toBe(0o750)
+      expect(fdChowns.find((c) => c.ino === st.ino), d).toEqual({ ino: st.ino, uid: HAVN.uid, gid: HAVN.gid })
+    }
+    // Root's path chown never touches a data folder.
+    for (const d of DATA_DIRS) expect(h.chowns.some((p) => p === join(target, d) || p.startsWith(join(target, d) + sep)), d).toBe(false)
+
+    // Owner files are root's links into owner/, and .env points at /etc/havn.
+    for (const f of OWNER_FILES) expect(readlinkSync(join(target, f))).toBe(`owner/${f}`)
+    expect(readlinkSync(join(target, '.env'))).toBe(h.paths.envFile)
+    // havn.env is the import's to create: web setup refuses a box that already has one.
+    expect(existsSync(h.paths.envFile)).toBe(false)
+
+    // Root-owned settings and units, copied from the release.
+    for (const f of root.ETC_FILES) {
+      expect(readFileSync(join(h.paths.etc, f), 'utf-8')).toBe(readFileSync(join(REPO, 'deploy', 'root', f), 'utf-8'))
+      expect(statSync(join(h.paths.etc, f)).mode & 0o777).toBe(0o644)
+    }
+    for (const u of root.ROOT_UNITS) {
+      expect(readFileSync(join(h.paths.units, u), 'utf-8')).toBe(readFileSync(join(REPO, 'deploy', 'root', u), 'utf-8'))
+      expect(statSync(join(h.paths.units, u)).mode & 0o777).toBe(0o644)
+    }
+    expect(readFileSync(h.paths.sysctl, 'utf-8')).toBe('kernel.yama.ptrace_scope = 1\n')
+    expect(root.PTRACE_SYSCTL).toBe('kernel.yama.ptrace_scope = 1\n')
+
+    const cmds = h.calls.map((c) => [c.file, ...c.args].join(' '))
+    expect(cmds).toContain(`sysctl -q -p ${h.paths.sysctl}`)
+    expect(cmds).toContain('systemctl daemon-reload')
+    expect(cmds).toContain('systemctl enable havn-recover.service')
+    expect(cmds).toContain('systemctl enable --now havn-update.path')
+    expect(cmds.indexOf('systemctl daemon-reload')).toBeLessThan(cmds.indexOf('systemctl enable --now havn-update.path'))
+    // ~havn/havn is made by havn in its own home, never by root.
+    const ln = h.calls.find((c) => c.file === 'runuser' && c.args.includes('ln'))!
+    expect(ln.args.slice(0, 3)).toEqual(['-u', 'havn', '--'])
+    expect(ln.args.slice(-3)).toEqual(['-sT', target, h.paths.homeLink])
+    // The service is never started here: setup has not run.
+    expect(cmds.some((c) => /^systemctl (enable|start|restart).* havn(\.service)?$/.test(c))).toBe(false)
+  })
+
+  it('refuses a target that is not empty, before downloading anything', async () => {
+    const { h, target } = provisionHarness()
+    mkdirSync(target, { recursive: true })
+    writeFileSync(join(target, 'something'), 'x')
+    await expect(root.provision(h.deps)).rejects.toThrow(/not empty/)
+    expect(h.calls.find((c) => c.file === 'runuser')).toBeUndefined()
+    expect(readdirSync(target)).toEqual(['something'])
+  })
+
+  it('refuses when /opt/havn, staging and backups are not on one disk (renames between them)', async () => {
+    const { h, target } = provisionHarness()
+    h.deps.statDev = (p: string) => (p === h.paths.backups ? 2 : 1)
+    await expect(root.provision(h.deps)).rejects.toThrow(/one disk/)
+    expect(h.calls.find((c) => c.file === 'runuser')).toBeUndefined()
+    expect(readdirSync(target)).toEqual([])
+  })
+
+  it('a failed stage leaves the target empty', async () => {
+    const { h, target } = provisionHarness(fullRelease())
+    ;(h.deps as Record<string, unknown>).fetch = async () => new Response('Not Found', { status: 404 })
+    await expect(root.provision(h.deps)).rejects.toThrow(/not ready yet/)
+    expect(readdirSync(target)).toEqual([])
   })
 })

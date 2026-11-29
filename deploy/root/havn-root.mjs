@@ -1,7 +1,7 @@
 // havn-root: the root half of a locked Havn box (card #308).
 //
 // Installed root-owned at /usr/local/lib/havn/havn-root.mjs and run as
-//   /usr/bin/node /usr/local/lib/havn/havn-root.mjs update | import-env
+//   /usr/bin/node /usr/local/lib/havn/havn-root.mjs update | import-env | recover | provision
 // It is never run from the app tree, and it uses Node built-ins only: there is
 // no node_modules next to it, and it must not trust anything havn can write.
 //
@@ -21,9 +21,9 @@ import { createHash } from 'node:crypto'
 import {
   closeSync, constants as FS, fchmodSync, fchownSync, fstatSync, fsyncSync, lchownSync,
   linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync,
-  realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeSync,
+  realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeSync,
 } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 // ---------- Constants. Copied from src/hosted/layout.ts (this file cannot
@@ -94,7 +94,19 @@ export const DEFAULT_PATHS = {
   envFile: HAVN_ENV_FILE,
   setupImported: '/etc/havn/setup-imported',
   lock: '/run/havn-update/lock',
+  // Written by provision only.
+  etc: '/etc/havn',
+  units: '/etc/systemd/system',
+  sysctl: '/etc/sysctl.d/60-havn-ptrace.conf',
+  homeLink: '/home/havn/havn',
 }
+
+/** Root units from deploy/root that provision installs into /etc/systemd/system. */
+export const ROOT_UNITS = ['havn-update.path', 'havn-update.service', 'havn-recover.service']
+/** Root-owned settings from deploy/root that provision installs into /etc/havn. */
+export const ETC_FILES = ['gitconfig', 'ssh_config']
+/** Only a process's parent may ptrace it, so one tool cannot read another's memory. */
+export const PTRACE_SYSCTL = 'kernel.yama.ptrace_scope = 1\n'
 
 /** A failure with a reason plain enough to show the owner. */
 class Plain extends Error {
@@ -1353,6 +1365,146 @@ async function runLocked(deps, req, finish) {
   return final
 }
 
+// ---------- provision ----------
+
+/**
+ * Write a root-owned file whole: temp name in the same root-owned folder,
+ * mode set through the fd, then renamed over. Root creates it, so root owns it.
+ */
+function installRootFile(path, content, mode) {
+  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.tmp`)
+  unlinkQuiet(tmp)
+  try {
+    writeNoFollow(tmp, content, mode)
+    renameSync(tmp, path)
+  } catch (err) {
+    unlinkQuiet(tmp)
+    throw err
+  }
+}
+
+/** Updates rename between these three, which only works inside one filesystem. */
+function checkOneDisk(deps) {
+  const P = deps.paths
+  const dev = deps.statDev ?? ((p) => statSync(p).dev)
+  const devs = [P.root, P.staging, P.backups].map((p) => dev(p))
+  if (new Set(devs).size !== 1) {
+    throw new Plain(`${P.root}, ${P.staging} and ${P.backups} must be on one disk`, 'updates move code between them by renaming')
+  }
+}
+
+/**
+ * The data folders, havn's and 0750. Each is made by root inside the
+ * root-owned install (so nothing of havn's can be in the way), then handed
+ * over through its own fd: no path chown, nothing recursive.
+ */
+function makeDataDirs(target, deps) {
+  const havn = deps.lookup(APP_USER)
+  for (const d of DATA_DIRS) {
+    const p = join(target, d)
+    mkdirSync(p, { mode: 0o700 })
+    const fd = openSync(p, FS.O_RDONLY | FS.O_DIRECTORY | FS.O_NOFOLLOW)
+    try {
+      deps.fchown(fd, havn.uid, havn.gid)
+      fchmodSync(fd, 0o750)
+    } finally {
+      closeSync(fd)
+    }
+  }
+}
+
+/** A file from the installed release's deploy/root, which is root's by now. */
+function releaseFile(target, name) {
+  const text = readNoFollow(join(target, 'deploy', 'root', name), 64 * 1024, `the release has no deploy/root/${name}`)
+  if (text === null) throw new Plain(`the release has no deploy/root/${name}`)
+  return text
+}
+
+async function systemctl(args, deps) {
+  const r = await deps.run('systemctl', args, { env: baseEnv(), timeoutMs: 60_000 })
+  if (r.code !== 0) throw new Plain('the update units could not be turned on', `systemctl ${args.join(' ')}: ${r.stderr.slice(0, 300)}`)
+}
+
+/**
+ * First boot of a new box: the latest release into an empty /opt/havn, in
+ * the locked layout. stage and swap as for an update; then the havn-owned
+ * data folders, the owner-file links swap makes, /opt/havn/.env pointing at
+ * /etc/havn/havn.env, the root-owned git and ssh settings, the ptrace sysctl,
+ * and the update and recover units. havn.env itself is not created: setup's
+ * import does that, and web setup refuses a box that already has one. The
+ * service is not started either. Throws a plain reason on anything
+ * unexpected; a target that is not empty is refused before anything is
+ * downloaded.
+ */
+export async function provision(depsIn) {
+  const deps = resolveDeps(depsIn)
+  const release = takeLock(deps)
+  if (!release) throw new Plain('an update is running; provision is only for a new box')
+  try {
+    return await provisionLocked(deps)
+  } finally {
+    release()
+  }
+}
+
+async function provisionLocked(deps) {
+  const P = deps.paths
+  ensureDir(P.root, 0o755, deps)
+  const present = readdirSync(P.root)
+  if (present.length) throw new Plain(`${P.root} is not empty; provision is only for a new box`, present.slice(0, 3).join(', '))
+  ensureDir(P.staging, 0o755, deps)
+  ensureDir(P.backups, 0o700, deps)
+  checkOneDisk(deps)
+
+  let staged
+  try {
+    staged = await stage(deps)
+    // Nothing is moved out of an empty tree, so this folder only ever holds
+    // swap's record. Not named like an update backup: recover and prune leave it be.
+    const backupDir = join(P.backups, `provision-${deps.now()}`)
+    try {
+      swap(staged.dir, P.root, backupDir, deps)
+    } catch (err) {
+      if (exists(backupDir)) deps.restore(P.root, backupDir, deps)
+      throw err
+    }
+    if (heldCode(backupDir).length === 0) rmSync(backupDir, { recursive: true, force: true })
+  } finally {
+    try {
+      await stopBuildProcesses(deps)
+      removeStages(P.staging)
+    } catch (err) {
+      deps.log(`left the stage in place: ${err && err.message}`)
+    }
+  }
+
+  makeDataDirs(P.root, deps)
+  // The app reads .env from its own folder; the real file is root's.
+  symlinkSync(P.envFile, join(P.root, '.env'))
+
+  ensureDir(P.etc, 0o755, deps)
+  for (const f of ETC_FILES) installRootFile(join(P.etc, f), releaseFile(P.root, f), 0o644)
+
+  mkdirSync(dirname(P.sysctl), { recursive: true, mode: 0o755 })
+  installRootFile(P.sysctl, PTRACE_SYSCTL, 0o644)
+  const sc = await deps.run('sysctl', ['-q', '-p', P.sysctl], { env: baseEnv(), timeoutMs: 30_000 })
+  // The file applies at every boot; prove checks the live value.
+  if (sc.code !== 0) deps.log(`could not apply ${P.sysctl} now: ${sc.stderr.slice(0, 200)}`)
+
+  mkdirSync(P.units, { recursive: true, mode: 0o755 })
+  for (const u of ROOT_UNITS) installRootFile(join(P.units, u), releaseFile(P.root, u), 0o644)
+  await systemctl(['daemon-reload'], deps)
+  await systemctl(['enable', 'havn-recover.service'], deps)
+  await systemctl(['enable', '--now', 'havn-update.path'], deps)
+
+  // The old path still works for people and docs. havn makes it, in its own
+  // home, so root never writes into a havn-owned folder.
+  const ln = await deps.run('runuser', ['-u', APP_USER, '--', '/usr/bin/env', '-i', `PATH=${UNIT_PATH}`, `HOME=${APP_HOME}`, 'ln', '-sT', P.root, P.homeLink], { env: baseEnv(), timeoutMs: 30_000 })
+  if (ln.code !== 0) deps.log(`could not link ${P.homeLink} to ${P.root}: ${ln.stderr.slice(0, 200)}`)
+
+  return { version: staged.version }
+}
+
 // ---------- import-env ----------
 
 export const ALREADY_IMPORTED_NOTE = 'Setup settings were already imported; ignoring store/setup-env.'
@@ -1448,11 +1600,21 @@ async function main(argv) {
     else if (r.restored.length) process.stdout.write(`Put back an unfinished update: ${r.restored.join(', ')}\n`)
     return 0
   }
-  if (cmd === 'move' || cmd === 'provision') {
+  if (cmd === 'provision') {
+    try {
+      const r = await provision()
+      process.stdout.write(`Installed Havn ${r.version} in ${LOCKED_ROOT}.\n`)
+      return 0
+    } catch (err) {
+      process.stderr.write(`havn-root provision: ${err && err.message}\n`)
+      return 1
+    }
+  }
+  if (cmd === 'move') {
     process.stderr.write(`havn-root ${cmd}: not in this version yet\n`)
     return 2
   }
-  process.stderr.write('usage: havn-root.mjs update | import-env | recover | move\n')
+  process.stderr.write('usage: havn-root.mjs update | import-env | recover | provision | move\n')
   return 2
 }
 

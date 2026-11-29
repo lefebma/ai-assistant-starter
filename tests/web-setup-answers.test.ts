@@ -171,4 +171,10 @@ describe('setup edge', () => {
     expect(svc).toContain('ExecStart=/bin/systemctl enable --now havn.service')
     expect(svc).not.toContain('User=')
   })
+  it('imports setup settings through the root tool before the assistant starts (card #308)', () => {
+    const svc = buildHandoffService()
+    const pre = 'ExecStartPre=/usr/bin/node /usr/local/lib/havn/havn-root.mjs import-env'
+    expect(svc.split('\n').filter((l) => l === pre)).toHaveLength(1)
+    expect(svc.indexOf(pre)).toBeLessThan(svc.indexOf('ExecStart=/bin/systemctl enable --now havn.service'))
+  })
 })

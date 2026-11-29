@@ -5,8 +5,12 @@
 #
 # The generator fills every double-brace placeholder and refuses to emit
 # while any remains. Straight substitutions: HOST_NAME, TIMEZONE,
-# SSH_PUBLIC_KEY, GIT_REPO, GIT_REF, GIT_CLONE_URL, INSTALL_DIR, and
-# SYSTEMD_UNIT (the rendered deploy/havn.service.template).
+# SSH_PUBLIC_KEY, INSTALL_DIR (always /opt/havn), and SYSTEMD_UNIT (the
+# rendered deploy/havn.service.template).
+#
+# The box starts in the locked layout (card #308): the code in /opt/havn is
+# root's, built from the latest release as the havn-build user by the root
+# tool (deploy/root/havn-root.mjs), and only the data folders are havn's.
 #
 # Two are computed from whether a Tailscale auth key was provided — that is
 # the documented SSH toggle:
@@ -165,7 +169,7 @@ write_files:
       fi
 
       # No separate Claude CLI install on purpose: the engine ships inside
-      # the app via @anthropic-ai/claude-agent-sdk (npm ci below brings it),
+      # the app via @anthropic-ai/claude-agent-sdk (the release build brings it),
       # and a globally installed claude is a copy the assistant never calls.
 
       # --- SSH: only havn, only by key ------------------------------------
@@ -212,7 +216,7 @@ write_files:
       fi
       swapon --show || true
 
-      # --- Clone and build as the havn user -------------------------------
+      # --- Accounts ------------------------------------------------------
       # Switch users with runuser, not sudo. Hetzner's vendor-data sets a root
       # password and expires it (chpasswd: expire: true); sudo runs PAM's
       # account check on the *invoking* user, root, and refuses with "Account
@@ -223,21 +227,45 @@ write_files:
       chage -d "$(date +%F)" -M -1 -E -1 havn-admin
       # havn must never be able to write into the admin's home.
       chmod 0750 /home/havn-admin
-      # A deploy token, if one was given for a private fork, rides only in the
-      # clone URL; the remote is reset immediately after so it never persists
-      # in .git/config. The public repo clones anonymously.
-      runuser -u havn -- git clone --branch {{GIT_REF}} "{{GIT_CLONE_URL}}" {{INSTALL_DIR}}
-      runuser -u havn -- git -C {{INSTALL_DIR}} remote set-url origin "https://github.com/{{GIT_REPO}}.git"
-      runuser -u havn -- mkdir -p {{INSTALL_DIR}}/logs
-      runuser -u havn -- bash -lc 'cd {{INSTALL_DIR}} && npm ci --no-audit --no-fund && npm run build'
+      # The release is unpacked and built as havn-build, never as root or havn:
+      # no login, no home, and nothing it makes is used until root has taken
+      # it back and checked it.
+      id havn-build >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin havn-build
+
+      # --- Install the latest release, root-owned (card #308) -------------
+      # The root tool comes out of the release it installs: download both
+      # assets from the fixed latest-release URLs, check the sha256, and take
+      # only deploy/root/havn-root.mjs out of the archive. The sha256 catches a
+      # corrupt or cut-short download, not a tampered release.
+      REL=https://github.com/lefebma/ai-assistant-starter/releases/latest/download
+      BOOT=$(mktemp -d)
+      curl -fsSL "$REL/havn-src.tar.gz" -o "$BOOT/havn-src.tar.gz"
+      curl -fsSL "$REL/havn-src.tar.gz.sha256" -o "$BOOT/havn-src.tar.gz.sha256"
+      (cd "$BOOT" && sha256sum -c havn-src.tar.gz.sha256)
+      mkdir "$BOOT/x"
+      tar -xzf "$BOOT/havn-src.tar.gz" -C "$BOOT/x" --no-same-owner --no-same-permissions havn-src/deploy/root/havn-root.mjs
+      TOOL="$BOOT/x/havn-src/deploy/root/havn-root.mjs"
+      if [ -L "$TOOL" ] || [ ! -f "$TOOL" ]; then echo "havn-provision: the release has no plain havn-root.mjs"; exit 1; fi
+      install -d -m 0755 -o root -g root /usr/local/lib/havn
+      install -m 0644 -o root -g root "$TOOL" /usr/local/lib/havn/havn-root.mjs
+      rm -rf "$BOOT"
+      # Stage (download, check, build as havn-build) and swap into an empty
+      # {{INSTALL_DIR}}; then the havn-owned data folders, the owner-file and
+      # .env links, the root-owned git and ssh settings, the ptrace sysctl and
+      # the update and recover units. It fails loudly on anything unexpected.
+      node /usr/local/lib/havn/havn-root.mjs provision
+      # What it left, checked here so a gap shows in this log.
+      systemctl is-enabled --quiet havn-update.path havn-recover.service || { echo "havn-provision: the update units are not enabled"; exit 1; }
+      grep -qx 'kernel.yama.ptrace_scope = 1' /etc/sysctl.d/60-havn-ptrace.conf || { echo "havn-provision: the ptrace setting is missing"; exit 1; }
 
       # --- Browser for the Playwright tools -------------------------------
       # There is no Google Chrome here, so the tools drive Playwright's bundled
       # Chromium (scripts/playwright-mcp.ts picks it). Its system libraries go
-      # in as root; without them every launch dies with "Target page, context
-      # or browser has been closed" (havn-test, 2026-09-28). The browser itself
-      # downloads as havn, into ~havn/.cache/ms-playwright. Optional capability,
-      # so a failure warns instead of stopping provisioning.
+      # in as root, from the root-owned install; without them every launch
+      # dies with "Target page, context or browser has been closed" (havn-test,
+      # 2026-09-28). The browser itself downloads as havn, into
+      # ~havn/.cache/ms-playwright. Optional capability, so a failure warns
+      # instead of stopping provisioning.
       node {{INSTALL_DIR}}/node_modules/playwright-core/cli.js install-deps chromium || echo "WARNING: browser libraries failed to install; see docs/HOSTED-VPS.md > Browser automation"
       runuser -u havn -- bash -lc 'cd {{INSTALL_DIR}} && node node_modules/playwright-core/cli.js install chromium' || echo "WARNING: browser download failed; see docs/HOSTED-VPS.md > Browser automation"
 
@@ -265,7 +293,8 @@ write_files:
 
       # --- Service: registered but NOT started ----------------------------
       systemctl daemon-reload
-      # Deliberately no enable/start: .env and credentials do not exist yet.
+      # Deliberately no enable/start: /etc/havn/havn.env and credentials do
+      # not exist yet. The setup hand-off imports setup's settings and starts it.
 
       # --- Ready marker ---------------------------------------------------
       install -d /var/lib/havn
@@ -276,7 +305,8 @@ write_files:
       echo "Havn: provisioned, awaiting first-run setup."
       echo "  As the havn user:  cd {{INSTALL_DIR}} && npm run setup"
       echo "  Full finishing steps: docs/HOSTED-VPS.md in the repo."
-      echo "  When setup is done:  sudo systemctl enable --now havn"
+      echo "  When setup is done, as havn-admin:"
+      echo "    sudo node /usr/local/lib/havn/havn-root.mjs import-env && sudo systemctl enable --now havn"
       echo "  Root work (Caddy, Teams, apt): ssh in as havn-admin instead."
       echo ""
       MOTD

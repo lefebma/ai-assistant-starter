@@ -8,15 +8,17 @@
  *
  * Usage:
  *   npm run make-cloud-init -- --name havn-marina --timezone America/Toronto \
- *     --ssh-key ~/.ssh/id_ed25519.pub [--tailscale] [--repo owner/name] \
- *     [--ref main] [--install-dir /home/havn/havn] [--out path.yaml]
+ *     --ssh-key ~/.ssh/id_ed25519.pub [--tailscale] [--out path.yaml]
  *
  *   npm run make-cloud-init -- --config client.json   (flags override the file)
  *
  * Secrets come from the environment only — never from argv, where they would
  * land in shell history and `ps` output:
- *   GITHUB_DEPLOY_TOKEN   only for a private fork (read access); the public repo needs none
  *   TAILSCALE_AUTH_KEY    required only with --tailscale
+ *
+ * The box installs the latest release into /opt/havn (card #308), so --repo,
+ * --ref and --install-dir accept only their defaults, and GITHUB_DEPLOY_TOKEN
+ * is no longer used.
  *
  * The rendered file CONTAINS those secrets. It is written 0600 into
  * deploy/rendered/ (gitignored); delete it once the server exists.
@@ -47,14 +49,13 @@ Options:
   --ssh-key <value>      SSH public key line, or a path to the .pub file
   --tailscale            Bake Tailscale in (reads TAILSCALE_AUTH_KEY from env)
                          and keep inbound SSH closed
-  --repo <owner/name>    GitHub repo to deploy (default ${DEFAULT_GIT_REPO})
-  --ref <ref>            Branch or tag to deploy (default ${DEFAULT_GIT_REF})
-  --install-dir <path>   Install location on the box (default ${DEFAULT_INSTALL_DIR})
+  --repo <owner/name>    Only ${DEFAULT_GIT_REPO}: the box installs its latest release
+  --ref <ref>            Only ${DEFAULT_GIT_REF}: the box installs the latest release, not a branch
+  --install-dir <path>   Only ${DEFAULT_INSTALL_DIR}: the root tool and the unit use it
   --out <path>           Where to write the user-data
                          (default deploy/rendered/<host>.user-data.yaml)
 
 Environment (secrets never go in argv):
-  GITHUB_DEPLOY_TOKEN    only for a private fork; the public repo clones anonymously
   TAILSCALE_AUTH_KEY     required with --tailscale`
 
 interface CliOptions extends Partial<ClientSpec> {
@@ -115,8 +116,6 @@ function main(): void {
     process.exit(1)
   }
 
-  // Optional: the public repo clones without it. Set it only for a private fork.
-  const token = process.env.GITHUB_DEPLOY_TOKEN?.trim() || undefined
 
   let tailscaleAuthKey: string | undefined
   if (opts.tailscale) {
@@ -131,7 +130,6 @@ function main(): void {
     hostName: opts.hostName ?? '',
     timezone: opts.timezone ?? '',
     sshPublicKey: opts.sshPublicKey ?? '',
-    githubDeployToken: token,
     tailscaleAuthKey,
     gitRepo: opts.gitRepo,
     gitRef: opts.gitRef,
@@ -155,11 +153,10 @@ function main(): void {
   mkdirSync(dirname(outFile), { recursive: true })
   writeFileSync(outFile, rendered, { mode: 0o600 })
 
-  const secrets = [token && 'the deploy token', tailscaleAuthKey && 'the Tailscale key'].filter(Boolean)
   console.log(
-    secrets.length
-      ? `Wrote ${outFile} (0600 — it contains ${secrets.join(' and ')}).`
-      : `Wrote ${outFile} (0600). No deploy token given: the box clones the public repo anonymously.`
+    tailscaleAuthKey
+      ? `Wrote ${outFile} (0600; it contains the Tailscale key).`
+      : `Wrote ${outFile} (0600). The box installs the latest release; no credential is in the file.`
   )
   console.log(
     tailscaleAuthKey
