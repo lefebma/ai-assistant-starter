@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.92.0 - 2026-11-29
+
+- **Closed: the assistant's own code was something its tools could change (card #308).** On a hosted box the app lived in `/home/havn/havn`, owned by the user the assistant's tools run as. A tool could rewrite code or settings that root later ran or trusted. Hosted boxes now run from `/opt/havn`, which root owns and `havn` can only read.
+  - **Layout.** The data folders (`store`, `logs`, `workspace`, `projects` and the rest) and the owner's files (`PROFILE.md`, `PERSONALITY.md`, `CLAUDE.md`, `seed-jobs.json`, kept in `owner/` behind root-owned links) stay writable by `havn`. Settings live in `/etc/havn/havn.env`, which only root writes. Git and ssh settings for workspaces, the roles file and the `gog` shim are root-owned too.
+  - **Updates.** `/update` now asks root, which downloads the latest release, checks its sha256, builds it as a separate `havn-build` user, swaps it in with a backup in `/var/backups/havn`, and rolls back once if `havn` does not stay up. The bot reports the result from `/run/havn-update/status.json`. A crash mid-update is repaired at the next boot.
+  - **Settings.** A setting reaches `havn.env` only if it is on an allowlist; anything that changes what runs or where traffic goes (`NODE_OPTIONS`, `LD_*`, `*_BIN`, proxies, `GIT_*`) is refused. Operators set values with `sudo /usr/bin/node /usr/local/lib/havn/havn-root.mjs env-set KEY=VALUE`.
+  - **Operator scripts.** Every root command names an absolute root-owned path. `enable-setup` and `enable-teams` refuse a box still on `/home/havn/havn`. `split-admin` now needs `--ssh-key` and installs only that key. `enable-egress --prove` checks the new layout.
+  - **New boxes** install the latest release into `/opt/havn` from the start. The generator and `provision` refuse `--repo`, `--ref` and `--install-dir` unless they are the defaults, and the GitHub deploy token is no longer used.
+- **For boxes set up before this release,** once per box, one at a time, from your machine: `npm run split-admin -- <box> --ssh-key <your key>`, `npm run lock-box -- <box>`, make sure `npm run enable-egress -- <box> --prove` passes, then `npm run move-to-opt -- <box>`. Read what it prints (dropped settings, carried addresses, the roles summary; add `--keep-roles` to keep a `roles.json` you checked). `sudo havn-move-to-opt --undo` puts the old install back within two hours. A box not yet moved keeps working, `/update` included. See `docs/HOSTED-VPS.md`.
+- **Known limits,** also in the guide: the workspace `.git/config` check can lose a race to a tool rewriting it in a loop; first-boot provisioning runs the code it just built as root once; `$` is allowed in settings values.
+
 ## 1.91.2 - 2026-11-28
 
 - **Fixed: Google Docs, Sheets and Slides open in the Drive files panel.** They showed "Google Drive is not available right now" while PDFs and images opened fine. When it turns a Google file into a PDF, the Google tool saves it under a slightly different name than the one your assistant looked for, so the preview gave up and left a copy behind on the machine. Your assistant now finds the file either way and always deletes it afterwards (card #284).
