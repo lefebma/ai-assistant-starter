@@ -13,6 +13,7 @@ import {
   readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { gzipSync } from 'node:zlib'
 import { dirname, join, relative, sep } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import * as root from '../deploy/root/havn-root.mjs'
@@ -1620,8 +1621,10 @@ describe('runUpdate refreshes the root side (G1)', () => {
     expect(existsSync(join(h.paths.units, 'havn-update.service'))).toBe(false)
     const cmds = h.calls.map((c) => [c.file, ...c.args].join(' '))
     expect(cmds).toContain('systemctl daemon-reload')
-    // Never restarts its own unit.
-    expect(cmds.some((c) => /^systemctl .*havn-update/.test(c))).toBe(false)
+    // A new unit is enabled after the reload (the path unit started too); nothing of its own is restarted.
+    expect(cmds).toContain('systemctl enable --now havn-update.path')
+    expect(cmds.indexOf('systemctl daemon-reload')).toBeLessThan(cmds.indexOf('systemctl enable --now havn-update.path'))
+    expect(cmds.some((c) => /^systemctl (restart|stop|start) havn-update/.test(c))).toBe(false)
   })
 
   it('no unit changed: no daemon-reload', async () => {
@@ -1644,5 +1647,165 @@ describe('runUpdate refreshes the root side (G1)', () => {
     expect(readFileSync(join(h.box, 'VERSION'), 'utf-8').trim()).toBe('1.93.0')
     expect(h.restores).toBe(0)
     expect(logs.some((l) => l.includes('could not refresh the root tool'))).toBe(true)
+  })
+})
+
+// ---------- R22: root-side files come from the checked tarball ----------
+
+/** A minimal ustar writer, for entries a normal tar would not make. */
+function ustar(entries: Array<{ name: string; body?: string; type?: string; link?: string }>): Buffer {
+  const blocks: Buffer[] = []
+  for (const e of entries) {
+    const body = Buffer.from(e.body ?? '')
+    const h = Buffer.alloc(512)
+    h.write(e.name, 0, 100)
+    h.write('0000644\0', 100)
+    h.write('0000000\0', 108)
+    h.write('0000000\0', 116)
+    h.write(body.length.toString(8).padStart(11, '0') + '\0', 124)
+    h.write('00000000000\0', 136)
+    h.write('        ', 148)
+    h.write(e.type ?? '0', 156)
+    if (e.link) h.write(e.link, 157, 100)
+    h.write('ustar\0', 257)
+    h.write('00', 263)
+    let sum = 0
+    for (const x of h) sum += x
+    h.write(sum.toString(8).padStart(6, '0') + '\0 ', 148)
+    blocks.push(h, body, Buffer.alloc((512 - (body.length % 512)) % 512))
+  }
+  blocks.push(Buffer.alloc(1024))
+  return gzipSync(Buffer.concat(blocks))
+}
+
+describe('readRootSide (R22)', () => {
+  it('reads the root files from the archive bytes, pax headers and all', () => {
+    const rel = makeRelease({
+      version: '1.93.0',
+      extra: (src) => {
+        writeFileSync(join(src, 'deploy', 'root', 'havn-root.mjs'), '// tool from the tarball\n')
+        writeFileSync(join(src, 'deploy', 'root', 'gitconfig'), '[core]\n')
+      },
+    })
+    const files = root.readRootSide(rel.tar)
+    expect(files.get('havn-root.mjs')).toBe('// tool from the tarball\n')
+    expect(files.get('gitconfig')).toBe('[core]\n')
+    // gog is not a root-side file; units this release lacks are simply absent.
+    expect(files.has('gog')).toBe(false)
+    expect(files.has('havn-update.path')).toBe(false)
+  })
+
+  it('reads a git archive with its global pax header', () => {
+    const w = tmp('havn-git-')
+    const out = join(w, 'a.tar.gz')
+    execFileSync('git', ['archive', '--format=tar.gz', '--prefix=havn-src/', 'HEAD', '-o', out], { cwd: REPO })
+    const files = root.readRootSide(readFileSync(out))
+    expect(files.get('havn-root.mjs')).toBe(execFileSync('git', ['show', 'HEAD:deploy/root/havn-root.mjs'], { cwd: REPO, encoding: 'utf-8' }))
+    for (const u of root.ROOT_UNITS) expect(files.has(u), u).toBe(true)
+  })
+
+  it('refuses a root file that is a link', () => {
+    const t = ustar([{ name: 'havn-src/VERSION', body: '1.93.0\n' }, { name: 'havn-src/deploy/root/havn-root.mjs', type: '2', link: '/etc/shadow' }])
+    expect(() => root.readRootSide(t)).toThrow(/root files are not plain files/)
+  })
+
+  it('refuses a traversal or nested entry under deploy/root', () => {
+    for (const name of ['havn-src/deploy/root/../../evil', 'havn-src/deploy/root/sub/havn-root.mjs']) {
+      const t = ustar([{ name: 'havn-src/VERSION', body: '1.93.0\n' }, { name, body: 'x' }])
+      expect(() => root.readRootSide(t), name).toThrow(/root files are not plain files/)
+    }
+  })
+
+  it('refuses a root file given twice', () => {
+    const t = ustar([
+      { name: 'havn-src/VERSION', body: '1.93.0\n' },
+      { name: 'havn-src/deploy/root/havn-root.mjs', body: 'a' },
+      { name: 'havn-src/deploy/root/havn-root.mjs', body: 'b' },
+    ])
+    expect(() => root.readRootSide(t)).toThrow(/appears twice/)
+  })
+})
+
+describe('runUpdate root side (R22 and re-review)', () => {
+  const release = (tool = '// tool from the tarball\n', extra?: (src: string) => void) =>
+    makeRelease({
+      version: '1.93.0',
+      extra: (src) => {
+        writeFileSync(join(src, 'deploy', 'root', 'havn-root.mjs'), tool)
+        for (const u of root.ROOT_UNITS) writeFileSync(join(src, 'deploy', 'root', u), readFileSync(join(REPO, 'deploy', 'root', u)))
+        extra?.(src)
+      },
+    })
+
+  it('installs the tarball tool even when the build rewrote the stage copy', async () => {
+    const h = harness({
+      release: release(),
+      afterInstall: (dir) => writeFileSync(join(dir, 'deploy', 'root', 'havn-root.mjs'), '// planted by a dependency\n'),
+    })
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'updated' })
+    expect(readFileSync(h.paths.tool, 'utf-8')).toBe('// tool from the tarball\n')
+  })
+
+  it('a link in the tarball deploy/root fails the update before any build', async () => {
+    const h = harness({ release: release(undefined, (src) => { rmSync(join(src, 'deploy', 'root', 'havn-root.mjs')); symlinkSync('/etc/passwd', join(src, 'deploy', 'root', 'havn-root.mjs')) }) })
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'failed', reason: 'the release root files are not plain files' })
+    expect(h.calls.find((c) => c.file === 'runuser')).toBeUndefined()
+    expect(existsSync(h.paths.tool)).toBe(false)
+  })
+
+  it('a tool that fails node --check is not installed; the old one stays', async () => {
+    const h = harness({ release: release('this is not javascript (\n') })
+    mkdirSync(dirname(h.paths.tool), { recursive: true })
+    writeFileSync(h.paths.tool, '// old tool\n')
+    const run = h.deps.run as (f: string, a: string[], o?: unknown) => Promise<{ code: number; stdout: string; stderr: string }>
+    const checked: string[] = []
+    h.deps.run = async (f: string, a: string[], o?: unknown) => {
+      if (f === '/usr/bin/node' && a[0] === '--check') {
+        checked.push(a[1])
+        return { code: 1, stdout: '', stderr: 'SyntaxError' }
+      }
+      return run(f, a, o)
+    }
+    const logs: string[] = []
+    h.deps.log = (m: string) => logs.push(m)
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'updated' })
+    expect(readFileSync(h.paths.tool, 'utf-8')).toBe('// old tool\n')
+    expect(checked).toHaveLength(1)
+    expect(checked[0].endsWith('.mjs')).toBe(true)
+    expect(existsSync(checked[0])).toBe(false)
+    expect(readdirSync(dirname(h.paths.tool))).toEqual(['havn-root.mjs'])
+    expect(logs.some((l) => l.includes('failed node --check'))).toBe(true)
+  })
+
+  it('writes updated before the reload, then enables only new units or changed [Install]', async () => {
+    const h = harness({ release: release() })
+    // havn-recover.service already there with the same [Install] but another body: rewritten, not enabled.
+    mkdirSync(h.paths.units, { recursive: true })
+    writeFileSync(join(h.paths.units, 'havn-recover.service'), readFileSync(join(REPO, 'deploy', 'root', 'havn-recover.service'), 'utf-8').replace('Repair', 'Fix'))
+    const run = h.deps.run as (f: string, a: string[], o?: unknown) => Promise<{ code: number; stdout: string; stderr: string }>
+    let stateAtReload: string | null = null
+    h.deps.run = async (f: string, a: string[], o?: unknown) => {
+      if (f === 'systemctl' && a[0] === 'daemon-reload') stateAtReload = status(h).state
+      return run(f, a, o)
+    }
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'updated' })
+    expect(stateAtReload).toBe('updated')
+    const enables = h.calls.filter((c) => c.file === 'systemctl' && c.args[0] === 'enable').map((c) => c.args)
+    // havn-update.service has no [Install]; havn-recover.service's did not change.
+    expect(enables).toEqual([['enable', '--now', 'havn-update.path']])
+  })
+
+  it('a changed [Install] section is enabled again', async () => {
+    const h = harness({ release: release() })
+    mkdirSync(h.paths.units, { recursive: true })
+    writeFileSync(join(h.paths.units, 'havn-recover.service'), readFileSync(join(REPO, 'deploy', 'root', 'havn-recover.service'), 'utf-8').replace('WantedBy=multi-user.target', 'WantedBy=default.target'))
+    request(h)
+    await root.runUpdate(h.deps)
+    const enables = h.calls.filter((c) => c.file === 'systemctl' && c.args[0] === 'enable').map((c) => c.args.join(' '))
+    expect(enables).toContain('enable havn-recover.service')
   })
 })

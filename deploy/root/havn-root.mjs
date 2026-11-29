@@ -18,6 +18,7 @@
 
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { gunzipSync } from 'node:zlib'
 import {
   closeSync, constants as FS, fchmodSync, fchownSync, fstatSync, fsyncSync, lchownSync,
   linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync,
@@ -845,6 +846,88 @@ function removeStages(staging) {
   for (const n of names) if (n.startsWith('stage-')) rmSync(join(staging, n), { recursive: true, force: true })
 }
 
+/** Every file root installs outside the app tree, from deploy/root. */
+const ROOT_SIDE_FILES = () => [TOOL_FILE, ...ROOT_UNITS, ...ETC_FILES]
+const PLAIN_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/
+const MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
+
+const tarString = (b, off, len) => {
+  const end = b.indexOf(0, off)
+  return b.toString('utf-8', off, end === -1 || end > off + len ? off + len : end)
+}
+const tarOctal = (b, off, len) => {
+  const t = tarString(b, off, len).trim()
+  if (!/^[0-7]*$/.test(t)) throw new Plain('the release could not be unpacked', 'bad tar header')
+  return t ? parseInt(t, 8) : 0
+}
+
+/** The `path` record of a pax extended header, or null. */
+function paxPath(body) {
+  let at = 0
+  while (at < body.length) {
+    const sp = body.indexOf(0x20, at)
+    if (sp === -1) break
+    const len = Number(body.toString('utf-8', at, sp))
+    if (!Number.isInteger(len) || len <= 0) break
+    const rec = body.toString('utf-8', sp + 1, at + len - 1)
+    if (rec.startsWith('path=')) return rec.slice(5)
+    at += len
+  }
+  return null
+}
+
+/**
+ * Root-side files straight from the checked archive bytes (ruling R22), read
+ * in memory: nothing is unpacked to disk and no tree is read, so no build step
+ * (an npm lifecycle script included) can change what root later installs as
+ * the root tool or a root unit. Any deploy/root entry that is not a plain
+ * name, a named file that is not a regular file, or a name given twice is
+ * refused. Returns name -> content for the files the release ships.
+ */
+export function readRootSide(tarGz) {
+  const bad = (detail) => new Plain('the release root files are not plain files', detail)
+  let b
+  try {
+    b = gunzipSync(tarGz, { maxOutputLength: MAX_UNPACKED_BYTES })
+  } catch (err) {
+    throw new Plain('the release could not be unpacked', String(err && err.message))
+  }
+  const want = new Set(ROOT_SIDE_FILES())
+  const out = new Map()
+  let prefix = null
+  let longName = null
+  for (let off = 0; off + 512 <= b.length;) {
+    const h = b.subarray(off, off + 512)
+    if (h.every((x) => x === 0)) break
+    const size = tarOctal(h, 124, 12)
+    const type = String.fromCharCode(h[156] || 0x30)
+    const bodyAt = off + 512
+    if (bodyAt + size > b.length) throw new Plain('the release could not be unpacked', 'truncated archive')
+    const body = b.subarray(bodyAt, bodyAt + size)
+    off = bodyAt + Math.ceil(size / 512) * 512
+    if (type === 'g') continue
+    if (type === 'x' || type === 'L') {
+      longName = type === 'x' ? paxPath(body) : tarString(body, 0, body.length)
+      continue
+    }
+    const pre = tarString(h, 345, 155)
+    const name = longName ?? (pre ? `${pre}/${tarString(h, 0, 100)}` : tarString(h, 0, 100))
+    longName = null
+    if (prefix === null) prefix = name.split('/')[0]
+    const m = /^([^/]*)\/deploy\/root\/(.*)$/.exec(name)
+    if (!m) continue
+    const rest = m[2].replace(/\/$/, '')
+    if (rest === '') continue
+    if (m[1] !== prefix || !PLAIN_NAME.test(rest)) throw bad(name)
+    if (!want.has(rest)) continue
+    if (type !== '0' && type !== '\0') throw bad(`${name} is not a regular file`)
+    if (out.has(rest)) throw bad(`${name} appears twice`)
+    if (size > ROOT_FILE_MAX) throw bad(`${name} is too large`)
+    out.set(rest, body.toString('utf-8'))
+  }
+  return out
+}
+
 /**
  * Download, check, unpack and build the latest release in
  * /var/lib/havn-update/stage-<version>. Returns a root-owned tree with no
@@ -883,6 +966,8 @@ export async function stage(depsIn) {
   if (got !== want) throw new Plain('checksum mismatch', `${got} != ${want}`)
   const archive = join(dl, 'havn-src.tar.gz')
   writeNoFollow(archive, tar, 0o644)
+  // Before any havn-build step, from the bytes that just passed the check.
+  const rootFiles = readRootSide(tar)
 
   const incoming = join(S, 'stage-incoming')
   mkdirSync(incoming, { mode: 0o755 })
@@ -917,7 +1002,7 @@ export async function stage(depsIn) {
     throw new Plain('the new release could not be built', mcp.stderr.slice(-300))
   }
   await takeBack(dir, deps)
-  return { dir, version }
+  return { dir, version, rootFiles }
 }
 
 // ---------- Swap and restore ----------
@@ -1218,18 +1303,16 @@ async function postUpdate(target, deps, signal) {
  * process keeps the code it loaded; havn-update.service is never restarted
  * from inside itself.
  */
-async function refreshRootSide(deps) {
+async function refreshRootSide(rootFiles, deps) {
   try {
-    const c = syncRootFiles(deps.paths.root, deps)
+    const c = await syncRootFiles(rootFiles, deps)
     if (c.tool || c.units.length || c.etc.length) {
       deps.log(`root side refreshed:${c.tool ? ' havn-root.mjs' : ''}${[...c.units, ...c.etc].map((n) => ` ${n}`).join('')}`)
     }
-    if (c.units.length) {
-      const r = await deps.run('systemctl', ['daemon-reload'], { env: baseEnv(), timeoutMs: 60_000 })
-      if (r.code !== 0) deps.log(`daemon-reload after the refresh failed: ${r.stderr.slice(0, 200)}`)
-    }
+    return c
   } catch (err) {
     deps.log(`could not refresh the root tool and units; the next update tries again: ${err && err.message}`)
+    return null
   }
 }
 
@@ -1294,6 +1377,7 @@ async function runLocked(deps, req, finish) {
   let wentBack = false
   let stopRequested = false
   let restoreFailed = false
+  let unitChanges = null
   const stopper = new AbortController()
   const onStop = () => { stopRequested = true; stopper.abort(); deps.log('asked to stop; finishing safely first') }
   let listening = false
@@ -1361,7 +1445,7 @@ async function runLocked(deps, req, finish) {
             if (stopRequested) {
               final = await goBack('failed', 'the update was stopped')
             } else if (await restartHealthy(deps, HEALTH_NEED_MS, HEALTH_GIVE_UP_MS, () => stopRequested)) {
-              await refreshRootSide(deps)
+              unitChanges = await refreshRootSide(staged.rootFiles, deps)
               final = { state: 'updated', from, to }
               pruneBackups(P.backups, KEEP_BACKUPS, deps)
             } else {
@@ -1386,6 +1470,10 @@ async function runLocked(deps, req, finish) {
     }
     try { writeNoFollow(stampPath, `${deps.now()}\n`, 0o644) } catch (err) { deps.log(`could not stamp the run: ${err && err.message}`) }
     writeStatus(final, P.status)
+    // After the status: a reload can apply a changed limit to this very run.
+    if (unitChanges) {
+      try { await applyUnitChanges(unitChanges, deps) } catch (err) { deps.log(`applying unit changes failed: ${err && err.message}`) }
+    }
     if (listening) {
       deps.signals.off('SIGTERM', onStop)
       deps.signals.off('SIGINT', onStop)
@@ -1449,32 +1537,81 @@ function currentContent(path) {
   try { return readNoFollow(path, ROOT_FILE_MAX, 'current') } catch { return null }
 }
 
+/** The [Install] section of a unit, or '' (none, or no unit). */
+function installSection(text) {
+  if (!text) return ''
+  const m = /^\[Install\][^\n]*\n([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(text)
+  return m ? m[1].trim() : ''
+}
+
 /**
  * Bring the root tool, the root units and the /etc/havn settings in line with
- * the installed release's deploy/root (root's by now): each is written, root
- * 0644 by temp file and rename, only when its content differs. With
- * `required`, a file the release lacks is an error (provision); without, it is
- * skipped (an update from a release that does not ship it). Returns what
- * changed. Never restarts anything.
+ * the release: `files` is what readRootSide took from the checked archive,
+ * never anything on disk the build touched (ruling R22). Each is written,
+ * root 0644 by temp file and rename, only when its content differs. A new
+ * root tool must first pass `node --check`, or the old one stays. With
+ * `required`, a file the release lacks is an error (provision); without, it
+ * is skipped. Returns what changed and which units need enabling (new, or
+ * their [Install] section changed). Never reloads or restarts anything.
  */
-export function syncRootFiles(target, deps, required = false) {
+export async function syncRootFiles(files, deps, required = false) {
   const P = deps.paths
-  const changed = { tool: false, units: [], etc: [] }
-  const put = (name, to) => {
-    const text = readNoFollow(join(target, 'deploy', 'root', name), ROOT_FILE_MAX, `the release has no deploy/root/${name}`)
-    if (text === null) {
-      if (required) throw new Plain(`the release has no deploy/root/${name}`)
-      return false
-    }
-    if (currentContent(to) === text) return false
-    mkdirSync(dirname(to), { recursive: true, mode: 0o755 })
-    installRootFile(to, text, 0o644)
-    return true
+  const changed = { tool: false, units: [], etc: [], enable: [] }
+  const get = (name) => {
+    const text = files.get(name)
+    if (text === undefined && required) throw new Plain(`the release has no deploy/root/${name}`)
+    return text
   }
-  changed.tool = put(TOOL_FILE, P.tool)
-  for (const u of ROOT_UNITS) if (put(u, join(P.units, u))) changed.units.push(u)
-  for (const f of ETC_FILES) if (put(f, join(P.etc, f))) changed.etc.push(f)
+  const differs = (text, to) => text !== undefined && currentContent(to) !== text
+
+  const tool = get(TOOL_FILE)
+  if (differs(tool, P.tool)) {
+    mkdirSync(dirname(P.tool), { recursive: true, mode: 0o755 })
+    // .mjs, so node checks it as the module it is.
+    const tmp = join(dirname(P.tool), `.havn-root.${process.pid}.check.mjs`)
+    unlinkQuiet(tmp)
+    writeNoFollow(tmp, tool, 0o644)
+    const r = await deps.run('/usr/bin/node', ['--check', tmp], { env: baseEnv(), timeoutMs: 60_000 })
+    if (r.code === 0) {
+      renameSync(tmp, P.tool)
+      changed.tool = true
+    } else {
+      unlinkQuiet(tmp)
+      deps.log(`the new havn-root.mjs failed node --check; keeping the old one: ${r.stderr.slice(0, 200)}`)
+    }
+  }
+  for (const u of ROOT_UNITS) {
+    const text = get(u)
+    const to = join(P.units, u)
+    if (!differs(text, to)) continue
+    const old = currentContent(to)
+    mkdirSync(P.units, { recursive: true, mode: 0o755 })
+    installRootFile(to, text, 0o644)
+    changed.units.push(u)
+    const inst = installSection(text)
+    if (inst && (old === null || installSection(old) !== inst)) changed.enable.push(u)
+  }
+  for (const f of ETC_FILES) {
+    const text = get(f)
+    const to = join(P.etc, f)
+    if (!differs(text, to)) continue
+    mkdirSync(P.etc, { recursive: true, mode: 0o755 })
+    installRootFile(to, text, 0o644)
+    changed.etc.push(f)
+  }
   return changed
+}
+
+/** daemon-reload, then enable the units that need it (the path unit also started). */
+async function applyUnitChanges(c, deps) {
+  if (!c.units.length) return
+  const reload = await deps.run('systemctl', ['daemon-reload'], { env: baseEnv(), timeoutMs: 60_000 })
+  if (reload.code !== 0) deps.log(`daemon-reload after the refresh failed: ${reload.stderr.slice(0, 200)}`)
+  for (const u of c.enable) {
+    const args = u.endsWith('.path') ? ['enable', '--now', u] : ['enable', u]
+    const r = await deps.run('systemctl', args, { env: baseEnv(), timeoutMs: 60_000 })
+    if (r.code !== 0) deps.log(`systemctl ${args.join(' ')} failed: ${r.stderr.slice(0, 200)}`)
+  }
 }
 
 async function systemctl(args, deps) {
@@ -1515,19 +1652,8 @@ async function provisionLocked(deps) {
   ensureDir(P.backups, 0o700, deps)
   checkOneDisk(deps)
 
-  let staged
   try {
-    staged = await stage(deps)
-    // Nothing is moved out of an empty tree, so this folder only ever holds
-    // swap's record. Not named like an update backup: recover and prune leave it be.
-    const backupDir = join(P.backups, `provision-${deps.now()}`)
-    try {
-      swap(staged.dir, P.root, backupDir, deps)
-    } catch (err) {
-      if (exists(backupDir)) deps.restore(P.root, backupDir, deps)
-      throw err
-    }
-    if (heldCode(backupDir).length === 0) rmSync(backupDir, { recursive: true, force: true })
+    return await provisionStaged(deps)
   } finally {
     try {
       await stopBuildProcesses(deps)
@@ -1536,6 +1662,21 @@ async function provisionLocked(deps) {
       deps.log(`left the stage in place: ${err && err.message}`)
     }
   }
+}
+
+async function provisionStaged(deps) {
+  const P = deps.paths
+  const staged = await stage(deps)
+  // Nothing is moved out of an empty tree, so this folder only ever holds
+  // swap's record. Not named like an update backup: recover and prune leave it be.
+  const backupDir = join(P.backups, `provision-${deps.now()}`)
+  try {
+    swap(staged.dir, P.root, backupDir, deps)
+  } catch (err) {
+    if (exists(backupDir)) deps.restore(P.root, backupDir, deps)
+    throw err
+  }
+  if (heldCode(backupDir).length === 0) rmSync(backupDir, { recursive: true, force: true })
 
   makeDataDirs(P.root, deps)
   // The app reads .env from its own folder; the real file is root's.
@@ -1543,7 +1684,7 @@ async function provisionLocked(deps) {
 
   ensureDir(P.etc, 0o755, deps)
   // The tool too: the bootstrap copy may be a release older than the one staged.
-  syncRootFiles(P.root, deps, true)
+  await syncRootFiles(staged.rootFiles, deps, true)
 
   mkdirSync(dirname(P.sysctl), { recursive: true, mode: 0o755 })
   installRootFile(P.sysctl, PTRACE_SYSCTL, 0o644)

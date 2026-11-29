@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { answersFromWeb, InputError, lookUpCity, parseEngine, parseTimezone, provisionalProfile, validName } from '../src/setup/web/answers.js'
 import type { Fetch } from '../src/setup/web/telegram.js'
 import { PERSONALITY_PRESETS } from '../src/setup/wizard.js'
@@ -166,13 +168,13 @@ describe('setup edge', () => {
   })
   it('hands off through a root path unit watching the marker, not sudo', () => {
     expect(buildHandoffPath('/home/havn/havn')).toContain('PathExists=/home/havn/havn/store/setup-finished')
-    const svc = buildHandoffService('/home/havn/havn')
+    const svc = buildHandoffService('/home/havn/havn', false)
     expect(svc).toContain('ExecStart=/bin/systemctl disable --now havn-setup.service havn-setup-done.path')
     expect(svc).toContain('ExecStart=/bin/systemctl enable --now havn.service')
     expect(svc).not.toContain('User=')
   })
   it('leaves the old-layout hand-off exactly as it was: no root tool there', () => {
-    expect(buildHandoffService('/home/havn/havn')).toBe(
+    expect(buildHandoffService('/home/havn/havn', false)).toBe(
       [
         '# Written by scripts/hosted/enable-setup.ts. Retires web setup and starts',
         '# the assistant. Runs as root, triggered only by havn-setup-done.path.',
@@ -186,12 +188,21 @@ describe('setup edge', () => {
         '',
       ].join('\n')
     )
-    expect(() => buildHandoffService('/opt/havn; rm -rf /')).toThrow()
+    expect(() => buildHandoffService('/opt/havn; rm -rf /', true)).toThrow()
   })
   it('imports setup settings through the root tool before the assistant starts (card #308)', () => {
-    const svc = buildHandoffService('/opt/havn')
+    const svc = buildHandoffService('/opt/havn', true)
     const pre = 'ExecStartPre=/usr/bin/node /usr/local/lib/havn/havn-root.mjs import-env'
     expect(svc.split('\n').filter((l) => l === pre)).toHaveLength(1)
     expect(svc.indexOf(pre)).toBeLessThan(svc.indexOf('ExecStart=/bin/systemctl enable --now havn.service'))
+  })
+  it('a new box run through ~havn/havn still gets the import: the layout decides, not the path', () => {
+    const pre = 'ExecStartPre=/usr/bin/node /usr/local/lib/havn/havn-root.mjs import-env'
+    expect(buildHandoffService('/home/havn/havn', true)).toContain(pre)
+    expect(buildHandoffService('/opt/havn', false)).not.toContain(pre)
+    // enable-setup asks its own install, which is root-owned /opt/havn on a new box.
+    const src = readFileSync(join(__dirname, '..', 'scripts', 'hosted', 'enable-setup.ts'), 'utf-8')
+    expect(src).toContain('buildHandoffService(INSTALL_DIR, onLockedLayout())')
+    expect(src).toContain("import { onLockedLayout } from '../../src/hosted/layout.js'")
   })
 })

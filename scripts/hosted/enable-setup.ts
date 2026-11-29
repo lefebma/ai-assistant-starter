@@ -27,6 +27,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { ACCESS_LOG_PATH, buildCaddyfile, isValidHostname } from '../../src/deploy/teams-edge.js'
+import { onLockedLayout } from '../../src/hosted/layout.js'
 import {
   buildHandoffPath,
   buildHandoffService,
@@ -106,7 +107,7 @@ function main(): void {
   run('chown', ['havn:havn', `${INSTALL_DIR}/logs`])
   writeFileSync(SETUP_UNIT_PATH, buildSetupUnit(INSTALL_DIR))
   writeFileSync(`/etc/systemd/system/${HANDOFF_PATH_UNIT}`, buildHandoffPath(INSTALL_DIR))
-  writeFileSync(`/etc/systemd/system/${HANDOFF_SERVICE_UNIT}`, buildHandoffService(INSTALL_DIR))
+  writeFileSync(`/etc/systemd/system/${HANDOFF_SERVICE_UNIT}`, buildHandoffService(INSTALL_DIR, onLockedLayout()))
   run('systemctl', ['daemon-reload'])
   // A marker left from an earlier attempt would fire the handoff at once.
   rmSync(`${INSTALL_DIR}/${SETUP_FINISHED_MARKER}`, { force: true })

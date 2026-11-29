@@ -76,10 +76,11 @@ export function buildHandoffPath(installDir: string): string {
   ].join('\n')
 }
 
-/** The locked layout's install dir (card #308); src/hosted/layout.ts has the same value. */
-const LOCKED_INSTALL_DIR = '/opt/havn'
-
-export function buildHandoffService(installDir: string): string {
+/**
+ * `locked` is the caller's onLockedLayout(), decided from its own root-owned
+ * install, never from where installDir (possibly havn's ~/havn link) points.
+ */
+export function buildHandoffService(installDir: string, locked: boolean): string {
   checkDir(installDir)
   return [
     '# Written by scripts/hosted/enable-setup.ts. Retires web setup and starts',
@@ -95,7 +96,7 @@ export function buildHandoffService(installDir: string): string {
     // starts on settings that were refused. Nothing to import is not a
     // failure. An old-layout box has no root tool and its setup writes .env
     // itself, so its hand-off is unchanged.
-    ...(installDir === LOCKED_INSTALL_DIR ? [`ExecStartPre=/usr/bin/node ${ROOT_TOOL} import-env`] : []),
+    ...(locked ? [`ExecStartPre=/usr/bin/node ${ROOT_TOOL} import-env`] : []),
     `ExecStart=/bin/systemctl disable --now ${SETUP_UNIT_NAME}.service ${HANDOFF_PATH_UNIT}`,
     'ExecStart=/bin/systemctl enable --now havn.service',
     '',
