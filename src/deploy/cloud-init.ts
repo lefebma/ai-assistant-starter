@@ -38,7 +38,8 @@ export const DEFAULT_INSTALL_DIR = '/opt/havn'
 /**
  * The root tool's bootstrap, as bash: `fetch_root_tool` downloads both assets
  * of the latest release, checks the sha256, and installs only
- * deploy/root/havn-root.mjs (root 0644) in /usr/local/lib/havn. Returns 75 for
+ * deploy/root/havn-root.mjs and the release's VERSION beside it (root 0644)
+ * in /usr/local/lib/havn; move checks it builds that same release. Returns 75 for
  * a download or checksum failure (a release still being published), 1 for
  * anything else. One text for both callers: cloud-init's provision.sh (new
  * boxes) and move-to-opt (existing boxes). No blank lines, so it can be
@@ -52,11 +53,13 @@ fetch_root_tool() {
   curl -fsSL "$TAR.sha256" -o "$boot/havn-src.tar.gz.sha256" || { rm -rf "$boot"; return 75; }
   (cd "$boot" && sha256sum -c havn-src.tar.gz.sha256) || { rm -rf "$boot"; return 75; }
   mkdir "$boot/x"
-  tar -xzf "$boot/havn-src.tar.gz" -C "$boot/x" --no-same-owner --no-same-permissions havn-src/deploy/root/havn-root.mjs || { rm -rf "$boot"; return 1; }
+  tar -xzf "$boot/havn-src.tar.gz" -C "$boot/x" --no-same-owner --no-same-permissions havn-src/deploy/root/havn-root.mjs havn-src/VERSION || { rm -rf "$boot"; return 1; }
   tool="$boot/x/havn-src/deploy/root/havn-root.mjs"
-  if [ -L "$tool" ] || [ ! -f "$tool" ]; then echo "havn-root bootstrap: the release has no plain havn-root.mjs"; rm -rf "$boot"; return 1; fi
+  ver="$boot/x/havn-src/VERSION"
+  if [ -L "$tool" ] || [ ! -f "$tool" ] || [ -L "$ver" ] || [ ! -f "$ver" ]; then echo "havn-root bootstrap: the release has no plain havn-root.mjs and VERSION"; rm -rf "$boot"; return 1; fi
   install -d -m 0755 -o root -g root /usr/local/lib/havn || { rm -rf "$boot"; return 1; }
   install -m 0644 -o root -g root "$tool" /usr/local/lib/havn/havn-root.mjs || { rm -rf "$boot"; return 1; }
+  install -m 0644 -o root -g root "$ver" /usr/local/lib/havn/VERSION || { rm -rf "$boot"; return 1; }
   rm -rf "$boot"
 }`
 

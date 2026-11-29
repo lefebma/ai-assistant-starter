@@ -9,7 +9,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  chmodSync, cpSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  accessSync, chmodSync, constants as fsConstants, cpSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -35,6 +35,10 @@ afterEach(() => {
 })
 
 const ME = { uid: process.getuid!(), gid: process.getgid!() }
+/** GNU cp, as on the box, when this machine has it (coreutils). */
+const GNU_CP = ['/usr/bin/cp', '/opt/homebrew/bin/gcp', '/usr/local/bin/gcp'].find((p) => {
+  try { return spawnSync(p, ['--version'], { encoding: 'utf-8' }).stdout.includes('GNU') } catch { return false }
+})
 
 // ---------- a release tarball and a box ----------
 
@@ -1821,6 +1825,7 @@ describe('move (Task 10: an existing box moves to /opt/havn)', () => {
     'WorkingDirectory=/home/havn/havn',
     'ExecStart=/usr/bin/node /home/havn/havn/dist/src/index.js',
     'EnvironmentFile=-/home/havn/havn/.env',
+    'Environment=OLD_FLAG=unit-secret-value',
     '',
   ].join('\n')
   const OLD_EGRESS = '[Unit]\nRequires=havn-tools-guard.service\n'
@@ -1860,7 +1865,7 @@ describe('move (Task 10: an existing box moves to /opt/havn)', () => {
     writeFileSync(join(old, '.env'), OLD_ENV)
     writeFileSync(join(old, 'PROFILE.md'), '# my profile\n')
     writeFileSync(join(old, 'CLAUDE.md'), '# my rules\n')
-    writeFileSync(join(old, 'roles.json'), JSON.stringify([{ id: 'x' }]))
+    writeFileSync(join(old, 'roles.json'), JSON.stringify([{ id: 'x', tools: ['Read'], egress: { write: ['api.example.com'], read: ['@google'] } }]))
     mkdirSync(join(old, 'store'), { recursive: true })
     writeFileSync(join(old, 'store', 'x'), 'data-x')
     writeFileSync(join(old, 'store', UPDATE_REQUEST_NAME), '{"want":"latest"}')
@@ -1888,7 +1893,10 @@ describe('move (Task 10: an existing box moves to /opt/havn)', () => {
       appHome: home,
       request: join(target, 'store', UPDATE_REQUEST_NAME),
       setupEnv: join(target, 'store', 'setup-env'),
+      toolVersion: join(sys, 'usr-local-lib-havn', 'VERSION'),
     }
+    mkdirSync(dirname(extra.toolVersion), { recursive: true })
+    writeFileSync(extra.toolVersion, '1.93.0\n')
     Object.assign(h.paths, extra)
     mkdirSync(join(extra.units, 'havn.service.d'), { recursive: true })
     writeFileSync(join(extra.units, 'havn.service'), OLD_UNIT)
@@ -1900,6 +1908,7 @@ describe('move (Task 10: an existing box moves to /opt/havn)', () => {
     const out: string[] = []
     h.deps.paths = h.paths
     h.deps.fchown = () => {}
+    h.deps.statfs = () => 1e15
     h.deps.out = (line: string) => { out.push(line) }
     // runuser as havn: the commands move hands to havn, done for real so the tree is real.
     const inner = h.deps.run as (f: string, a: string[], o?: { cwd?: string }) => Promise<{ code: number; stdout: string; stderr: string }>
@@ -1917,8 +1926,31 @@ describe('move (Task 10: an existing box moves to /opt/havn)', () => {
         try {
           if (cmd[0] === 'cp') {
             expect(cmd.slice(0, 4)).toEqual(['cp', '-a', '--no-dereference', '-T'])
+            // GNU cp when the machine has it (the box runs GNU), else the same in JS.
+            if (GNU_CP) {
+              const r = spawnSync(GNU_CP, cmd.slice(1))
+              return { code: r.status ?? 1, stdout: '', stderr: String(r.stderr) }
+            }
             cpSync(cmd[4], cmd[5], { recursive: true, verbatimSymlinks: true, dereference: false, force: true })
             return ok
+          }
+          if (cmd[0] === 'find') {
+            // find <paths> ! -readable -print -quit, as havn (this test user).
+            const roots = cmd.slice(1, cmd.indexOf('!'))
+            let first = ''
+            const walk = (p: string) => {
+              if (first) return
+              const st = lstatSync(p)
+              if (st.isSymbolicLink()) return
+              try { accessSync(p, fsConstants.R_OK) } catch { first = p; return }
+              if (st.isDirectory()) for (const n of readdirSync(p)) walk(join(p, n))
+            }
+            for (const r of roots) walk(r)
+            return { code: 0, stdout: first ? `${first}\n` : '', stderr: '' }
+          }
+          if (cmd[0] === 'du' || cmd[0] === '/bin/sh') {
+            const r = spawnSync(cmd[0], cmd.slice(1), { encoding: 'utf-8', env: { ...process.env, COPYFILE_DISABLE: '1' } })
+            return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr }
           }
           if (cmd[0] === 'mv' && cmd[1] === '-T') { renameSync(cmd[2], cmd[3]); return ok }
           if (cmd[0] === 'ln' && cmd[1] === '-sT') { symlinkSync(cmd[2], cmd[3]); return ok }
@@ -1975,9 +2007,8 @@ describe('move (Task 10: an existing box moves to /opt/havn)', () => {
     expect(env).not.toMatch(/NODE_OPTIONS|^PATH=|WEIRD_BIN/m)
     expect(statSync(P.envFile).mode & 0o777).toBe(0o640)
     expect(existsSync(P.setupImported)).toBe(true)
-    // roles.json, root's.
-    expect(JSON.parse(readFileSync(P.roles, 'utf-8'))).toEqual([{ id: 'x' }])
-    expect(statSync(P.roles).mode & 0o777).toBe(0o644)
+    // roles.json is havn-writable on the old layout: not installed unless asked (R26).
+    expect(existsSync(P.roles)).toBe(false)
 
     // What it said: names of dropped keys, the hosts of carried addresses, never a value.
     const said = out.join('\n')
@@ -1986,7 +2017,11 @@ describe('move (Task 10: an existing box moves to /opt/havn)', () => {
     expect(said).toMatch(/WEIRD_BIN/)
     expect(said).toMatch(/AI_BASE_URL.*ai\.example\.com/)
     expect(said).toMatch(/CONNECT_RELAY_URL.*relay\.example\.org/)
-    for (const secret of ['secret-telegram', 'relay-secret', 'sk-ant', '/v1', 'evil.js', '/home/havn/bin']) expect(said, secret).not.toContain(secret)
+    for (const secret of ['secret-telegram', 'relay-secret', 'sk-ant', '/v1', 'evil.js', '/home/havn/bin', 'unit-secret-value']) expect(said, secret).not.toContain(secret)
+    // Old unit lines the template lacks are named, Environment= by key only.
+    expect(said).toMatch(/Old havn\.service lines.*Environment=OLD_FLAG=\.\.\./)
+    // The role summary: ids and hosts.
+    expect(said).toMatch(/x: egress write api\.example\.com; read @google/)
 
     // Units: the new havn.service, drop-ins rewritten, the old ones saved for undo.
     const unit = readFileSync(join(P.units, 'havn.service'), 'utf-8')
@@ -2059,12 +2094,30 @@ describe('move (Task 10: an existing box moves to /opt/havn)', () => {
     expect(cmdsOf(h)).not.toContain('systemctl stop havn')
   })
 
+  it('R26: roles.json is saved root-only and summarised, and installed only with --keep-roles', async () => {
+    const a = moveHarness()
+    await root.move(a.h.deps)
+    expect(existsSync(a.P.roles)).toBe(false)
+    const rec = readdirSync(a.P.backups).find((n) => n.startsWith('pre-opt-'))!
+    const saved = join(a.P.backups, rec, 'roles.json')
+    expect(JSON.parse(readFileSync(saved, 'utf-8'))[0].id).toBe('x')
+    expect(statSync(saved).mode & 0o777).toBe(0o600)
+    expect(a.out.join('\n')).toMatch(/--keep-roles/)
+
+    const b = moveHarness()
+    const quiet = { write: () => true }
+    expect(await root.moveCli(b.h.deps, ['--keep-roles'], quiet, quiet)).toBe(0)
+    expect(JSON.parse(readFileSync(b.P.roles, 'utf-8'))[0].id).toBe('x')
+    expect(statSync(b.P.roles).mode & 0o777).toBe(0o644)
+  })
+
   it('a roles.json that is a link or not JSON is left with a warning; the move goes on with built-in roles', async () => {
     for (const bad of ['link', 'json'] as const) {
       const { h, old, out, P } = moveHarness()
       rmSync(join(old, 'roles.json'))
       if (bad === 'link') symlinkSync('/etc/shadow', join(old, 'roles.json'))
       else writeFileSync(join(old, 'roles.json'), '{ not json')
+      h.deps.keepRoles = true
       const r = await root.move(h.deps)
       expect(r.version, bad).toBe('1.93.0')
       expect(existsSync(P.roles), bad).toBe(false)
@@ -2079,12 +2132,15 @@ describe('move (Task 10: an existing box moves to /opt/havn)', () => {
     await root.move(first.h.deps)
     const calls = first.h.calls.length
     const again = await root.move(first.h.deps)
-    expect(again).toEqual({ already: true })
+    expect(again.already).toBe(true)
+    expect(again.last.state).toBe('finished')
     expect(first.h.calls.length).toBe(calls)
     const quiet = { write: () => true }
     const lines: string[] = []
     expect(await root.moveCli(first.h.deps, [], { write: (s: string) => { lines.push(s); return true } }, quiet)).toBe(0)
     expect(lines.join('')).toContain('Already moved.')
+    expect(lines.join('')).toMatch(/Last move record: finished/)
+    expect(lines.join('')).toMatch(/Settings dropped at the move: .*NODE_OPTIONS/)
   })
 
   it('a new version that does not stay up is undone: old unit, old tree and old service back', async () => {
@@ -2181,6 +2237,176 @@ describe('move (Task 10: an existing box moves to /opt/havn)', () => {
     await root.move(h.deps)
     expect(cmdsOf(h)).toContain('useradd --system --no-create-home --shell /usr/sbin/nologin havn-build')
   })
+
+  const runOf = (h: Harness) => h.deps.run as (f: string, a: string[], o?: unknown) => Promise<{ code: number; stdout: string; stderr: string }>
+  const quietIo = { write: () => true }
+
+  it('refuses an allowed setting whose value cannot be carried, naming the key only, before any change', async () => {
+    const { h, old, target, P } = moveHarness()
+    writeFileSync(join(old, '.env'), 'TELEGRAM_BOT_TOKEN="has\\back"\nOPENAI_API_KEY=ok\nNODE_OPTIONS=x\n')
+    const err = await root.move(h.deps).catch((e: Error) => e)
+    expect(String(err)).toMatch(/These settings have characters the new layout can't carry safely: TELEGRAM_BOT_TOKEN\. Fix them in .*\.env and run the move again\./)
+    expect(String(err)).not.toMatch(/has\\back|OPENAI|NODE_OPTIONS/)
+    expect(cmdsOf(h)).not.toContain('systemctl stop havn')
+    expect(existsSync(target) ? readdirSync(target) : []).toEqual([])
+    expect(existsSync(P.backups) ? readdirSync(P.backups).filter((n) => n.startsWith('pre-opt-')) : []).toEqual([])
+    const env = root.carryEnv('A_BIN=1\nTELEGRAM_BOT_TOKEN="a\\b"\nOPENAI_API_KEY="fine"\n')
+    expect(env.dropped).toEqual(['A_BIN'])
+    expect(env.unsafe).toEqual(['TELEGRAM_BOT_TOKEN'])
+    expect(env.kept).toBe(1)
+  })
+
+  it('readOldFile refuses a file not owned by havn', () => {
+    const d = tmp()
+    writeFileSync(join(d, 'f'), 'x')
+    expect(() => root.readOldFile(join(d, 'f'), 64, 'not havn\'s', ME.uid + 1)).toThrow(/wrong owner/)
+    expect(root.readOldFile(join(d, 'f'), 64, 'r', ME.uid)).toBe('x')
+  })
+
+  it('an old .env that is a FIFO is refused at once, without blocking', async () => {
+    const { h, old } = moveHarness()
+    rmSync(join(old, '.env'))
+    if (spawnSync('mkfifo', [join(old, '.env')]).status !== 0) return
+    await expect(root.move(h.deps)).rejects.toThrow(/\.env.*not a regular file/)
+  })
+
+  it.skipIf(!GNU_CP)('a FIFO in store/ is copied as a FIFO, never opened', async () => {
+    const { h, old, target } = moveHarness()
+    if (spawnSync('mkfifo', [join(old, 'store', 'pipe')]).status !== 0) return
+    await root.move(h.deps)
+    expect(lstatSync(join(target, 'store', 'pipe')).isFIFO()).toBe(true)
+  })
+
+  it('~havn/havn repointed after the checks is refused at the second read and undone; /opt/havn stays put', async () => {
+    const { h, old, target, P } = moveHarness()
+    const run = runOf(h)
+    h.deps.run = async (f: string, a: string[], o?: unknown) => {
+      if (f === 'systemctl' && a[0] === 'stop' && lstatSync(old).isDirectory() && !lstatSync(old).isSymbolicLink()) {
+        renameSync(old, `${old}-other`)
+        symlinkSync(`${old}-other`, old)
+      }
+      return run(f, a, o)
+    }
+    const lines: string[] = []
+    expect(await root.moveCli(h.deps, [], quietIo, { write: (s: string) => { lines.push(s); return true } })).toBe(1)
+    expect(lines.join('')).toMatch(/changed during the move/)
+    expect(lines.join('')).toMatch(/Undo did not finish\. Run sudo havn-move-to-opt --undo again\./)
+    expect(readFileSync(join(P.units, 'havn.service'), 'utf-8')).toBe(OLD_UNIT)
+    expect(existsSync(target)).toBe(true)
+    expect(cmdsOf(h).filter((c) => c === 'systemctl restart havn').length).toBe(1)
+  })
+
+  it('refuses a data folder that is a link, one havn cannot read, and a disk that is too full', async () => {
+    const a = moveHarness()
+    rmSync(join(a.old, 'workspace'), { recursive: true })
+    symlinkSync('/etc', join(a.old, 'workspace'))
+    await expect(root.move(a.h.deps)).rejects.toThrow(/workspace in the old tree is a link/)
+
+    const b = moveHarness()
+    writeFileSync(join(b.old, 'store', 'locked'), 'x')
+    chmodSync(join(b.old, 'store', 'locked'), 0)
+    await expect(root.move(b.h.deps)).rejects.toThrow(/havn cannot read .*locked/)
+    chmodSync(join(b.old, 'store', 'locked'), 0o644)
+
+    const c = moveHarness()
+    c.h.deps.statfs = () => 100 * 1024 * 1024
+    await expect(root.move(c.h.deps)).rejects.toThrow(/not enough free disk space.*need about \d+ MB, and 100 MB is free/)
+    for (const x of [a, b, c]) {
+      expect(cmdsOf(x.h)).not.toContain('systemctl stop havn')
+      expect(existsSync(x.target) ? readdirSync(x.target) : []).toEqual([])
+    }
+  })
+
+  it('builds only the release the tool came with', async () => {
+    const { h, P, old } = moveHarness()
+    writeFileSync(P.toolVersion, '1.92.0\n')
+    await expect(root.move(h.deps)).rejects.toThrow(/A newer release came out while moving\. Run the move again\./)
+    expect(cmdsOf(h)).not.toContain('systemctl stop havn')
+    expect(lstatSync(old).isDirectory()).toBe(true)
+  })
+
+  it('reads every drop-in, restart-delay.conf included', async () => {
+    const { h, P } = moveHarness()
+    writeFileSync(join(P.units, 'havn.service.d', 'restart-delay.conf'), '[Service]\nEnvironmentFile=/home/havn/havn/.env\n')
+    await expect(root.move(h.deps)).rejects.toThrow(/restart-delay\.conf/)
+  })
+
+  it('a tarball that cannot be made is only a note', async () => {
+    const { h, out } = moveHarness()
+    const run = runOf(h)
+    h.deps.run = async (f: string, a: string[], o?: unknown) =>
+      f === 'runuser' && a.includes('/bin/sh') ? { code: 2, stdout: '', stderr: 'No space left' } : run(f, a, o)
+    const r = await root.move(h.deps)
+    expect(r.version).toBe('1.93.0')
+    expect(out.join('\n')).toMatch(/tarball of the old tree could not be made/)
+    expect(existsSync(`${r.oldTree}.tgz`)).toBe(false)
+  })
+
+  it('turns the update path unit on only after the lock is let go', async () => {
+    const { h, P } = moveHarness()
+    const run = runOf(h)
+    let lockedAtEnable: boolean | null = null
+    h.deps.run = async (f: string, a: string[], o?: unknown) => {
+      if (f === 'systemctl' && a.join(' ') === 'enable --now havn-update.path') lockedAtEnable = existsSync(P.lock)
+      return run(f, a, o)
+    }
+    await root.move(h.deps)
+    expect(lockedAtEnable).toBe(false)
+  })
+
+  it('--undo of an unfinished record whose move stopped havn works inside the window, not after', async () => {
+    for (const age of [60_000, 3 * 60 * 60_000]) {
+      const { h, old, P } = moveHarness()
+      await root.move(h.deps)
+      const rec = readdirSync(P.backups).find((n) => n.startsWith('pre-opt-'))!
+      const file = join(P.backups, rec, 'move.json')
+      const r = JSON.parse(readFileSync(file, 'utf-8'))
+      const now = (h.deps.now as () => number)()
+      writeFileSync(file, JSON.stringify({ ...r, finished: false, finishedAt: undefined, at: now - age }))
+      const lines: string[] = []
+      const code = await root.moveCli(h.deps, ['--undo'], quietIo, { write: (s: string) => { lines.push(s); return true } })
+      if (age < 2 * 60 * 60_000) {
+        expect(code).toBe(0)
+        expect(lstatSync(old).isDirectory()).toBe(true)
+        expect(readFileSync(join(P.units, 'havn.service'), 'utf-8')).toBe(OLD_UNIT)
+      } else {
+        expect(code).toBe(1)
+        expect(lines.join('')).toMatch(/more than two hours old/)
+        expect(lstatSync(old).isSymbolicLink()).toBe(true)
+      }
+    }
+  })
+
+  for (const failing of ['stop', 'rm', 'mv', 'set aside', 'disable', 'daemon-reload'] as const) {
+    it(`undo goes on when "${failing}" fails: units back, old service restarted, told to run it again`, async () => {
+      const { h, P } = moveHarness()
+      await root.move(h.deps)
+      const before = h.calls.length
+      const run = runOf(h)
+      const bad = { code: 1, stdout: '', stderr: 'boom' }
+      h.deps.run = async (f: string, a: string[], o?: unknown) => {
+        const line = [f, ...a].join(' ')
+        if (failing === 'stop' && line === 'systemctl stop havn') return bad
+        if (failing === 'rm' && f === 'runuser' && a.includes('rm')) return bad
+        if (failing === 'mv' && f === 'runuser' && a.includes('mv')) return bad
+        if (failing === 'disable' && f === 'systemctl' && a[0] === 'disable') return bad
+        if (failing === 'daemon-reload' && line === 'systemctl daemon-reload') return bad
+        return run(f, a, o)
+      }
+      if (failing === 'set aside') h.deps.rename = () => { throw new Error('EBUSY') }
+      const lines: string[] = []
+      const code = await root.moveCli(h.deps, ['--undo'], quietIo, { write: (s: string) => { lines.push(s); return true } })
+      expect(code).toBe(1)
+      expect(lines.join('')).toContain('Undo did not finish. Run sudo havn-move-to-opt --undo again.')
+      expect(readFileSync(join(P.units, 'havn.service'), 'utf-8')).toBe(OLD_UNIT)
+      expect(readFileSync(join(P.units, 'havn.service.d', 'egress.conf'), 'utf-8')).toBe(OLD_EGRESS)
+      expect(cmdsOf(h).slice(before)).toContain('systemctl restart havn')
+      // Not marked undone, so a second --undo can finish the job.
+      delete h.deps.rename
+      h.deps.run = run
+      expect(await root.moveCli(h.deps, ['--undo'], quietIo, quietIo)).toBe(0)
+    })
+  }
 
   it('unquoteEnv takes off simple quotes only', () => {
     expect(root.unquoteEnv('A="x y"\nB=\'z\'\nC="a\\"b"\nD="it\'s"\nE=plain\n')).toBe('A=x y\nB=z\nC="a\\"b"\nD="it\'s"\nE=plain\n')

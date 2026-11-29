@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { BOOTSTRAP, CHECK, UNDO, WRAPPER, WRAPPER_TARGET, moveToOpt, type Ssh } from '../scripts/hosted/move-to-opt.js'
+import { BOOTSTRAP, CHECK, UNDO, WRAPPER, WRAPPER_TARGET, bootstrap, moveToOpt, type Ssh } from '../scripts/hosted/move-to-opt.js'
 import { PROVE } from '../scripts/hosted/enable-egress.js'
 import { FETCH_ROOT_TOOL, renderTemplate } from '../src/deploy/cloud-init.js'
 
@@ -34,7 +34,10 @@ describe('the bootstrap', () => {
     expect(wrapper).toBe('#!/bin/sh\nexec /usr/bin/node /usr/local/lib/havn/havn-root.mjs move "$@"\n')
     expect(wrapper.trimEnd().split('\n')).toHaveLength(2)
     expect(BOOTSTRAP).toContain(`ln -sfn ${WRAPPER_TARGET} ${WRAPPER}`)
-    expect(BOOTSTRAP.trimEnd().split('\n').pop()).toBe(`exec ${WRAPPER}`)
+    // Run as its own unit, so a dropped ssh cannot stop it; output from its journal.
+    expect(BOOTSTRAP).toContain(`systemd-run --unit="$UNIT" --collect --wait --quiet -p StandardOutput=journal -p StandardError=journal ${WRAPPER} || rc=$?`)
+    expect(BOOTSTRAP).toContain('journalctl -u "$UNIT" -o cat --no-pager')
+    expect(BOOTSTRAP.trimEnd().split('\n').pop()).toBe('exit "$rc"')
     expect(UNDO).toBe(`sudo -n ${WRAPPER} --undo`)
     // A download that is not ready yet changes nothing and says so.
     expect(BOOTSTRAP).toMatch(/"\$rc" -eq 75 \][^\n]*exit 75/)
@@ -45,6 +48,15 @@ describe('the bootstrap', () => {
     expect(CHECK).toContain('systemctl is-active havn')
     expect(CHECK).toContain('readlink /home/havn/havn')
     expect(CHECK).toContain('/opt/havn')
+    expect(CHECK).toContain('systemctl show -p WorkingDirectory --value havn')
+    expect(CHECK).toMatch(/\[ "\$a" = active \] && \[ "\$w" = \/opt\/havn \] && \[ "\$l" = \/opt\/havn \] && echo MOVE_OK/)
+  })
+
+  it('passes --keep-roles through only when asked', () => {
+    expect(BOOTSTRAP).not.toContain('--keep-roles')
+    const k = bootstrap({ keepRoles: true })
+    expect(k).toContain(`${WRAPPER} --keep-roles || rc=$?`)
+    expect(spawnSync('bash', ['-n', '-c', k]).status).toBe(0)
   })
 })
 
@@ -57,7 +69,7 @@ function fakeSsh(answers: Partial<Record<'sudo' | 'prove' | 'move' | 'check' | '
     if (command === 'sudo -n true') return 'sudo'
     if (command === UNDO) return 'undo'
     if (stdin === PROVE) return 'prove'
-    if (stdin === BOOTSTRAP) return 'move'
+    if (stdin === BOOTSTRAP || stdin === bootstrap({ keepRoles: true })) return 'move'
     if (stdin === CHECK) return 'check'
     throw new Error(`unexpected ssh: ${command}`)
   }
@@ -123,10 +135,35 @@ describe('moveToOpt', () => {
     expect(f.kinds()).toEqual(['sudo', 'prove', 'move', 'prove', 'check', 'undo'])
   })
 
-  it('an already moved box is checked, never undone', () => {
-    const f = fakeSsh({ move: [{ ok: true, out: 'Already moved.\n' }], check: [{ ok: true, out: 'havn: failed\n' }] })
-    expect(moveToOpt('box', f.ssh, quiet)).toBe(1)
-    expect(f.kinds()).toEqual(['sudo', 'prove', 'move', 'check'])
+  it('a rerun that finds the box already moved still proves it', () => {
+    const f = fakeSsh({ move: [{ ok: true, out: 'Already moved.\n' }] })
+    expect(moveToOpt('box', f.ssh, quiet)).toBe(0)
+    expect(f.kinds()).toEqual(['sudo', 'prove', 'move', 'prove', 'check'])
+  })
+
+  it('an already moved box that fails the prove asks the box to undo; a refusal is said plainly', () => {
+    const f = fakeSsh({ move: [{ ok: true, out: 'Already moved.\n' }], prove: [{ ok: true }, { ok: false }], undo: [{ ok: false, code: 1 }] })
+    const warn: string[] = []
+    expect(moveToOpt('box', f.ssh, { ...quiet, warn: (m: string) => { warn.push(m) } })).toBe(1)
+    expect(f.kinds()).toEqual(['sudo', 'prove', 'move', 'prove', 'undo'])
+    expect(warn.join('\n')).toMatch(/was not put back.*two hours.*still runs from \/opt\/havn/)
+  })
+
+  it('a dropped connection says the move may still be running, and never claims a put-back', () => {
+    for (const at of ['move', 'prove2', 'check'] as const) {
+      const f = fakeSsh(at === 'move' ? { move: [{ ok: false, code: 255 }] } : at === 'prove2' ? { prove: [{ ok: true }, { ok: false, code: 255 }] } : { check: [{ ok: false, code: 255 }] })
+      const warn: string[] = []
+      expect(moveToOpt('box', f.ssh, { ...quiet, warn: (m: string) => { warn.push(m) } }), at).toBe(1)
+      expect(warn.join('\n'), at).toContain('Connection lost. The move may still be running on the box. Run move-to-opt again in a few minutes.')
+      expect(warn.join('\n'), at).not.toMatch(/put back|Putting/)
+      expect(f.kinds(), at).not.toContain('undo')
+    }
+  })
+
+  it('sends --keep-roles to the box when asked', () => {
+    const f = fakeSsh({})
+    expect(moveToOpt('box', f.ssh, quiet, { keepRoles: true })).toBe(0)
+    expect(f.steps.find((s) => s.stdin?.includes('havn-move-to-opt --keep-roles'))).toBeTruthy()
   })
 
   it('passes the box output through and adds no values of its own', () => {

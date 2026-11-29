@@ -22,7 +22,7 @@ import { gunzipSync } from 'node:zlib'
 import {
   closeSync, constants as FS, fchmodSync, fchownSync, fstatSync, fsyncSync, lchownSync,
   linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync,
-  realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeSync,
+  realpathSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, symlinkSync, unlinkSync, writeSync,
 } from 'node:fs'
 import { hostname as osHostname } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -106,6 +106,8 @@ export const DEFAULT_PATHS = {
   appHome: '/home/havn',
   roles: '/etc/havn/roles.json',
   logrotate: '/etc/logrotate.d/havn',
+  /** The release VERSION the bootstrap installed beside the tool; move builds only that release. */
+  toolVersion: '/usr/local/lib/havn/VERSION',
 }
 
 /** The root tool's own file name in deploy/root. */
@@ -1831,8 +1833,10 @@ const MAX_ROLES_BYTES = 256 * 1024
 const MAX_RECORD_BYTES = 16 * 1024 * 1024
 /** --undo puts back the old tree as it was at the move; past this, too much may have happened since. */
 const UNDO_WINDOW_MS = 2 * 60 * 60_000
-/** Drop-ins in havn.service.d that move knows: rewritten (journal, egress) or path-free (Teams restart delay). */
-const KNOWN_DROPINS = ['20-journal.conf', 'egress.conf', 'restart-delay.conf']
+/** Drop-ins move rewrites; every other one is read and checked. */
+const REWRITTEN_DROPINS = ['20-journal.conf', 'egress.conf']
+/** Room the build takes in staging (a release with node_modules, built), for the free-space check. */
+const STAGE_BYTES = 2 * 1024 * 1024 * 1024
 
 /** The journal drop-in lock-box writes (card #308). tests/havn-root.test.ts checks it against lock-box. */
 export const JOURNAL_DROPIN = '[Service]\n# Card #308: never an append: file in havn-owned logs/.\nStandardOutput=journal\nStandardError=journal\n'
@@ -1948,9 +1952,12 @@ export function unquoteEnv(text) {
 
 /**
  * The old .env as it goes into havn.env: unquoted, then filterEnv. Also what
- * to tell the operator: how many settings were kept, the names (never the
- * values) of the ones dropped, how many lines were not settings at all, and
- * for URL_KEYS only the host each one points at.
+ * to tell the operator, by name only, never a value: the keys dropped because
+ * the locked layout does not allow them (expected), the allowed keys whose
+ * value cannot be carried safely (a quote, backslash or control character
+ * left after unquoting: move refuses those, since dropping them would lose a
+ * real setting), how many lines were not settings at all, and for URL_KEYS
+ * only the host each one points at.
  */
 export function carryEnv(text) {
   const unq = unquoteEnv(text)
@@ -1958,6 +1965,7 @@ export function carryEnv(text) {
   const keptLines = content.split('\n').filter(Boolean)
   const kept = new Set(keptLines.map((l) => l.slice(0, l.indexOf('='))))
   const dropped = []
+  const unsafe = []
   let other = 0
   for (const raw of unq.split('\n')) {
     const line = stripCr(raw)
@@ -1965,7 +1973,9 @@ export function carryEnv(text) {
     const eq = line.indexOf('=')
     const key = eq > 0 ? line.slice(0, eq) : ''
     if (!ENV_KEY.test(key)) other++
-    else if (!kept.has(key) && !dropped.includes(key)) dropped.push(key)
+    else if (kept.has(key)) continue
+    else if (envKeyAllowed(key)) { if (!unsafe.includes(key)) unsafe.push(key) }
+    else if (!dropped.includes(key)) dropped.push(key)
   }
   const urls = []
   for (const l of keptLines) {
@@ -1975,7 +1985,7 @@ export function carryEnv(text) {
     try { host = new URL(l.slice(key.length + 1)).host || '(no host)' } catch { host = '(not a URL)' }
     urls.push({ key, host })
   }
-  return { content, kept: kept.size, dropped, other, urls }
+  return { content, kept: kept.size, dropped, unsafe, other, urls }
 }
 
 const PLAIN_HOST = /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/
@@ -1999,6 +2009,22 @@ export function renderHavnUnit(template, host) {
   return text
 }
 
+/**
+ * Lines of the old havn.service the new one does not have, so the operator
+ * can see what the move leaves behind. Environment= lines show the key only.
+ */
+export function unitLinesLost(oldUnit, newUnit) {
+  const have = new Set(String(newUnit).split('\n').map((l) => l.trim()))
+  const lost = []
+  for (const raw of String(oldUnit ?? '').split('\n')) {
+    const l = raw.trim()
+    if (!l || l.startsWith('#') || l.startsWith(';') || l.startsWith('[') || have.has(l)) continue
+    const env = /^Environment=["']?([A-Za-z_][A-Za-z0-9_]*)=/.exec(l)
+    lost.push(env ? `Environment=${env[1]}=...` : l.slice(0, 200))
+  }
+  return lost
+}
+
 /** Run a command as havn with nothing but PATH and HOME set, from /. */
 function asHavn(cmd, deps, timeoutMs = 5 * 60_000) {
   return deps.run('runuser', ['-u', APP_USER, '--', '/usr/bin/env', '-i', `PATH=${UNIT_PATH}`, `HOME=${APP_HOME}`, ...cmd], {
@@ -2008,9 +2034,10 @@ function asHavn(cmd, deps, timeoutMs = 5 * 60_000) {
   })
 }
 
-async function havnStep(cmd, what, deps, timeoutMs, okCodes = [0]) {
+async function havnStep(cmd, what, deps, timeoutMs) {
   const r = await asHavn(cmd, deps, timeoutMs)
-  if (!okCodes.includes(r.code)) throw new Plain(what, r.stderr.slice(0, 300))
+  if (r.code !== 0) throw new Plain(what, r.stderr.slice(0, 300))
+  return r
 }
 
 /** havn-build, made the way cloud-init makes it, when the box predates it. */
@@ -2086,20 +2113,16 @@ function readRecord(dir) {
   }
 }
 
-/** The newest move record not yet undone, or null. */
-function latestMove(P) {
+/** Move records, newest first. With `open`, only those not yet undone. */
+function moveRecords(P, open) {
   let names = []
-  try { names = readdirSync(P.backups) } catch { return null }
-  const found = names
+  try { names = readdirSync(P.backups) } catch { return [] }
+  return names
     .map((n) => ({ n, m: MOVE_DIR.exec(n) }))
     .filter((e) => e.m)
     .sort((a, b) => Number(b.m[1]) - Number(a.m[1]))
-  for (const e of found) {
-    const dir = join(P.backups, e.n)
-    const rec = readRecord(dir)
-    if (rec && !rec.undone) return { dir, rec }
-  }
-  return null
+    .map((e) => ({ dir: join(P.backups, e.n), rec: readRecord(join(P.backups, e.n)) }))
+    .filter((e) => e.rec && (!open || !e.rec.undone))
 }
 
 /** A free name in `dir` starting with `base`. */
@@ -2110,35 +2133,110 @@ function freeName(dir, base, suffix = '') {
   }
 }
 
-/** Drop-ins that would still bring in the old tree (an EnvironmentFile there, or any path in it). */
+/**
+ * Drop-ins that would still bring in the old tree: any that mentions
+ * /home/havn or sets an EnvironmentFile, or that is not a plain file. Every
+ * drop-in of havn.service and havn-setup.service is read, except the two
+ * move rewrites.
+ */
 function riskyDropIns(P) {
-  const dir = join(P.units, 'havn.service.d')
-  let names = []
-  try { names = readdirSync(dir) } catch { return [] }
-  return names.filter((n) => {
-    if (!n.endsWith('.conf') || KNOWN_DROPINS.includes(n)) return false
-    const t = currentContent(join(dir, n))
-    return t === null || /\/home\/havn|EnvironmentFile/.test(t)
-  })
+  const bad = []
+  for (const unit of ['havn.service.d', 'havn-setup.service.d']) {
+    const dir = join(P.units, unit)
+    let names = []
+    try { names = readdirSync(dir) } catch { continue }
+    for (const n of names) {
+      if (!n.endsWith('.conf') || REWRITTEN_DROPINS.includes(n)) continue
+      let t = null
+      try { t = readNoFollow(join(dir, n), MAX_RECORD_BYTES, 'drop-in') } catch { t = null }
+      if (t === null || /\/home\/havn|EnvironmentFile/.test(t)) bad.push(`${unit}/${n}`)
+    }
+  }
+  return bad
 }
 
 const safeShow = (s) => JSON.stringify(String(s).slice(0, 200))
+const showName = (n) => (/^[\w.@+:*-]+$/.test(n) ? n : safeShow(n))
+const mb = (bytes) => `${Math.ceil(bytes / (1024 * 1024))} MB`
 
 /**
- * Move a box on the old layout to /opt/havn. Returns { already: true } on a
- * box already moved; otherwise { version, from, oldTree }. On any failure
- * after the first change it undoes what it did and throws, with
- * `err.undo` saying whether the old install is running again.
+ * A file in the old havn-owned tree, read the only way root reads one:
+ * O_NOFOLLOW, a regular file with a single name, owned by havn, size capped.
+ * null when it does not exist.
+ */
+export function readOldFile(path, maxBytes, reason, havnUid) {
+  return readNoFollow(path, maxBytes, reason, havnUid, true)
+}
+
+/** What roles.json would grant: role ids and the hosts each may reach. Names only, shown safely. */
+export function rolesSummary(text) {
+  const list = JSON.parse(text)
+  if (!Array.isArray(list)) throw new Error('roles.json is not a list')
+  return list.map((r) => {
+    const id = r && typeof r.id === 'string' ? showName(r.id) : '(no id)'
+    const hosts = (k) => (r && r.egress && Array.isArray(r.egress[k]) ? r.egress[k].filter((h) => typeof h === 'string').map(showName) : [])
+    const w = hosts('write')
+    const rd = hosts('read')
+    return `${id}: egress write ${w.length ? w.join(', ') : 'none'}; read ${rd.length ? rd.join(', ') : 'none'}`
+  })
+}
+
+const sameDir = (a, b) => !!a && !!b && a.dev === b.dev && a.ino === b.ino
+
+/** ~havn/havn is still the directory the checks looked at: not a link, same inode. */
+function checkSameOld(old, first) {
+  let st = null
+  try { st = lstatSync(old) } catch { /* gone */ }
+  if (!st || st.isSymbolicLink() || !st.isDirectory() || !sameDir(st, first)) {
+    throw new Plain(`${old} changed during the move`)
+  }
+}
+
+/** Sum of the KiB `du -sk` printed, as havn, in bytes. */
+async function sizeAsHavn(paths, deps) {
+  if (!paths.length) return 0
+  const r = await asHavn(['du', '-sk', '--', ...paths], deps, 10 * 60_000)
+  if (r.code !== 0) throw new Plain('the old tree could not be measured', r.stderr.slice(0, 200))
+  let kib = 0
+  for (const line of r.stdout.split('\n')) {
+    const m = /^(\d+)\s/.exec(line)
+    if (m) kib += Number(m[1])
+  }
+  return kib * 1024
+}
+
+/** Free bytes on the filesystem holding `path`. */
+function freeBytes(path) {
+  const s = statfsSync(path)
+  return Number(s.bavail) * Number(s.bsize)
+}
+
+/**
+ * Move a box on the old layout to /opt/havn. Returns { already: true, last }
+ * on a box already moved; otherwise { version, from, oldTree }. On any
+ * failure after the first change it undoes what it did, step by step, and
+ * throws with `err.undo` = { oldUp, notes, complete }. The update path unit
+ * is turned on only after the lock is let go, so a request it finds starts an
+ * update that can run.
  */
 export async function move(depsIn) {
   const deps = resolveDeps(depsIn)
   const release = takeLock(deps)
   if (!release) throw new Plain('an update is running; try the move again in a few minutes')
+  let r
   try {
-    return await moveLocked(deps)
+    r = await moveLocked(deps)
   } finally {
     release()
   }
+  if (!r.already) {
+    const e = await deps.run('systemctl', ['enable', '--now', 'havn-update.path'], { env: baseEnv(), timeoutMs: 60_000 })
+    if (e.code !== 0) {
+      const say = deps.out ?? ((line) => deps.log(line))
+      say(`Warning: the update path unit could not be turned on; /update will not work until: systemctl enable --now havn-update.path (${e.stderr.slice(0, 200)})`)
+    }
+  }
+  return r
 }
 
 async function moveLocked(deps) {
@@ -2151,7 +2249,13 @@ async function moveLocked(deps) {
   try { ost = lstatSync(old) } catch { /* none */ }
   if (ost && ost.isSymbolicLink()) {
     const to = readlinkSync(old)
-    if (to === P.root && readVersion(P.root)) return { already: true }
+    if (to === P.root && readVersion(P.root)) {
+      const last = moveRecords(P, false)[0]?.rec
+      return {
+        already: true,
+        last: last ? { state: last.undone ? 'undone' : last.finished ? 'finished' : 'unfinished', at: last.finishedAt ?? last.at, dropped: Array.isArray(last.dropped) ? last.dropped : [] } : null,
+      }
+    }
     throw new Plain(`${old} is already a link, but not to a finished ${P.root}`, safeShow(to))
   }
   if (!ost || !ost.isDirectory()) throw new Plain(`there is no old install at ${old}`)
@@ -2161,22 +2265,71 @@ async function moveLocked(deps) {
     const rst = lstatSync(P.root)
     if (!rst.isDirectory() || rst.isSymbolicLink()) throw new Plain(`${P.root} is not a directory`)
     const present = readdirSync(P.root)
-    if (present.length) throw new Plain(`${P.root} is not empty; move is for a box on the old layout`, present.slice(0, 3).join(', '))
+    if (present.length) {
+      throw new Plain(`${P.root} is not empty. If an earlier move stopped part way, run sudo havn-move-to-opt --undo first`, present.slice(0, 3).map(showName).join(', '))
+    }
   }
   const oldUnit = currentContent(join(P.units, 'havn.service'))
   if (oldUnit === null) throw new Plain('this box has no havn.service; it is not a hosted box')
   const risky = riskyDropIns(P)
-  if (risky.length) throw new Plain(`havn.service has drop-ins that point into the old tree; move or fix them first: ${risky.join(', ')}`)
+  if (risky.length) throw new Plain(`drop-ins that point into the old tree (or are not plain files); move or fix them first: ${risky.join(', ')}`)
   if (exists(join(P.units, 'havn.service.d', 'egress.conf')) && !exists(join(P.units, 'havn-tools-guard.service'))) {
     throw new Plain('the egress fence here is from an older release; run npm run enable-egress for this box first')
   }
-  const readEnv = () => readNoFollow(join(old, '.env'), MAX_OLD_ENV_BYTES, 'the old .env is not a plain file of havn\'s', havn.uid, true)
-  if (readEnv() === null) {
+
+  const readEnv = () => readOldFile(join(old, '.env'), MAX_OLD_ENV_BYTES, 'the old .env is not a plain file of havn\'s', havn.uid)
+  const firstEnv = readEnv()
+  if (firstEnv === null) {
     throw new Plain('this box has no settings (.env) yet, so it has not been set up; finish setup first, or recreate it from the new cloud-init')
   }
+  const lossy = (env) => {
+    if (env.unsafe.length) {
+      throw new Plain(`These settings have characters the new layout can't carry safely: ${env.unsafe.join(', ')}. Fix them in ${join(old, '.env')} and run the move again.`)
+    }
+  }
+  lossy(carryEnv(firstEnv))
+
+  // roles.json is havn-writable on the old layout: shown, saved, installed only when asked (R26).
+  let roles = null
+  let rolesWhy = ''
+  try {
+    roles = readOldFile(join(old, 'roles.json'), MAX_ROLES_BYTES, 'roles.json is not a plain file of havn\'s', havn.uid)
+    if (roles !== null) rolesSummary(roles)
+  } catch (err) {
+    roles = null
+    rolesWhy = err instanceof Plain ? err.message : 'roles.json is not valid JSON'
+  }
+
+  // The data folders: never a link, and everything in them readable by havn,
+  // or its copy would come out short.
+  const dataDirs = DATA_DIRS.filter((d) => d !== 'owner')
+  const present = []
+  for (const d of dataDirs) {
+    let st = null
+    try { st = lstatSync(join(old, d)) } catch { continue }
+    if (st.isSymbolicLink()) throw new Plain(`${d} in the old tree is a link; move or replace it first`)
+    present.push(join(old, d))
+  }
+  const ownerSrc = OWNER_FILES.map((name) => [join(old, name), join(old, 'owner', name)].find((p) => {
+    try { return lstatSync(p).isFile() } catch { return false }
+  }))
+  const toCheck = [...present, ...ownerSrc.filter(Boolean)]
+  if (toCheck.length) {
+    const f = await asHavn(['find', ...toCheck, '!', '-readable', '-print', '-quit'], deps, 10 * 60_000)
+    const first = f.stdout.split('\n')[0]
+    if (first) throw new Plain(`havn cannot read ${safeShow(first)}, so it cannot be copied; fix its permissions and run the move again`)
+    if (f.code !== 0) throw new Plain('the old data could not be checked', f.stderr.slice(0, 200))
+  }
+
+  // The release this tool came with: move builds that one, no other.
+  const want = (() => {
+    try { return (readNoFollow(P.toolVersion, 64, 'tool version') ?? '').trim() } catch { return '' }
+  })()
+  if (!PLAIN_VERSION.test(want)) throw new Plain(`${P.toolVersion} is missing; run npm run move-to-opt from your machine, which installs it`)
+
   const from = (() => {
     try {
-      const v = (readNoFollow(join(old, 'VERSION'), 64, 'version', havn.uid, true) ?? '').trim()
+      const v = (readOldFile(join(old, 'VERSION'), 64, 'version', havn.uid) ?? '').trim()
       return PLAIN_VERSION.test(v) ? v : 'unknown'
     } catch {
       return 'unknown'
@@ -2189,6 +2342,26 @@ async function moveLocked(deps) {
   ensureDir(P.root, 0o755, deps)
   try {
     checkOneDisk(deps)
+    // Room for the build, the data copy and the old-tree tarball.
+    const dataBytes = await sizeAsHavn(present, deps)
+    const treeBytes = await sizeAsHavn([old], deps)
+    const dev = deps.statDev ?? ((p) => statSync(p).dev)
+    const free = deps.statfs ?? freeBytes
+    const need = new Map()
+    const add = (path, bytes) => {
+      const k = dev(path)
+      const e = need.get(k) ?? { path, bytes: 0 }
+      e.bytes += bytes
+      need.set(k, e)
+    }
+    add(P.root, STAGE_BYTES + dataBytes)
+    add(P.appHome, treeBytes)
+    for (const e of need.values()) {
+      const have = free(e.path)
+      if (have < e.bytes) {
+        throw new Plain(`not enough free disk space on the disk holding ${e.path}: the build, the data copy and the old-tree tarball need about ${mb(e.bytes)}, and ${mb(have)} is free`)
+      }
+    }
   } catch (err) {
     if (!rootWasThere) try { rmdirSync(P.root) } catch { /* not empty: leave it */ }
     throw err
@@ -2206,6 +2379,7 @@ async function moveLocked(deps) {
     oldName,
     saved: moveTargets(P).map(saveFile),
     newUnits: ROOT_UNITS.filter((u) => !exists(join(P.units, u))),
+    dropped: carryEnv(firstEnv).dropped,
     stopped: false,
     finished: false,
     undone: false,
@@ -2217,9 +2391,12 @@ async function moveLocked(deps) {
   try {
     await ensureBuildUser(deps)
     staged = await stage(deps)
+    if (staged.version !== want) throw new Plain('A newer release came out while moving. Run the move again.', `${staged.version}, not ${want}`)
     const template = staged.rootFiles.get(UNIT_TEMPLATE)
     if (template === undefined) throw new Plain(`the release has no deploy/${UNIT_TEMPLATE}`)
     const unit = renderHavnUnit(template, unitHost(oldUnit, deps))
+    const lost = unitLinesLost(oldUnit, unit)
+    if (lost.length) say(`Old havn.service lines the new unit does not have: ${lost.join(' | ')}`)
 
     // ---- From here havn is down; any failure is undone. ----
     rec.stopped = true
@@ -2227,35 +2404,39 @@ async function moveLocked(deps) {
     const stop = await deps.run('systemctl', ['stop', SERVICE], { env: baseEnv(), timeoutMs: 120_000 })
     if (stop.code !== 0) throw new Plain('the assistant could not be stopped', stop.stderr.slice(0, 200))
 
+    // Settings, read again now havn is stopped, from the same tree the checks saw.
+    checkSameOld(old, ost)
+    const envText = readEnv()
+    checkSameOld(old, ost)
+    if (envText === null) throw new Plain('the old .env went away during the move')
+    const env = carryEnv(envText)
+    lossy(env)
+
     // Code from the release: swap into the empty tree (it also makes the owner-file links).
     swap(staged.dir, P.root, join(dir, 'swap'), deps)
     makeDataDirs(P.root, deps)
     symlinkSync(P.envFile, join(P.root, '.env'))
 
     // havn's data, copied by havn. Links are copied as links, never followed.
-    for (const d of DATA_DIRS.filter((x) => x !== 'owner')) {
-      if (!exists(join(old, d))) continue
-      await havnStep(['cp', '-a', '--no-dereference', '-T', join(old, d), join(P.root, d)], `copying ${d} failed`, deps, 30 * 60_000)
+    for (const src of present) {
+      const d = basename(src)
+      await havnStep(['cp', '-a', '--no-dereference', '-T', src, join(P.root, d)], `copying ${d} failed`, deps, 30 * 60_000)
       fixDataMode(join(P.root, d))
     }
-    for (const name of OWNER_FILES) {
-      const src = [join(old, name), join(old, 'owner', name)].find((p) => {
-        try { return lstatSync(p).isFile() } catch { return false }
-      })
-      if (src) await havnStep(['cp', '-a', '--no-dereference', '-T', src, join(P.root, 'owner', name)], `copying ${name} failed`, deps)
+    for (let i = 0; i < OWNER_FILES.length; i++) {
+      const src = ownerSrc[i]
+      if (src) await havnStep(['cp', '-a', '--no-dereference', '-T', src, join(P.root, 'owner', OWNER_FILES[i])], `copying ${OWNER_FILES[i]} failed`, deps)
     }
     // Top-level names that are not data, owner files or code stay in the old tree; say which.
     const known = new Set([...DATA_DIRS, ...OWNER_FILES, ...CODE_PATHS, '.env', 'roles.json', '.git', '.gitignore'])
     let left = []
     try { left = readdirSync(old).filter((n) => !known.has(n)) } catch { /* listing is only a note */ }
-    if (left.length) say(`Not carried, still in the old tree: ${left.slice(0, 20).map((n) => (/^[\w.@+-]+$/.test(n) ? n : safeShow(n))).join(', ')}${left.length > 20 ? ` and ${left.length - 20} more` : ''}`)
+    if (left.length) say(`Not carried, still in the old tree: ${left.slice(0, 20).map(showName).join(', ')}${left.length > 20 ? ` and ${left.length - 20} more` : ''}`)
     // A request left in the old store must not start an update the moment the path unit is on.
     await havnStep(['rm', '-f', '--', join(P.root, 'store', UPDATE_REQUEST_NAME)], 'clearing the old update request failed', deps)
+    // As after an update: skills and CLAUDE.md conventions, as havn, best effort (R24 allows it).
+    await postUpdate(P.root, deps)
 
-    // Settings, read again now havn is stopped, through the allowlist.
-    const envText = readEnv()
-    if (envText === null) throw new Plain('the old .env went away during the move')
-    const env = carryEnv(envText)
     installEnvFile(P.envFile, env.content, havn.gid, deps)
     // Already set up: a later store/setup-env must never be imported over these.
     writeImportedMarker(deps)
@@ -2264,19 +2445,17 @@ async function moveLocked(deps) {
     if (env.other) say(`Lines that are not settings, dropped: ${env.other}`)
     for (const u of env.urls) say(`Address carried: ${u.key} -> ${u.host}`)
 
-    let roles = null
-    let rolesWhy = ''
-    try {
-      roles = readNoFollow(join(old, 'roles.json'), MAX_ROLES_BYTES, 'roles.json is not a plain file of havn\'s', havn.uid, true)
-      if (roles !== null) JSON.parse(roles)
-    } catch (err) {
-      roles = null
-      rolesWhy = err instanceof Plain ? err.message : 'roles.json is not valid JSON'
-    }
     if (roles !== null) {
-      ensureDir(P.etc, 0o755, deps)
-      installRootFile(P.roles, roles, 0o644)
-      say(`roles.json carried to ${P.roles}.`)
+      writeNoFollow(join(dir, 'roles.json'), roles, 0o600)
+      say(`roles.json from the old tree (saved root-only in ${dir}):`)
+      for (const l of rolesSummary(roles)) say(`  ${l}`)
+      if (deps.keepRoles) {
+        ensureDir(P.etc, 0o755, deps)
+        installRootFile(P.roles, roles, 0o644)
+        say(`roles.json installed at ${P.roles} (--keep-roles).`)
+      } else {
+        say(`Not installed: the box uses the built-in roles. Check the list above and run the move with --keep-roles to keep it, or copy it to ${P.roles} by hand.`)
+      }
     } else if (rolesWhy) {
       say(`Warning: ${rolesWhy}; it is left in the old tree and the box uses the built-in roles.`)
     }
@@ -2298,30 +2477,31 @@ async function moveLocked(deps) {
     if (exists(P.logrotate)) installRootFile(P.logrotate, LOGROTATE_LOCKED, 0o644)
     await installPtrace(deps)
 
-    // The old tree: a tarball and the tree itself, renamed, both kept for undo;
-    // then ~havn/havn becomes the link. All by havn, in its own home. GNU tar
-    // exits 1 for "file changed as we read it", which a stopped box should
-    // not hit and which is no reason to undo; the renamed tree is the real copy.
+    // The old tree: a tarball (private to havn, and a failure is only a note:
+    // the renamed tree is the real copy), then the tree itself renamed, then
+    // ~havn/havn becomes the link. All by havn, in its own home.
     const aside = join(P.appHome, oldName)
-    await havnStep(['tar', '-czf', `${aside}.tgz`, '-C', dirname(old), basename(old)], 'the old tree could not be saved as a tarball', deps, 30 * 60_000, [0, 1])
+    const tgz = `${aside}.tgz`
+    const tar = await asHavn(['/bin/sh', '-c', 'umask 077 && exec tar -czf "$1" -C "$2" "$3"', 'sh', tgz, dirname(old), basename(old)], deps, 30 * 60_000)
+    if (tar.code !== 0) {
+      say(`Note: the tarball of the old tree could not be made (${tar.stderr.slice(0, 200).trim()}); the old tree itself is kept at ${aside}.`)
+      await asHavn(['rm', '-f', '--', tgz], deps)
+    }
     await havnStep(['mv', '-T', old, aside], 'the old tree could not be set aside', deps)
     await havnStep(['ln', '-sT', P.root, old], `${old} could not be linked to ${P.root}`, deps)
 
-    await enableUpdateUnits(deps)
+    await systemctl(['daemon-reload'], deps)
+    await systemctl(['enable', 'havn-recover.service'], deps)
     if (!(await restartHealthy(deps, HEALTH_NEED_MS, HEALTH_GIVE_UP_MS))) throw new Plain('the moved assistant did not stay up')
 
     rec.finished = true
     rec.finishedAt = deps.now()
     writeRecord(dir, rec)
-    say(`Moved. Havn ${staged.version} runs from ${P.root}. The old tree is kept at ${aside} (and ${aside}.tgz).`)
+    say(`Moved. Havn ${staged.version} runs from ${P.root}. The old tree is kept at ${aside}${tar.code === 0 ? ` (and ${tgz})` : ''}.`)
     return { version: staged.version, from, oldTree: aside }
   } catch (err) {
     deps.log(`move failed: ${err && err.message}`)
-    try {
-      err.undo = await undoFrom(dir, rec, deps)
-    } catch (uerr) {
-      err.undo = { oldUp: false, notes: [`undo failed: ${uerr && uerr.message}`] }
-    }
+    err.undo = await undoFrom(dir, rec, deps)
     throw err
   } finally {
     try {
@@ -2340,22 +2520,21 @@ function fixDataMode(path) {
 }
 
 /**
- * Undo the newest move: stop havn, give ~havn/havn back to the old tree (as
- * havn), set /opt/havn aside inside the root-only backup, put every saved
- * system file back, reload and start the old install. Refuses a move that
- * finished more than two hours ago: the old tree would lose what the
- * assistant has done since.
+ * Undo the newest move not yet undone, finished or not. Refuses one older
+ * than two hours (from when it finished, or started if it never did): the
+ * old tree would lose what the assistant has done since.
  */
 export async function undoMove(depsIn) {
   const deps = resolveDeps(depsIn)
   const release = takeLock(deps)
   if (!release) throw new Plain('an update is running; try again in a few minutes')
   try {
-    const found = latestMove(deps.paths)
+    const found = moveRecords(deps.paths, true)[0]
     if (!found) throw new Plain('there is no move to undo')
     const { dir, rec } = found
-    if (rec.finished && deps.now() - Number(rec.finishedAt) > UNDO_WINDOW_MS) {
-      throw new Plain(`the move finished more than two hours ago; undoing it now would lose what the assistant did since. Do it by hand from ${dir}`)
+    const since = Number(rec.finished ? rec.finishedAt : rec.at)
+    if (!(deps.now() - since <= UNDO_WINDOW_MS)) {
+      throw new Plain(`the move is more than two hours old; undoing it now would lose what the assistant did since. Do it by hand from ${dir}`)
     }
     return await undoFrom(dir, rec, deps)
   } finally {
@@ -2363,90 +2542,142 @@ export async function undoMove(depsIn) {
   }
 }
 
+/**
+ * Step by step, each in its own try, so one failure never stops the rest:
+ * stop havn; give ~havn/havn back to the old tree (as havn); set /opt/havn
+ * aside in the root-only backup, but only once ~havn/havn is a real directory
+ * again; turn off the units move added; put every saved system file back;
+ * daemon-reload; start the old install. The record is marked undone only
+ * when every step worked, so --undo can be run again.
+ */
 async function undoFrom(dir, rec, deps) {
   const P = deps.paths
   const notes = []
+  let complete = true
+  const step = async (what, fn) => {
+    try {
+      await fn()
+    } catch (err) {
+      complete = false
+      notes.push(`${what}: ${err && err.message}`)
+    }
+  }
+  const must = (r, what) => { if (r.code !== 0) throw new Error(`${what} exited ${r.code} ${r.stderr.slice(0, 200)}`.trim()) }
   const old = P.homeLink
-  if (rec.stopped) {
-    const s = await deps.run('systemctl', ['stop', SERVICE], { env: baseEnv(), timeoutMs: 120_000 })
-    if (s.code !== 0) notes.push(`stopping havn: ${s.stderr.slice(0, 200)}`)
+  const aside = join(P.appHome, String(rec.oldName))
+
+  if (rec.stopped) await step('stopping havn', async () => must(await deps.run('systemctl', ['stop', SERVICE], { env: baseEnv(), timeoutMs: 120_000 }), 'systemctl stop'))
+
+  let realDir = false
+  await step(`giving ${old} back to the old tree`, async () => {
+    let st = null
+    try { st = lstatSync(old) } catch { /* none */ }
+    if (st && st.isSymbolicLink() && readlinkSync(old) === P.root) {
+      must(await asHavn(['rm', '-f', '--', old], deps), 'rm')
+      st = null
+    }
+    if (!st && exists(aside)) must(await asHavn(['mv', '-T', aside, old], deps), 'mv')
+    try { st = lstatSync(old) } catch { st = null }
+    realDir = !!st && st.isDirectory() && !st.isSymbolicLink()
+    if (!realDir) throw new Error(`${old} is not the old tree again`)
+  })
+
+  if (exists(P.root)) {
+    if (realDir) {
+      await step(`setting ${P.root} aside`, async () => {
+        if (readdirSync(P.root).length === 0) rmdirSync(P.root)
+        else (deps.rename ?? renameSync)(P.root, join(dir, freeName(dir, 'opt-havn')))
+      })
+    } else {
+      complete = false
+      notes.push(`${P.root} is left in place, since ${old} is not the old tree again`)
+    }
   }
-  // ~havn/havn: the link goes, the old tree comes back. Both as havn.
-  const aside = join(P.appHome, rec.oldName)
-  let st = null
-  try { st = lstatSync(old) } catch { /* none */ }
-  if (st && st.isSymbolicLink() && readlinkSync(old) === P.root) {
-    const r = await asHavn(['rm', '-f', '--', old], deps)
-    if (r.code !== 0) notes.push(`removing the link ${old}: ${r.stderr.slice(0, 200)}`)
-    else st = null
-  }
-  if (!st && exists(aside)) {
-    const r = await asHavn(['mv', '-T', aside, old], deps)
-    if (r.code !== 0) notes.push(`putting ${aside} back: ${r.stderr.slice(0, 200)}`)
-  }
-  // The new tree is set aside, never deleted: it may hold what the assistant did since.
-  if (exists(P.root) && lstatSync(P.root).isDirectory()) {
-    if (readdirSync(P.root).length === 0) rmdirSync(P.root)
-    else renameSync(P.root, join(dir, freeName(dir, 'opt-havn')))
-  }
+
   for (const u of rec.newUnits ?? []) {
     if (!ROOT_UNITS.includes(u) || !exists(join(P.units, u))) continue
     const args = u.endsWith('.path') ? ['disable', '--now', u] : ['disable', u]
-    const r = await deps.run('systemctl', args, { env: baseEnv(), timeoutMs: 60_000 })
-    if (r.code !== 0) notes.push(`systemctl ${args.join(' ')}: ${r.stderr.slice(0, 200)}`)
+    await step(`systemctl ${args.join(' ')}`, async () => must(await deps.run('systemctl', args, { env: baseEnv(), timeoutMs: 60_000 }), 'systemctl disable'))
   }
   const targets = new Set(moveTargets(P))
   for (const s of rec.saved) {
     // Only names this tool writes: the record is root's, but it is checked anyway.
     if (!targets.has(s.path)) continue
-    try { putBack(s, deps) } catch (err) { notes.push(`putting back ${s.path}: ${err && err.message}`) }
+    await step(`putting back ${s.path}`, async () => putBack(s, deps))
   }
-  const reload = await deps.run('systemctl', ['daemon-reload'], { env: baseEnv(), timeoutMs: 60_000 })
-  if (reload.code !== 0) notes.push(`daemon-reload: ${reload.stderr.slice(0, 200)}`)
+  await step('daemon-reload', async () => must(await deps.run('systemctl', ['daemon-reload'], { env: baseEnv(), timeoutMs: 60_000 }), 'daemon-reload'))
   let oldUp = null
-  if (rec.stopped) oldUp = await restartHealthy(deps, ROLLBACK_NEED_MS, ROLLBACK_GIVE_UP_MS)
-  rec.undone = true
-  rec.undoneAt = deps.now()
-  writeRecord(dir, rec)
+  if (rec.stopped) {
+    await step('starting the old install', async () => {
+      oldUp = await restartHealthy(deps, ROLLBACK_NEED_MS, ROLLBACK_GIVE_UP_MS)
+      if (!oldUp) throw new Error('it did not stay up')
+    })
+  }
+  await step('writing the undo record', async () => {
+    rec.undone = complete
+    rec.undoNotes = notes
+    rec.undoneAt = deps.now()
+    writeRecord(dir, rec)
+  })
   for (const n of notes) deps.log(`undo: ${n}`)
-  return { oldUp, notes }
+  return { oldUp, notes, complete }
 }
 
+const UNDO_AGAIN = 'Undo did not finish. Run sudo havn-move-to-opt --undo again.'
+
 /**
- * `move` and `move --undo` as the command line sees them. 0 done (or already
- * moved), EXIT_NOT_READY when the release is not published yet (nothing was
- * changed), 1 for anything else. Never prints a setting's value.
+ * `move [--keep-roles]` and `move --undo` as the command line sees them. 0
+ * done (or already moved), EXIT_NOT_READY when the release is not published
+ * yet (nothing was changed), 1 for anything else. Never prints a setting's
+ * value.
  */
 export async function moveCli(depsIn, argv = [], out = process.stdout, err = process.stderr) {
   const deps = { ...(depsIn ?? {}) }
   deps.out ??= (line) => out.write(`${line}\n`)
+  for (const a of argv) {
+    if (a !== '--undo' && a !== '--keep-roles') {
+      err.write(`havn-root move: unknown option ${safeShow(a)}\n`)
+      return 2
+    }
+  }
+  if (argv.includes('--keep-roles')) deps.keepRoles = true
+  const tellUndo = (u, prefix) => {
+    for (const n of u.notes) err.write(`${prefix}: undo: ${n}\n`)
+    if (!u.complete) err.write(`${prefix}: ${UNDO_AGAIN}\n`)
+  }
   if (argv.includes('--undo')) {
     try {
       const u = await undoMove(deps)
-      for (const n of u.notes) err.write(`havn-root move --undo: ${n}\n`)
-      if (u.oldUp === false) {
-        err.write('havn-root move --undo: the old install is back but did not stay up; see journalctl -u havn.\n')
-        return 1
-      }
-      out.write('Undone: the old install is back in place and running.\n')
+      tellUndo(u, 'havn-root move --undo')
+      if (!u.complete) return 1
+      out.write(u.oldUp === null ? 'Undone: the old install was never stopped and is still running.\n' : 'Undone: the old install is back in place and running.\n')
       return 0
     } catch (e) {
       err.write(`havn-root move --undo: ${e && e.message}\n`)
+      if (!(e instanceof Plain)) err.write(`havn-root move --undo: ${UNDO_AGAIN}\n`)
       return 1
     }
   }
   try {
     const r = await move(deps)
-    if (r.already) out.write(`${ALREADY_MOVED}\n`)
+    if (r.already) {
+      out.write(`${ALREADY_MOVED}\n`)
+      const l = r.last
+      if (l) {
+        out.write(`Last move record: ${l.state}${l.at ? ` (${new Date(Number(l.at)).toISOString()})` : ''}.\n`)
+        if (l.dropped.length) out.write(`Settings dropped at the move: ${l.dropped.join(', ')}\n`)
+      }
+    }
     return 0
   } catch (e) {
     err.write(`havn-root move: ${e && e.message}\n`)
     const u = e && e.undo
     if (u) {
-      for (const n of u.notes) err.write(`havn-root move: undo: ${n}\n`)
-      if (u.oldUp === null) err.write('havn-root move: nothing on the box was changed that matters; the assistant kept running.\n')
-      else if (u.oldUp) err.write('havn-root move: put back: the old install is running again.\n')
-      else err.write('havn-root move: put back, but the old install did not stay up; see journalctl -u havn.\n')
+      tellUndo(u, 'havn-root move')
+      if (u.complete) {
+        if (u.oldUp === null) err.write('havn-root move: the assistant was never stopped and kept running.\n')
+        else err.write('havn-root move: put back: the old install is running again.\n')
+      }
     }
     return e instanceof Plain && e.reason === NOT_READY ? EXIT_NOT_READY : 1
   }
@@ -2500,7 +2731,7 @@ async function main(argv) {
     process.stderr.on('error', () => {})
     return moveCli(undefined, argv.slice(1))
   }
-  process.stderr.write('usage: havn-root.mjs update | import-env | recover | provision | move [--undo]\n')
+  process.stderr.write('usage: havn-root.mjs update | import-env | recover | provision | move [--keep-roles | --undo]\n')
   return 2
 }
 
