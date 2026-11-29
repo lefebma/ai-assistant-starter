@@ -87,6 +87,7 @@ export const DEFAULT_PATHS = {
   request: `${LOCKED_ROOT}/store/${UPDATE_REQUEST_NAME}`,
   setupEnv: `${LOCKED_ROOT}/store/setup-env`,
   envFile: HAVN_ENV_FILE,
+  setupImported: '/etc/havn/setup-imported',
 }
 
 /** A failure with a reason plain enough to show the owner. */
@@ -240,6 +241,38 @@ const neverAllowed = (key) => ENV_NEVER.some((r) => r.match.test(key)) || ENV_DE
 /** True for a key havn.env may hold. ENV_NEVER and ENV_DENY win over ENV_ALLOW. */
 export const envKeyAllowed = (key) =>
   ENV_KEY.test(key) && (ENV_ALLOW.has(key) || ENV_ALLOW_PREFIXES.some((p) => key.startsWith(p) && key.length > p.length)) && !neverAllowed(key)
+
+/**
+ * Exactly the keys first-run setup can write (buildEnvContent and renderEnv in
+ * src/setup). store/setup-env is writable by anything running as havn,
+ * fenced tools included, so it may carry only what setup itself emits; a
+ * drift test renders every option and checks this list. All are in ENV_ALLOW.
+ */
+export const SETUP_ENV_ALLOW = new Set([
+  'TELEGRAM_BOT_TOKEN',
+  'ALLOWED_CHAT_ID',
+  'SLACK_BOT_TOKEN',
+  'SLACK_APP_TOKEN',
+  'SLACK_ALLOWED_USERS',
+  'DISCORD_BOT_TOKEN',
+  'DISCORD_ALLOWED_USERS',
+  'TEAMS_APP_ID',
+  'TEAMS_APP_SECRET',
+  'TEAMS_TENANT_ID',
+  'TIMEZONE',
+  'MONTHLY_AUDIT',
+  'AGENT_RUNTIME',
+  'AI_PROVIDER',
+  'AI_MODEL',
+  'ANTHROPIC_API_KEY',
+  'OPENAI_API_KEY',
+  'GOOGLE_API_KEY',
+])
+
+/** filterEnv, then only the keys setup writes. */
+export function filterSetupEnv(text) {
+  return filterEnv(text).split('\n').filter((l) => l && SETUP_ENV_ALLOW.has(l.slice(0, l.indexOf('=')))).map((l) => `${l}\n`).join('')
+}
 
 /** Keep `KEY=value` lines whose key is allowed. Drop comments and everything else. */
 export function filterEnv(text) {
@@ -940,12 +973,19 @@ export async function runUpdate(depsIn) {
 
 // ---------- import-env ----------
 
+export const ALREADY_IMPORTED_NOTE = 'Setup settings were already imported; ignoring store/setup-env.'
+
 /**
- * Bring setup's env into /etc/havn/havn.env (root:havn 0640), filtered, with
- * setup's values winning, then delete store/setup-env. Returns false when
- * there is nothing to import. A link, a non-regular file, a file havn does
- * not own or an oversize file throws, writes nothing, and the bad entry is
- * still removed (unlink removes a link itself, never its target).
+ * Bring setup's env into /etc/havn/havn.env (root:havn 0640), keeping only
+ * the keys setup writes, with setup's values winning, then delete
+ * store/setup-env. Runs once: a successful import leaves
+ * /etc/havn/setup-imported (root, 0644, epoch ms), and after that a
+ * setup-env is removed unread ('already'), so the file cannot become a
+ * standing way for havn to change settings. Returns true when it imported,
+ * false when there was nothing to import. A link, a non-regular file, a hard
+ * link, a file havn does not own or an oversize file throws, writes nothing,
+ * and the bad entry is still removed (unlink removes a link itself, never
+ * its target).
  */
 export function importEnv(depsIn) {
   const deps = { chown: fixOwner, lookup: lookupIds, log: () => {}, ...depsIn, paths: { ...DEFAULT_PATHS, ...(depsIn?.paths ?? {}) } }
@@ -957,6 +997,17 @@ export function importEnv(depsIn) {
     if (err && err.code === 'ENOENT') return false
     throw err
   }
+  let entry
+  try {
+    entry = lstatSync(setupEnv)
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return false
+    throw err
+  }
+  if (exists(deps.paths.setupImported)) {
+    if (entry.isFile() || entry.isSymbolicLink()) unlinkQuiet(setupEnv)
+    return 'already'
+  }
   const havn = deps.lookup(APP_USER)
   let text
   try {
@@ -967,7 +1018,7 @@ export function importEnv(depsIn) {
   }
   if (text === null) return false
 
-  const incoming = filterEnv(text)
+  const incoming = filterSetupEnv(text)
   const existing = readNoFollow(envFile, 1024 * 1024, `${envFile} is not a plain file`) ?? ''
   const merged = mergeEnv(existing, incoming)
 
@@ -985,6 +1036,14 @@ export function importEnv(depsIn) {
     unlinkQuiet(tmp)
     throw err
   }
+  const marker = deps.paths.setupImported
+  const mtmp = join(dirname(marker), `.setup-imported.${process.pid}.tmp`)
+  unlinkQuiet(mtmp)
+  writeNoFollow(mtmp, `${(deps.now ?? Date.now)()}\n`, 0o644)
+  deps.chown(mtmp, 0, 0)
+  const mfd = openSync(mtmp, FS.O_RDONLY | FS.O_NOFOLLOW)
+  try { fchmodSync(mfd, 0o644) } finally { closeSync(mfd) }
+  renameSync(mtmp, marker)
   unlinkSync(setupEnv)
   return true
 }
@@ -1000,7 +1059,7 @@ async function main(argv) {
   }
   if (cmd === 'import-env') {
     try {
-      importEnv()
+      if (importEnv() === 'already') process.stdout.write(`${ALREADY_IMPORTED_NOTE}\n`)
       return 0
     } catch (err) {
       process.stderr.write(`havn-root import-env: ${err && err.message}\n`)

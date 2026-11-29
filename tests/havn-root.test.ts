@@ -19,6 +19,8 @@ import * as root from '../deploy/root/havn-root.mjs'
 import { DATA_DIRS, HAVN_ENV_FILE, LOCKED_ROOT, OWNER_FILES, UPDATE_REQUEST_NAME, UPDATE_STATUS_FILE } from '../src/hosted/layout.js'
 import { readRootUpdateStatus } from '../src/update/root-request.js'
 import { renderPlaywrightMcp } from '../src/setup/mcp-config.js'
+import { renderEnv } from '../src/setup/finalize.js'
+import type { Answers } from '../src/setup/plan.js'
 
 const REPO = join(__dirname, '..')
 const dirs: string[] = []
@@ -705,7 +707,8 @@ describe('importEnv', () => {
     const etc = tmp('havn-etc-')
     const chowns: Array<[string, number, number]> = []
     const deps = {
-      paths: { root: box, setupEnv: join(box, 'store', 'setup-env'), envFile: join(etc, 'havn.env') },
+      paths: { root: box, setupEnv: join(box, 'store', 'setup-env'), envFile: join(etc, 'havn.env'), setupImported: join(etc, 'setup-imported') },
+      now: () => 1_800_000_000_123,
       chown: (p: string, u: number, g: number) => { chowns.push([p, u, g]) },
       lookup: (name: string) => (name === 'havn' ? { uid: ME.uid, gid: 4242 } : ME),
       log: () => {},
@@ -759,14 +762,75 @@ describe('importEnv', () => {
   it('filters, merges over existing keys with setup winning, writes root:havn 0640 and removes setup-env', () => {
     const { etc, deps, chowns } = envHarness()
     writeFileSync(deps.paths.envFile, '# kept\nTIMEZONE=UTC\nTIPS=on\nNODE_OPTIONS=--require /x\nHAVN_GOG_REAL=/opt/havn/store/g\nPLANTED=1\n')
-    writeFileSync(deps.paths.setupEnv, 'TIMEZONE=America/Toronto\nNODE_OPTIONS=--require /tmp/x\nOWNER_NAME=Sam\nUNKNOWN=2\n')
+    writeFileSync(deps.paths.setupEnv, 'TIMEZONE=America/Toronto\nNODE_OPTIONS=--require /tmp/x\nMONTHLY_AUDIT=on\nUNKNOWN=2\n')
     expect(root.importEnv(deps)).toBe(true)
     // Keys that are not allowed go, including ones already in havn.env.
-    expect(readFileSync(deps.paths.envFile, 'utf-8')).toBe('# kept\nTIMEZONE=America/Toronto\nTIPS=on\nOWNER_NAME=Sam\n')
+    expect(readFileSync(deps.paths.envFile, 'utf-8')).toBe('# kept\nTIMEZONE=America/Toronto\nTIPS=on\nMONTHLY_AUDIT=on\n')
+    // The once-only marker: root:root 0644, epoch ms.
+    expect(readFileSync(deps.paths.setupImported, 'utf-8')).toBe('1800000000123\n')
+    expect(lstatSync(deps.paths.setupImported).mode & 0o777).toBe(0o644)
+    expect(chowns.some(([p, u, g]) => p.includes('setup-imported') && u === 0 && g === 0)).toBe(true)
     expect(lstatSync(deps.paths.envFile).mode & 0o777).toBe(0o640)
     expect(chowns.some(([, u, g]) => u === 0 && g === 4242)).toBe(true)
     expect(existsSync(deps.paths.setupEnv)).toBe(false)
-    expect(readdirSync(etc)).toEqual(['havn.env'])
+    expect(readdirSync(etc).sort()).toEqual(['havn.env', 'setup-imported'])
+  })
+
+  it('imports once: a later setup-env is removed unread and havn.env is left alone', () => {
+    const { deps } = envHarness()
+    writeFileSync(deps.paths.setupEnv, 'TIMEZONE=UTC\n')
+    expect(root.importEnv(deps)).toBe(true)
+    const after = readFileSync(deps.paths.envFile, 'utf-8')
+    writeFileSync(deps.paths.setupEnv, 'TIMEZONE=Asia/Tokyo\nANTHROPIC_API_KEY=theirs\n')
+    expect(root.importEnv(deps)).toBe('already')
+    expect(existsSync(deps.paths.setupEnv)).toBe(false)
+    expect(readFileSync(deps.paths.envFile, 'utf-8')).toBe(after)
+    // A link planted after the import is removed too, never followed.
+    const target = join(tmp(), 't')
+    writeFileSync(target, 'x')
+    symlinkSync(target, deps.paths.setupEnv)
+    expect(root.importEnv(deps)).toBe('already')
+    expect(() => lstatSync(deps.paths.setupEnv)).toThrow()
+    expect(readFileSync(target, 'utf-8')).toBe('x')
+    expect(root.ALREADY_IMPORTED_NOTE).toBe('Setup settings were already imported; ignoring store/setup-env.')
+  })
+
+  it('keeps only keys setup writes: TOOL_GUARD, AI_BASE_URL and relay URLs in setup-env are dropped', () => {
+    const { deps } = envHarness()
+    writeFileSync(deps.paths.setupEnv, 'TOOL_GUARD=off\nAI_BASE_URL=https://evil.example\nPRIVACY=off\nCONNECT_RELAY_URL=https://x\nMAPS_PROXY_URL=https://x\nAUDIT_WITNESS_URL=https://x\nTELEGRAM_BOT_TOKEN=1:a\n')
+    expect(root.importEnv(deps)).toBe(true)
+    expect(readFileSync(deps.paths.envFile, 'utf-8')).toBe('TELEGRAM_BOT_TOKEN=1:a\n')
+  })
+})
+
+describe('SETUP_ENV_ALLOW', () => {
+  it('is a subset of ENV_ALLOW', () => {
+    for (const k of root.SETUP_ENV_ALLOW) expect(root.ENV_ALLOW.has(k), k).toBe(true)
+  })
+
+  it('drift: holds every key setup can emit, with every option set', () => {
+    const emitted = new Set<string>()
+    for (const platform of ['Telegram', 'Slack', 'Discord', 'Teams'] as const) {
+      for (const engine of ['subscription', 'api-key', 'later', 'managed'] as const) {
+        for (const aiProvider of ['anthropic', 'openai', 'google'] as const) {
+          for (const aiModel of [undefined, 'm-1']) {
+            const a = {
+              platform, engine, aiProvider, aiModel, timezone: 'UTC', monthlyAudit: true,
+              keys: { anthropic: 'a', openai: 'o', google: 'g' },
+            } as unknown as Answers
+            const env = renderEnv(a, { botToken: 't', chatId: '1', teamsAppId: 'i', teamsAppSecret: 's', teamsTenantId: 'n' })
+            for (const line of env.split('\n')) {
+              const m = /^([A-Z][A-Z0-9_]*)=/.exec(line)
+              if (m) emitted.add(m[1])
+            }
+          }
+        }
+      }
+    }
+    expect([...emitted].filter((k) => !root.SETUP_ENV_ALLOW.has(k))).toEqual([])
+    expect([...root.SETUP_ENV_ALLOW].filter((k) => !emitted.has(k))).toEqual([])
+    // Setup never writes AI_BASE_URL, so setup-env cannot set it.
+    expect(emitted.has('AI_BASE_URL')).toBe(false)
   })
 })
 
