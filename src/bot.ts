@@ -77,6 +77,7 @@ import { checkForUpdate, applyUpdate, getCurrentVersion, getChangelog, getBootVe
 import { canSelfRestart } from './service/supervisor.js'
 import { requestRestart, rememberRestartNotice } from './infra/restart.js'
 import { onLockedLayout } from './hosted/layout.js'
+import { enableTeamsHint } from './hosted/operator-hints.js'
 import { planUpdateCommand, readRootUpdateStatus, requestRootUpdate, watchRootUpdate } from './update/root-request.js'
 import { workingPhrase } from './working-indicator.js'
 import { SecretFlow } from './secrets/flow.js'
@@ -1628,8 +1629,7 @@ async function handleVoiceUiCommand(
       [
         'This box has no public address, so there is no voice page to link to.',
         '',
-        'Operator: as havn-admin, run',
-        '  sudo node /opt/havn/dist/scripts/hosted/enable-teams.js <hostname> --voice',
+        ...enableTeamsHint('--voice'),
         'then restart the service.',
       ].join('\n')
     )
@@ -1684,8 +1684,7 @@ async function handleAppCommand(
       [
         'This box has no public address and I could not find one on your network, so there is no web app to link to.',
         '',
-        'Operator: as havn-admin, run',
-        '  sudo node /opt/havn/dist/scripts/hosted/enable-teams.js <hostname> --web',
+        ...enableTeamsHint('--web'),
         'then restart the service. (Re-running it without --voice or --web removes those pages, so pass every flag the box needs.)',
       ].join('\n')
     )

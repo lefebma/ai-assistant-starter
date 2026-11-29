@@ -69,7 +69,7 @@ describe('/app', () => {
 
   it('tells the operator the exact enable command when the box has no address', () => {
     const src = require('node:fs').readFileSync(require('node:path').resolve(__dirname, '../src/bot.ts'), 'utf-8') as string
-    expect(src).toContain('enable-teams.js <hostname> --web')
+    expect(src).toContain("...enableTeamsHint('--web')")
   })
 
   it('refuses in a group chat and mints nothing, signout included', async () => {
