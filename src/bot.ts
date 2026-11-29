@@ -76,6 +76,8 @@ import { getSkills, setSkillEnabled, reloadSkills, buildSkillIndex } from './ski
 import { checkForUpdate, applyUpdate, getCurrentVersion, getChangelog, getBootVersion, restartPending } from './updater.js'
 import { canSelfRestart } from './service/supervisor.js'
 import { requestRestart, rememberRestartNotice } from './infra/restart.js'
+import { onLockedLayout } from './hosted/layout.js'
+import { planUpdateCommand, readRootUpdateStatus, requestRootUpdate } from './update/root-request.js'
 import { workingPhrase } from './working-indicator.js'
 import { SecretFlow } from './secrets/flow.js'
 import { getConnectFlow } from './connect/instance.js'
@@ -2051,6 +2053,29 @@ async function handleUpdateCommand(adapter: PlatformAdapter, chatId: string, tex
     }
 
     pendingUpdateConfirm.delete(chatId)
+
+    // On the locked layout this process cannot write its own code. Ask root to
+    // do it; root restarts us and the boot notice reports what happened.
+    const locked = onLockedLayout()
+    const plan = planUpdateCommand(locked, locked ? readRootUpdateStatus() : null)
+    if (plan.kind === 'already_running') {
+      await adapter.sendMessage(chatId, plan.reply)
+      return
+    }
+    if (plan.kind === 'ask_root') {
+      const latest = (await checkForUpdate(false)).latestVersion ?? ''
+      try {
+        rememberRestartNotice({ chatId, toVersion: latest })
+        requestRootUpdate(STORE_DIR)
+      } catch (err) {
+        logger.error({ err }, 'Could not write the update request')
+        await adapter.sendMessage(chatId, 'I could not ask for the update. Try again in a minute.')
+        return
+      }
+      await adapter.sendMessage(chatId, plan.reply)
+      return
+    }
+
     await adapter.sendMessage(chatId, 'Downloading and applying update... this may take a minute.')
 
     const result = await applyUpdate()

@@ -54,6 +54,8 @@ import { arrivalNotes } from './proactive/travel.js'
 import { bumpCallCount, callCount } from './proactive/store.js'
 import { getAgentRuntime } from './runtime/index.js'
 import { PROJECT_ROOT } from './env.js'
+import { onLockedLayout } from './hosted/layout.js'
+import { bootNoticeFromRoot, readRootUpdateStatus } from './update/root-request.js'
 import { clearRestartNotice, pendingRestartNotice, restartNoticeMessage, shutdownExitCode } from './infra/restart.js'
 import { RESTART_EXIT_CODE } from './service/supervisor.js'
 import { logger } from './logger.js'
@@ -194,7 +196,10 @@ async function main(): Promise<void> {
   const notice = pendingRestartNotice()
   if (notice) {
     try {
-      await adapter.sendMessage(notice.chatId, restartNoticeMessage(notice))
+      // On the locked layout root did the update and left a status; say what
+      // it says when it is newer than this notice, else the usual line.
+      const rootLine = onLockedLayout() ? bootNoticeFromRoot(notice.at, readRootUpdateStatus()) : null
+      await adapter.sendMessage(notice.chatId, rootLine ?? restartNoticeMessage(notice))
       logger.info({ to: notice.toVersion }, 'Told the client the restart is done')
     } catch (err) {
       logger.warn({ err }, 'Could not announce the restart; carrying on')

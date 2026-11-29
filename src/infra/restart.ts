@@ -51,13 +51,16 @@ export interface RestartNotice {
   /** The chat that asked for the restart, and is owed the news. */
   chatId: string
   toVersion: string
+  /** When it was remembered (ms). Absent on a notice written by an older build. */
+  at?: number
 }
 
 export function rememberRestartNotice(
   notice: RestartNotice,
-  setState: (k: string, v: string) => void = setAppState
+  setState: (k: string, v: string) => void = setAppState,
+  now: () => number = Date.now
 ): void {
-  setState(RESTART_NOTICE_KEY, JSON.stringify(notice))
+  setState(RESTART_NOTICE_KEY, JSON.stringify({ ...notice, at: notice.at ?? now() }))
 }
 
 /**
@@ -73,7 +76,11 @@ export function pendingRestartNotice(
   try {
     const parsed = JSON.parse(raw) as Partial<RestartNotice>
     if (!parsed.chatId) return null
-    return { chatId: parsed.chatId, toVersion: parsed.toVersion ?? '' }
+    return {
+      chatId: parsed.chatId,
+      toVersion: parsed.toVersion ?? '',
+      ...(typeof parsed.at === 'number' ? { at: parsed.at } : {}),
+    }
   } catch {
     return null
   }
