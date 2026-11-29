@@ -153,7 +153,7 @@ describe('setup edge', () => {
   })
   it('builds a unit that conflicts with the assistant and stays down after a clean exit', () => {
     const u = buildSetupUnit('/home/havn/havn')
-    expect(u).toContain('ExecStart=/usr/bin/node /home/havn/havn/dist/scripts/setup-web.js --hosted')
+    expect(u).toContain('ExecStart=/usr/bin/node --import /home/havn/havn/dist/src/hosted/node-paths.js /home/havn/havn/dist/scripts/setup-web.js --hosted')
     expect(u).toContain('Conflicts=havn.service')
     expect(u).toContain('Restart=on-failure')
     expect(u).toContain('User=havn')

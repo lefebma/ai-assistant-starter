@@ -40,7 +40,9 @@ export function buildSetupUnit(installDir: string): string {
     'User=havn',
     'Group=havn',
     `WorkingDirectory=${installDir}`,
-    `ExecStart=/usr/bin/node ${installDir}/dist/scripts/setup-web.js --hosted`,
+    // The preload (src/hosted/node-paths.ts) keeps Node from loading code out
+    // of /home/havn/.node_modules, which havn's tools can write.
+    `ExecStart=/usr/bin/node --import ${installDir}/dist/src/hosted/node-paths.js ${installDir}/dist/scripts/setup-web.js --hosted`,
     // A clean exit means setup finished (or was already done): stay down.
     'Restart=on-failure',
     'RestartSec=5',

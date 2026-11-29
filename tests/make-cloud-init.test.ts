@@ -275,7 +275,7 @@ describe('the root-owned layout (card #308)', () => {
   it('runs the service from root-owned /opt/havn with fixed settings, each line once', () => {
     const lines = [
       'WorkingDirectory=/opt/havn',
-      'ExecStart=/usr/bin/node /opt/havn/dist/src/index.js',
+      'ExecStart=/usr/bin/node --import /opt/havn/dist/src/hosted/node-paths.js /opt/havn/dist/src/index.js',
       'EnvironmentFile=/etc/havn/havn.env',
       'Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
       'Environment=HOME=/home/havn',

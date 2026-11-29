@@ -98,7 +98,7 @@ describe('enable-setup', () => {
     expect(s.ops).toContain(`run runuser -u havn -- rm -f -- ${LOCKED_ROOT}/store/setup-finished`)
     expect(s.ops.some((o) => /^run (rm|chown havn)/.test(o))).toBe(false)
     // Units name /opt/havn; the link is issued as havn from /opt/havn.
-    expect(s.ops).toContain(`output runuser -u havn -- /usr/bin/node ${LOCKED_ROOT}/dist/scripts/setup-web.js --issue-link box.example (cwd ${LOCKED_ROOT})`)
+    expect(s.ops).toContain(`output runuser -u havn -- /usr/bin/node --import ${LOCKED_ROOT}/dist/src/hosted/node-paths.js ${LOCKED_ROOT}/dist/scripts/setup-web.js --issue-link box.example (cwd ${LOCKED_ROOT})`)
     expect(s.logs.join('\n')).toContain('https://box.example/setup#t=abc')
   })
 

@@ -27,6 +27,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.event.release.tag_name }}
+          # The upload uses GH_TOKEN below; nothing later needs git credentials.
+          persist-credentials: false
       - name: build and upload
         env:
           TAG: ${{ inputs.tag || github.event.release.tag_name }}

@@ -46,6 +46,16 @@ describe('resolveGogBin', () => {
     expect(resolveGogBin({}, 'win32', 'C:\\Users\\sam', nothingExists)).toBe('gog.exe')
   })
 
+  // Card #308 final review: on a locked box the bot runs gog unfenced, and
+  // ~/.local/bin is havn's, so a tool could plant a gog there.
+  it('never picks a gog under HOME on the locked layout', () => {
+    const home = '/home/havn'
+    const planted = onlyAt('/home/havn/.local/bin/gog')
+    expect(resolveGogBin({}, 'linux', home, planted, false)).toBe('/home/havn/.local/bin/gog')
+    expect(resolveGogBin({}, 'linux', home, planted, true)).toBe('gog')
+    expect(resolveGogBin({}, 'linux', home, onlyAt('/usr/local/bin/gog', '/home/havn/.local/bin/gog'), true)).toBe('/usr/local/bin/gog')
+  })
+
   it('ignores a blank GOG_BIN rather than trying to execute an empty string', () => {
     expect(resolveGogBin({ GOG_BIN: '   ' }, 'darwin', '/Users/sam', nothingExists)).toBe('gog')
   })

@@ -152,8 +152,8 @@ export const UNIT_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbi
 /** What a backup can hold from the app (CODE_PATHS in deploy/root/havn-root.mjs; a test keeps them equal). */
 export const BACKUP_CODE_PATHS = ['dist', 'node_modules', 'src', 'scripts', 'public', 'templates', 'docs', 'deploy', 'package.json', 'package-lock.json', 'tsconfig.json', 'VERSION', '.npmrc', '.mcp.json', '.claude', 'CHANGELOG.md', 'README.md', 'LICENSE', 'bin']
 
-export interface LayoutPaths { root: string; etc: string; staging: string; backups: string; proc: string }
-export const LAYOUT_PATHS: LayoutPaths = { root: '/opt/havn', etc: '/etc/havn', staging: '/var/lib/havn-update', backups: '/var/backups/havn', proc: '/proc' }
+export interface LayoutPaths { root: string; etc: string; staging: string; backups: string; proc: string; home: string }
+export const LAYOUT_PATHS: LayoutPaths = { root: '/opt/havn', etc: '/etc/havn', staging: '/var/lib/havn-update', backups: '/var/backups/havn', proc: '/proc', home: '/home/havn' }
 
 /**
  * Card #308: the root-owned layout, appended to PROVE. Whether the box has
@@ -170,7 +170,7 @@ export const LAYOUT_PATHS: LayoutPaths = { root: '/opt/havn', etc: '/etc/havn', 
  * /home/havn as root: it only tests, stats and reads links there.
  */
 export function layoutProve(p: LayoutPaths = LAYOUT_PATHS): string {
-  const { root: R, etc: E, staging: S, backups: B, proc: P } = p
+  const { root: R, etc: E, staging: S, backups: B, proc: P, home: HH } = p
   return `# --- Card #308: the root-owned layout ---
 export LC_ALL=C
 lk_dist=$(stat -c '%u %F' -- ${R}/dist 2>/dev/null || true)
@@ -208,6 +208,16 @@ case "$pid" in ''|0|*[!0-9]*) echo "havn is not running, so its live environment
 pe=$(tr '\\0' '\\n' < ${P}/$pid/environ 2>/dev/null || true)
 if grep -qx "PATH=${UNIT_PATH}" <<<"$pe"; then echo "the running assistant: fixed PATH"; else echo "the running assistant: PATH is not ${UNIT_PATH} (BAD STATE)"; exit 1; fi
 if grep -qE '^(NODE_[A-Z0-9_]*|LD_[A-Z0-9_]*)=' <<<"$pe"; then echo "the running assistant: has NODE_ or LD_ settings (BAD STATE)"; exit 1; else echo "the running assistant: no NODE_ or LD_ settings"; fi
+# Node adds HOME/.node_modules and HOME/.node_libraries to every bare require;
+# the preload takes them out (src/hosted/node-paths.ts). Started with it, as
+# its first argument, and nothing there to load if it ever were not.
+pc=$(tr '\\0' '\\n' < ${P}/$pid/cmdline 2>/dev/null || true)
+pc_want=$(printf '%s\\n' /usr/bin/node --import ${R}/dist/src/hosted/node-paths.js ${R}/dist/src/index.js)
+if [ "$pc" = "$pc_want" ]; then echo "the running assistant: started with the node-paths preload"; else echo "the running assistant: started without the node-paths preload (BAD STATE: Node may load code from ${HH}/.node_modules)"; exit 1; fi
+for d in ${HH}/.node_modules ${HH}/.node_libraries; do
+  if [ -e "$d" ] || [ -L "$d" ]; then echo "$d exists (BAD STATE: Node looks there for code; remove it and find out what put it there)"; exit 1; fi
+done
+echo "${HH}: no .node_modules or .node_libraries"
 for k in StandardOutput StandardError; do
   v=$(systemctl show havn -p "$k" --value 2>/dev/null || true)
   case "$v" in journal*) echo "havn.service: $k=$v" ;; *) echo "havn.service: $k=$v (BAD STATE: not the journal)"; exit 1 ;; esac

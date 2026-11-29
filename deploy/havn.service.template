@@ -27,8 +27,10 @@ Type=simple
 User=havn
 Group=havn
 WorkingDirectory=/opt/havn
-# NodeSource puts node at /usr/bin/node on Ubuntu.
-ExecStart=/usr/bin/node /opt/havn/dist/src/index.js
+# NodeSource puts node at /usr/bin/node on Ubuntu. The --import preload
+# (src/hosted/node-paths.ts) runs before any app module and keeps Node from
+# loading code out of /home/havn/.node_modules, which havn's tools can write.
+ExecStart=/usr/bin/node --import /opt/havn/dist/src/hosted/node-paths.js /opt/havn/dist/src/index.js
 # always, not on-failure: the app has legitimate voluntary exits (polling
 # watchdog exit 43, /update relaunch, an agent turn restarting the service)
 # and a clean exit must never leave a client's assistant dead (pilot finding:

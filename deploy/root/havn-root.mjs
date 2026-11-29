@@ -36,6 +36,12 @@ export const LOCKED_ROOT = '/opt/havn'
 export const HAVN_ENV_FILE = '/etc/havn/havn.env'
 export const UPDATE_STATUS_FILE = '/run/havn-update/status.json'
 export const UPDATE_REQUEST_NAME = 'update-request.json'
+/**
+ * The preload every unfenced node that runs app code as havn starts with
+ * (src/hosted/node-paths.ts): it keeps Node from loading code out of
+ * /home/havn/.node_modules, which havn's tools can write.
+ */
+export const NODE_PATHS_PRELOAD = `${LOCKED_ROOT}/dist/src/hosted/node-paths.js`
 
 export const DATA_DIRS = [
   'store',
@@ -1320,7 +1326,9 @@ async function restartHealthy(deps, need = HEALTH_NEED_MS, giveUp = HEALTH_GIVE_
 async function postUpdate(target, deps, signal) {
   const script = join(target, 'dist', 'scripts', 'post-update.js')
   // A stop request kills it (signal), so the rollback starts at once.
-  const r = await deps.run('runuser', ['-u', APP_USER, '--', '/usr/bin/env', '-i', `PATH=${UNIT_PATH}`, `HOME=${APP_HOME}`, '/usr/bin/node', script], {
+  // The preload first (NODE_PATHS_PRELOAD): post-update runs unfenced as havn.
+  const preload = join(target, 'dist', 'src', 'hosted', 'node-paths.js')
+  const r = await deps.run('runuser', ['-u', APP_USER, '--', '/usr/bin/env', '-i', `PATH=${UNIT_PATH}`, `HOME=${APP_HOME}`, '/usr/bin/node', '--import', preload, script], {
     cwd: target,
     env: baseEnv(),
     timeoutMs: 2 * 60_000,
@@ -2010,7 +2018,7 @@ export const SETUP_UNITS_LOCKED = {
     'User=havn',
     'Group=havn',
     `WorkingDirectory=${LOCKED_ROOT}`,
-    `ExecStart=/usr/bin/node ${LOCKED_ROOT}/dist/scripts/setup-web.js --hosted`,
+    `ExecStart=/usr/bin/node --import ${NODE_PATHS_PRELOAD} ${LOCKED_ROOT}/dist/scripts/setup-web.js --hosted`,
     'Restart=on-failure',
     'RestartSec=5',
     'Environment=HOME=/home/havn',
@@ -2121,8 +2129,13 @@ export function renderHavnUnit(template, host) {
   const text = String(template).split('{{HOST_NAME}}').join(host)
   if (/\{\{[A-Z_]+\}\}/.test(text)) throw new Plain('the release unit has a setting this tool cannot fill')
   const lines = text.split('\n')
-  for (const need of [`WorkingDirectory=${LOCKED_ROOT}`, `EnvironmentFile=${HAVN_ENV_FILE}`]) {
-    if (!lines.includes(need)) throw new Plain(`the release unit is not for ${LOCKED_ROOT}`, need)
+  const need = [
+    `WorkingDirectory=${LOCKED_ROOT}`,
+    `EnvironmentFile=${HAVN_ENV_FILE}`,
+    `ExecStart=/usr/bin/node --import ${NODE_PATHS_PRELOAD} ${LOCKED_ROOT}/dist/src/index.js`,
+  ]
+  for (const n of need) {
+    if (!lines.includes(n)) throw new Plain(`the release unit is not for ${LOCKED_ROOT}`, n)
   }
   return text
 }

@@ -507,8 +507,16 @@ describe('enable-egress --prove: the root-owned layout (card #308)', () => {
 
   it('never runs anything from the app tree or /home/havn as root', async () => {
     const { LAYOUT_PROVE } = await import('../scripts/hosted/enable-egress.js')
-    expect(LAYOUT_PROVE).not.toContain('/home/havn')
-    expect(LAYOUT_PROVE).not.toMatch(/\bnode\b|\bcd\b|\bsource\b|^\s*\.\s/m)
+    // /home/havn only ever in a file test: the .node_modules check (C1).
+    for (const l of LAYOUT_PROVE.split('\n').filter((x) => x.replace(/"[^"]*"/g, '""').includes('/home/havn'))) {
+      expect(l, l).toMatch(/^for d in \/home\/havn\/\.node_modules \/home\/havn\/\.node_libraries; do$/)
+    }
+    expect(LAYOUT_PROVE).not.toMatch(/\bcd\b|\bsource\b|^\s*\.\s/m)
+    // node is never a command word; it is named only in the expected command line.
+    for (const l of LAYOUT_PROVE.split('\n').filter((x) => !x.startsWith('#'))) {
+      const bare = l.replace(/'[^']*'|"[^"]*"/g, "''")
+      expect(bare, l).not.toMatch(/(^|[;&|(]\s*|\b(if|then|else|do|exec)\s+)(\S*\/)?node\b/)
+    }
     // No command word is a path into /opt/havn: it is only ever an argument.
     // Quoted text is messages and havn-side scripts, not root's commands.
     for (const l of LAYOUT_PROVE.split('\n')) {
@@ -542,14 +550,16 @@ describe.skipIf(!CAN_RUN_BOX_SCRIPTS || process.getuid?.() === 0)('the layout pr
   })
 
   /** A moved box in a scratch folder, read-only where root owns it, and stand-ins for the root commands. */
-  function box(opts: { moved?: boolean; environ?: string; envText?: string; envMode?: number } = {}) {
+  function box(opts: { moved?: boolean; environ?: string; envText?: string; envMode?: number; cmdline?: (root: string) => string } = {}) {
     const base = mkdtempSync(join(tmpdir(), 'layout-prove-'))
     made.push(base)
-    const p = { root: join(base, 'opt-havn'), etc: join(base, 'etc-havn'), staging: join(base, 'staging'), backups: join(base, 'backups'), proc: join(base, 'proc') }
+    const p = { root: join(base, 'opt-havn'), etc: join(base, 'etc-havn'), staging: join(base, 'staging'), backups: join(base, 'backups'), proc: join(base, 'proc'), home: join(base, 'home-havn') }
     for (const d of Object.values(p)) mkdirSync(d)
-    // The running assistant's environment, NUL-separated as in /proc.
+    // The running assistant's environment and command line, NUL-separated as in /proc.
     mkdirSync(join(p.proc, '4242'))
     writeFileSync(join(p.proc, '4242', 'environ'), opts.environ ?? `HOME=/home/havn\0PATH=${UNIT}\0TELEGRAM_BOT_TOKEN=t\0`)
+    const cmd = opts.cmdline ?? ((r: string) => `/usr/bin/node\0--import\0${r}/dist/src/hosted/node-paths.js\0${r}/dist/src/index.js\0`)
+    writeFileSync(join(p.proc, '4242', 'cmdline'), cmd(p.root))
     if (opts.moved !== false) {
       writeFileSync(join(p.etc, 'havn.env'), opts.envText ?? 'X=1\n')
       chmodSync(join(p.etc, 'havn.env'), opts.envMode ?? 0o440)
@@ -665,6 +675,31 @@ describe.skipIf(!CAN_RUN_BOX_SCRIPTS || process.getuid?.() === 0)('the layout pr
     expect(b.code).toBe(1)
     const c = await prove(box(), { FAKE_PID: '0' })
     expect(c.out).toContain('havn is not running')
+    expect(c.code).toBe(1)
+  })
+
+  it('fails when havn has a .node_modules or .node_libraries in its home, even a dangling link (C1)', async () => {
+    for (const name of ['.node_modules', '.node_libraries']) {
+      const b = box()
+      mkdirSync(join(b.p.home, name))
+      const r = await prove(b)
+      expect(r.out, name).toContain(`${join(b.p.home, name)} exists (BAD STATE`)
+      expect(r.code).toBe(1)
+    }
+    const b = box()
+    symlinkSync('/nonexistent', join(b.p.home, '.node_modules'))
+    expect((await prove(b)).code).toBe(1)
+    expect((await prove(box())).out).toContain('no .node_modules or .node_libraries')
+  })
+
+  it('fails when the running assistant was started without the node-paths preload (C1)', async () => {
+    const ok = await prove(box())
+    expect(ok.out).toContain('the running assistant: started with the node-paths preload')
+    const r = await prove(box({ cmdline: (root) => `/usr/bin/node\0${root}/dist/src/index.js\0` }))
+    expect(r.out).toContain('the running assistant: started without the node-paths preload (BAD STATE')
+    expect(r.code).toBe(1)
+    // Named as some other argument does not count.
+    const c = await prove(box({ cmdline: (root) => `/usr/bin/node\0${root}/dist/src/index.js\0--import\0${root}/dist/src/hosted/node-paths.js\0` }))
     expect(c.code).toBe(1)
   })
 

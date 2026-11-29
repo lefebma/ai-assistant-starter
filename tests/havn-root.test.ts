@@ -642,7 +642,8 @@ describe('runUpdate', () => {
     }
     const post = h.calls.find((c) => c.file === 'runuser' && c.args[1] === 'havn')!
     expect(post.cwd).toBe(h.box)
-    expect(post.args.slice(-2)).toEqual(['/usr/bin/node', join(h.box, 'dist', 'scripts', 'post-update.js')])
+    // The node-paths preload first, so post-update never loads code from ~havn/.node_modules.
+    expect(post.args.slice(-4)).toEqual(['/usr/bin/node', '--import', join(h.box, 'dist', 'src', 'hosted', 'node-paths.js'), join(h.box, 'dist', 'scripts', 'post-update.js')])
     expect(post.args).toContain('HOME=/home/havn')
     // post-update runs after the swap and before the restart.
     const iPost = h.calls.indexOf(post)

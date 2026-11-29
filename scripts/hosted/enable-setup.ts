@@ -198,13 +198,13 @@ export function enableSetup(argv: string[], d: SetupDeps = realSetupDeps()): num
   d.run('systemctl', ['enable', '--now', HANDOFF_PATH_UNIT])
 
   // Issued as havn, so the link file belongs to the user the setup server runs as.
-  const out = d.output('runuser', ['-u', 'havn', '--', '/usr/bin/node', `${installDir}/dist/scripts/setup-web.js`, '--issue-link', hostname], installDir)
+  const out = d.output('runuser', ['-u', 'havn', '--', '/usr/bin/node', '--import', `${installDir}/dist/src/hosted/node-paths.js`, `${installDir}/dist/scripts/setup-web.js`, '--issue-link', hostname], installDir)
   d.run('systemctl', ['enable', '--now', SETUP_UNIT_NAME])
 
   d.log('\nWeb setup is live. Send the client this link:\n')
   d.log(`  ${out.trim().split('\n')[0]}\n`)
   d.log('It works once and expires in 48 hours. Caddy gets its certificate on the first visit; give it a minute.')
-  d.log(`Reissue later (as havn): node ${installDir}/dist/scripts/setup-web.js --issue-link ${hostname}`)
+  d.log(`Reissue later (as havn): node --import ${installDir}/dist/src/hosted/node-paths.js ${installDir}/dist/scripts/setup-web.js --issue-link ${hostname}`)
   return 0
 }
 
