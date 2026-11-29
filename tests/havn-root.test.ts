@@ -1,0 +1,653 @@
+/**
+ * Card #308, Task 8: the root tool that installs releases on a locked box.
+ *
+ * Everything runs against mkdtemp trees with fake deps: `run` stands in for
+ * runuser, npm, systemctl and pkill (tar is real, so extraction is real),
+ * `fetch` serves the release assets, and the clock is fake so the health
+ * check runs instantly.
+ */
+import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import {
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  readlinkSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, relative, sep } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import * as root from '../deploy/root/havn-root.mjs'
+import { DATA_DIRS, HAVN_ENV_FILE, LOCKED_ROOT, OWNER_FILES, UPDATE_REQUEST_NAME, UPDATE_STATUS_FILE } from '../src/hosted/layout.js'
+import { readRootUpdateStatus } from '../src/update/root-request.js'
+
+const REPO = join(__dirname, '..')
+const dirs: string[] = []
+function tmp(prefix = 'havn-root-'): string {
+  const d = mkdtempSync(join(tmpdir(), prefix))
+  dirs.push(d)
+  return d
+}
+afterEach(() => {
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true })
+})
+
+const ME = { uid: process.getuid!(), gid: process.getgid!() }
+
+// ---------- a release tarball and a box ----------
+
+interface ReleaseOpts {
+  version: string
+  /** Extra entries inside havn-src/, created after the base files. */
+  extra?: (src: string) => void
+}
+
+function makeRelease(opts: ReleaseOpts): { tar: Buffer; sha: string } {
+  const work = tmp('havn-rel-')
+  const src = join(work, 'havn-src')
+  mkdirSync(join(src, 'src'), { recursive: true })
+  mkdirSync(join(src, 'deploy', 'root'), { recursive: true })
+  mkdirSync(join(src, 'tests'), { recursive: true })
+  writeFileSync(join(src, 'VERSION'), `${opts.version}\n`)
+  writeFileSync(join(src, 'package.json'), JSON.stringify({ name: 'x', type: 'module' }))
+  writeFileSync(join(src, 'src', 'index.ts'), `// v${opts.version}\n`)
+  writeFileSync(join(src, 'tests', 'a.test.ts'), '// not code\n')
+  writeFileSync(join(src, 'CLAUDE.md'), '# repo dev notes, not the owner file\n')
+  writeFileSync(join(src, 'deploy', 'root', 'gog'), readFileSync(join(REPO, 'deploy', 'root', 'gog')))
+  opts.extra?.(src)
+  const out = join(work, 'havn-src.tar.gz')
+  execFileSync('tar', ['-czf', out, '-C', work, 'havn-src'], { env: { ...process.env, COPYFILE_DISABLE: '1' } })
+  const tar = readFileSync(out)
+  return { tar, sha: createHash('sha256').update(tar).digest('hex') }
+}
+
+function makeBox(version = '1.92.0'): string {
+  const box = tmp('havn-box-')
+  mkdirSync(join(box, 'dist', 'src'), { recursive: true })
+  mkdirSync(join(box, 'node_modules', 'old'), { recursive: true })
+  writeFileSync(join(box, 'VERSION'), `${version}\n`)
+  writeFileSync(join(box, 'package.json'), JSON.stringify({ name: 'x', type: 'module' }))
+  writeFileSync(join(box, 'dist', 'src', 'index.js'), `// v${version}\n`)
+  for (const d of DATA_DIRS) mkdirSync(join(box, d), { recursive: true })
+  writeFileSync(join(box, 'store', 'keep.db'), 'data')
+  writeFileSync(join(box, 'owner', 'PROFILE.md'), '# me\n')
+  symlinkSync('owner/PROFILE.md', join(box, 'PROFILE.md'))
+  return box
+}
+
+const TAR_URL = 'https://github.com/lefebma/ai-assistant-starter/releases/latest/download/havn-src.tar.gz'
+const SHA_URL = `${TAR_URL}.sha256`
+
+interface Scenario {
+  release: { tar: Buffer; sha: string }
+  /** Override what the .sha256 asset says. */
+  shaText?: string
+  /** HTTP status for the tarball. */
+  tarStatus?: number
+  /** is-active answer at this many ms after the restart. */
+  activeAt?: (msSinceRestart: number) => boolean
+  /** Runs inside the stage after the fake `npm ci`. */
+  afterInstall?: (dir: string) => void
+}
+
+interface Harness {
+  deps: Record<string, unknown>
+  calls: Array<{ file: string; args: string[]; cwd?: string; env?: Record<string, string> }>
+  chowns: string[]
+  restores: number
+  box: string
+  paths: Record<string, string>
+}
+
+function harness(s: Scenario, box = makeBox()): Harness {
+  const base = tmp('havn-sys-')
+  const paths = {
+    root: box,
+    staging: join(base, 'var-lib-havn-update'),
+    backups: join(base, 'var-backups-havn'),
+    status: join(base, 'run-havn-update', 'status.json'),
+    request: join(box, 'store', 'update-request.json'),
+    setupEnv: join(box, 'store', 'setup-env'),
+    envFile: join(base, 'etc-havn', 'havn.env'),
+  }
+  let clock = 1_800_000_000_000
+  let restartAt = -1
+  const h: Harness = { deps: {}, calls: [], chowns: [], restores: 0, box, paths }
+  const run = async (file: string, args: string[], opts: { cwd?: string; env?: Record<string, string> } = {}) => {
+    h.calls.push({ file, args, cwd: opts.cwd, env: opts.env })
+    const ok = { code: 0, stdout: '', stderr: '' }
+    if (file === 'pkill') return ok
+    if (file === 'pgrep') return { code: 1, stdout: '', stderr: '' }
+    if (file === 'systemctl') {
+      if (args[0] === 'restart') { restartAt = clock; return ok }
+      if (args[0] === 'is-active') {
+        const up = (s.activeAt ?? (() => true))(clock - restartAt)
+        return up ? { code: 0, stdout: 'active\n', stderr: '' } : { code: 3, stdout: 'failed\n', stderr: '' }
+      }
+      return ok
+    }
+    if (file === 'runuser') {
+      const dash = args.indexOf('--')
+      let cmd = args.slice(dash + 1)
+      if (cmd[0] === '/usr/bin/env') {
+        cmd = cmd.slice(1)
+        if (cmd[0] === '-i') cmd = cmd.slice(1)
+        while (cmd.length && /^[A-Z_]+=/.test(cmd[0])) cmd = cmd.slice(1)
+      }
+      if (cmd[0] === 'tar') {
+        const r = spawnSync('tar', cmd.slice(1), { cwd: opts.cwd })
+        return { code: r.status ?? 1, stdout: '', stderr: String(r.stderr) }
+      }
+      if (cmd[0] === 'npm' && cmd[1] === 'ci') {
+        mkdirSync(join(opts.cwd!, 'node_modules', 'newdep'), { recursive: true })
+        writeFileSync(join(opts.cwd!, 'node_modules', 'newdep', 'index.js'), '// new\n')
+        s.afterInstall?.(opts.cwd!)
+        return ok
+      }
+      if (cmd[0] === 'npm' && cmd[1] === 'run' && cmd[2] === 'build') {
+        mkdirSync(join(opts.cwd!, 'dist', 'scripts'), { recursive: true })
+        mkdirSync(join(opts.cwd!, 'dist', 'src'), { recursive: true })
+        writeFileSync(join(opts.cwd!, 'dist', 'scripts', 'post-update.js'), '// post\n')
+        writeFileSync(join(opts.cwd!, 'dist', 'src', 'index.js'), `// built ${readFileSync(join(opts.cwd!, 'VERSION'), 'utf-8').trim()}\n`)
+        return ok
+      }
+      return ok
+    }
+    return ok
+  }
+  const fetchFake = async (url: string) => {
+    if (url === TAR_URL) {
+      const st = s.tarStatus ?? 200
+      return st === 200 ? new Response(new Uint8Array(s.release.tar)) : new Response('Not Found', { status: st })
+    }
+    if (url === SHA_URL) return new Response(s.shaText ?? `${s.release.sha}  havn-src.tar.gz\n`)
+    return new Response('Not Found', { status: 404 })
+  }
+  const realRestore = root.restore
+  h.deps = {
+    paths,
+    run,
+    fetch: fetchFake,
+    now: () => clock,
+    sleep: async (ms: number) => { clock += ms },
+    chown: (p: string) => { h.chowns.push(p) },
+    lookup: () => ME,
+    log: () => {},
+    restore: (target: string, backup: string, deps: unknown) => { h.restores++; return realRestore(target, backup, deps) },
+  }
+  return h
+}
+
+function request(h: Harness, body: unknown = { want: 'latest', at: Date.now() }): void {
+  writeFileSync(h.paths.request, typeof body === 'string' ? body : JSON.stringify(body))
+}
+
+function status(h: Harness) {
+  return JSON.parse(readFileSync(h.paths.status, 'utf-8'))
+}
+
+function snapshot(dir: string): string[] {
+  const out: string[] = []
+  const walk = (d: string) => {
+    for (const e of readdirSync(d).sort()) {
+      const p = join(d, e)
+      const st = lstatSync(p)
+      const rel = relative(dir, p)
+      if (st.isSymbolicLink()) out.push(`${rel} -> ${readlinkSync(p)}`)
+      else if (st.isDirectory()) { out.push(`${rel}/`); walk(p) }
+      else out.push(`${rel} ${readFileSync(p, 'utf-8')}`)
+    }
+  }
+  walk(dir)
+  return out
+}
+
+// ---------- pure pieces ----------
+
+describe('filterEnv', () => {
+  it('keeps plain keys and drops code-running ones, comments and junk', () => {
+    expect(root.filterEnv('NODE_OPTIONS=--require x\nTIMEZONE=UTC\nGOG_BIN=/tmp/x\nLD_PRELOAD=y\n# c\n')).toBe('TIMEZONE=UTC\n')
+  })
+  it('drops PATH, HOME, lower case, export lines and lines without =', () => {
+    expect(root.filterEnv('PATH=/x\nHOME=/y\nlower=1\nexport A=1\nnoequals\n B=2\nOK_1=a=b\r\n')).toBe('OK_1=a=b\n')
+  })
+  it('has the deny list from the brief', () => {
+    expect(root.ENV_DENY.map((r: RegExp) => r.source)).toEqual(['^NODE_OPTIONS$', '^LD_', '^PATH$', '^HOME$', '_BIN$'])
+  })
+})
+
+describe('constants', () => {
+  it('copies DATA_DIRS and OWNER_FILES from layout.ts exactly', () => {
+    expect(root.DATA_DIRS).toEqual(DATA_DIRS)
+    expect(root.OWNER_FILES).toEqual(OWNER_FILES)
+  })
+  it('copies the fixed paths from layout.ts', () => {
+    expect(root.LOCKED_ROOT).toBe(LOCKED_ROOT)
+    expect(root.HAVN_ENV_FILE).toBe(HAVN_ENV_FILE)
+    expect(root.UPDATE_STATUS_FILE).toBe(UPDATE_STATUS_FILE)
+    expect(root.UPDATE_REQUEST_NAME).toBe(UPDATE_REQUEST_NAME)
+  })
+  it('lists the code paths from the brief, none of them data', () => {
+    expect(root.CODE_PATHS).toEqual(['dist', 'node_modules', 'src', 'scripts', 'public', 'templates', 'docs', 'deploy', 'package.json', 'package-lock.json', 'tsconfig.json', 'VERSION', '.npmrc', '.mcp.json', '.claude', 'CHANGELOG.md', 'README.md', 'LICENSE', 'bin'])
+    for (const p of root.CODE_PATHS) {
+      expect(DATA_DIRS).not.toContain(p)
+      expect(OWNER_FILES).not.toContain(p)
+    }
+  })
+})
+
+describe('compareVersions and parseSha256File', () => {
+  it('compares numerically', () => {
+    expect(root.compareVersions('1.91.1', '1.92.0')).toBeLessThan(0)
+    expect(root.compareVersions('1.100.0', '1.99.9')).toBeGreaterThan(0)
+    expect(root.compareVersions('2.0.0', '2.0.0')).toBe(0)
+    expect(() => root.compareVersions('1.2', '1.2.3')).toThrow()
+  })
+  it('reads sha256sum output', () => {
+    const hex = 'a'.repeat(64)
+    expect(root.parseSha256File(`${hex}  havn-src.tar.gz\n`)).toBe(hex)
+    expect(root.parseSha256File(`${'A'.repeat(64)}  havn-src.tar.gz`)).toBe(hex)
+    expect(root.parseSha256File('nope')).toBeNull()
+    expect(root.parseSha256File(`${'a'.repeat(63)}  x`)).toBeNull()
+    expect(root.parseSha256File('')).toBeNull()
+  })
+})
+
+describe('findEscapingLinks', () => {
+  it('finds absolute links and relative ones that leave the tree', () => {
+    const d = tmp()
+    mkdirSync(join(d, 'a', 'b'), { recursive: true })
+    writeFileSync(join(d, 'a', 'f'), '')
+    symlinkSync('/etc/shadow', join(d, 'a', 'abs'))
+    symlinkSync('../../..', join(d, 'a', 'b', 'up'))
+    symlinkSync('../f', join(d, 'a', 'b', 'in'))
+    mkdirSync(join(d, 'node_modules', '.bin'), { recursive: true })
+    symlinkSync('../pkg/cli.js', join(d, 'node_modules', '.bin', 'cli'))
+    expect(root.findEscapingLinks(d).map((p: string) => relative(d, p)).sort()).toEqual([join('a', 'abs'), join('a', 'b', 'up')])
+  })
+})
+
+// ---------- runUpdate ----------
+
+describe('runUpdate', () => {
+  it('does nothing and writes no status when there is no request', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    expect(await root.runUpdate(h.deps)).toBeNull()
+    expect(existsSync(h.paths.status)).toBe(false)
+    expect(h.calls).toEqual([])
+  })
+
+  it('refuses a request that is not want: latest, and removes it', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    request(h, { want: '1.0.0' })
+    const s = await root.runUpdate(h.deps)
+    expect(s).toMatchObject({ state: 'failed', reason: 'bad request', from: '1.92.0' })
+    expect(existsSync(h.paths.request)).toBe(false)
+    expect(h.calls).toEqual([])
+  })
+
+  it('refuses a request that is a symlink, never reading through it', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    const elsewhere = join(tmp(), 'target.json')
+    writeFileSync(elsewhere, JSON.stringify({ want: 'latest' }))
+    symlinkSync(elsewhere, h.paths.request)
+    const s = await root.runUpdate(h.deps)
+    expect(s).toMatchObject({ state: 'failed', reason: 'bad request' })
+    expect(existsSync(elsewhere)).toBe(true)
+    expect(() => lstatSync(h.paths.request)).toThrow()
+  })
+
+  it('refuses a request over 4 KiB', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    request(h, JSON.stringify({ want: 'latest', pad: 'x'.repeat(5000) }))
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'failed', reason: 'bad request' })
+  })
+
+  it('a sha mismatch is failed, checksum mismatch, and the target is untouched', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }), shaText: `${'0'.repeat(64)}  havn-src.tar.gz\n` })
+    const before = snapshot(h.box)
+    request(h)
+    const s = await root.runUpdate(h.deps)
+    expect(s).toMatchObject({ state: 'failed', reason: 'checksum mismatch', from: '1.92.0' })
+    expect(snapshot(h.box)).toEqual(before.filter((l) => !l.startsWith(join('store', UPDATE_REQUEST_NAME))))
+    expect(h.calls.find((c) => c.file === 'runuser')).toBeUndefined()
+    expect(status(h).state).toBe('failed')
+  })
+
+  it('a missing release (404 right after publish) is failed, not ready yet, nothing swapped', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }), tarStatus: 404 })
+    const before = snapshot(h.box)
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'failed', reason: 'the new release is not ready yet' })
+    expect(snapshot(h.box)).toEqual(before)
+  })
+
+  it('a release containing dist/x -> /etc/shadow is refused', async () => {
+    const release = makeRelease({
+      version: '1.93.0',
+      extra: (src) => { mkdirSync(join(src, 'dist')); symlinkSync('/etc/shadow', join(src, 'dist', 'x')) },
+    })
+    const h = harness({ release })
+    const before = snapshot(h.box)
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'failed', reason: 'release contains a link outside itself' })
+    expect(snapshot(h.box)).toEqual(before)
+    // Refused before any install script could run.
+    expect(h.calls.some((c) => c.args.includes('npm'))).toBe(false)
+  })
+
+  it('a link outside the stage made by npm ci is refused too', async () => {
+    const h = harness({
+      release: makeRelease({ version: '1.93.0' }),
+      afterInstall: (dir) => symlinkSync('/etc', join(dir, 'node_modules', 'evil')),
+    })
+    const before = snapshot(h.box)
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'failed', reason: 'release contains a link outside itself' })
+    expect(snapshot(h.box)).toEqual(before)
+  })
+
+  it('staged 1.91.1 while running 1.92.0 is current, with no swap', async () => {
+    const h = harness({ release: makeRelease({ version: '1.91.1' }) })
+    const before = snapshot(h.box)
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'current', from: '1.92.0' })
+    expect(snapshot(h.box)).toEqual(before)
+    expect(h.calls.some((c) => c.file === 'systemctl')).toBe(false)
+    expect(existsSync(h.paths.backups) ? readdirSync(h.paths.backups) : []).toEqual([])
+  })
+
+  it('happy path: new VERSION in place, old one in the backup, status updated', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    request(h)
+    const s = await root.runUpdate(h.deps)
+    expect(s).toMatchObject({ state: 'updated', from: '1.92.0', to: '1.93.0' })
+    expect(readFileSync(join(h.box, 'VERSION'), 'utf-8').trim()).toBe('1.93.0')
+    expect(readFileSync(join(h.box, 'dist', 'src', 'index.js'), 'utf-8')).toContain('built 1.93.0')
+    expect(existsSync(join(h.box, 'node_modules', 'newdep'))).toBe(true)
+    expect(existsSync(join(h.box, 'node_modules', 'old'))).toBe(false)
+    const backups = readdirSync(h.paths.backups)
+    expect(backups).toHaveLength(1)
+    expect(backups[0]).toMatch(/^v1\.92\.0-\d+$/)
+    expect(readFileSync(join(h.paths.backups, backups[0], 'VERSION'), 'utf-8').trim()).toBe('1.92.0')
+    // Data and owner files untouched, the repo's CLAUDE.md and tests/ not copied.
+    expect(readFileSync(join(h.box, 'store', 'keep.db'), 'utf-8')).toBe('data')
+    expect(readlinkSync(join(h.box, 'PROFILE.md'))).toBe('owner/PROFILE.md')
+    expect(existsSync(join(h.box, 'tests'))).toBe(false)
+    expect(readlinkSync(join(h.box, 'CLAUDE.md'))).toBe('owner/CLAUDE.md')
+    // The fixed shim and its CommonJS marker.
+    expect(readFileSync(join(h.box, 'bin', 'gog'), 'utf-8')).toBe(readFileSync(join(REPO, 'deploy', 'root', 'gog'), 'utf-8'))
+    expect(lstatSync(join(h.box, 'bin', 'gog')).mode & 0o777).toBe(0o755)
+    expect(JSON.parse(readFileSync(join(h.box, 'bin', 'package.json'), 'utf-8'))).toEqual({ type: 'commonjs' })
+    expect(lstatSync(join(h.box, 'bin', 'package.json')).mode & 0o777).toBe(0o644)
+    // The status file is what the bot reads, with at in epoch ms.
+    const read = readRootUpdateStatus(h.paths.status)
+    expect(read).toMatchObject({ state: 'updated', from: '1.92.0', to: '1.93.0' })
+    expect(read!.at).toBeGreaterThan(1_000_000_000_000)
+    expect(lstatSync(h.paths.status).mode & 0o777).toBe(0o644)
+    // The stage is gone.
+    expect(readdirSync(h.paths.staging).filter((e) => e.startsWith('stage-'))).toEqual([])
+    expect(h.restores).toBe(0)
+  })
+
+  it('runs build steps as havn-build with a fixed minimal env, and post-update as havn in /opt/havn', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    request(h)
+    await root.runUpdate(h.deps)
+    const UNIT_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+    for (const c of h.calls) {
+      expect(Object.keys(c.env ?? {}).sort()).toEqual(['PATH'])
+      expect(c.env!.PATH).toBe(UNIT_PATH)
+    }
+    const build = h.calls.filter((c) => c.file === 'runuser' && c.args[1] === 'havn-build')
+    expect(build.map((c) => c.args.slice(c.args.indexOf('-i') + 3).join(' '))).toEqual([
+      expect.stringMatching(/^tar -xzf /),
+      'npm ci --no-audit --no-fund --onnxruntime-node-install=skip',
+      'npm run build',
+    ])
+    for (const c of build) {
+      expect(c.args.slice(0, 6)).toEqual(['-u', 'havn-build', '--', '/usr/bin/env', '-i', `PATH=${UNIT_PATH}`])
+      expect(c.args[6]).toBe(`HOME=${join(h.paths.staging, 'home')}`)
+    }
+    const post = h.calls.find((c) => c.file === 'runuser' && c.args[1] === 'havn')!
+    expect(post.cwd).toBe(h.box)
+    expect(post.args.slice(-2)).toEqual(['/usr/bin/node', join(h.box, 'dist', 'scripts', 'post-update.js')])
+    expect(post.args).toContain('HOME=/home/havn')
+    // post-update runs after the swap and before the restart.
+    const iPost = h.calls.indexOf(post)
+    const iRestart = h.calls.findIndex((c) => c.file === 'systemctl' && c.args[0] === 'restart')
+    expect(iPost).toBeLessThan(iRestart)
+    // Build processes are killed before root takes the stage back.
+    const iKill = h.calls.findIndex((c) => c.file === 'pkill')
+    expect(h.calls[iKill].args).toEqual(['-KILL', '-u', 'havn-build'])
+  })
+
+  it('needs 60 s of continuous active: is-active failing at 20 s restores, once', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }), activeAt: (ms) => ms < 20_000 })
+    const before = snapshot(h.box)
+    request(h)
+    const s = await root.runUpdate(h.deps)
+    expect(s).toMatchObject({ state: 'rolled_back', from: '1.92.0', to: '1.93.0' })
+    expect(h.restores).toBe(1)
+    // Back to exactly the old tree, apart from the request (consumed) and the
+    // owner symlinks swap added, which point into owner/ and hold no code.
+    const addedLinks = (l: string) => OWNER_FILES.some((f) => l === `${f} -> owner/${f}`) && !before.includes(l)
+    expect(snapshot(h.box).filter((l) => !addedLinks(l))).toEqual(before)
+    expect(readFileSync(join(h.box, 'VERSION'), 'utf-8').trim()).toBe('1.92.0')
+    expect(readFileSync(join(h.box, 'dist', 'src', 'index.js'), 'utf-8')).toBe('// v1.92.0\n')
+    expect(existsSync(join(h.box, 'node_modules', 'old'))).toBe(true)
+    expect(existsSync(join(h.box, 'node_modules', 'newdep'))).toBe(false)
+    // Restarted twice: once into the new version, once back into the old.
+    expect(h.calls.filter((c) => c.file === 'systemctl' && c.args[0] === 'restart')).toHaveLength(2)
+    expect(status(h).state).toBe('rolled_back')
+  })
+
+  it('a bot that never comes up within 90 s rolls back', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }), activeAt: () => false })
+    request(h)
+    expect(await root.runUpdate(h.deps)).toMatchObject({ state: 'rolled_back' })
+    expect(h.restores).toBe(1)
+    expect(readFileSync(join(h.box, 'VERSION'), 'utf-8').trim()).toBe('1.92.0')
+  })
+
+  it('a throw after the swap still ends in a terminal state, never running', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    const run = h.deps.run as (f: string, a: string[], o: unknown) => Promise<unknown>
+    h.deps.run = async (f: string, a: string[], o: unknown) => {
+      if (f === 'systemctl' && a[0] === 'restart') throw new Error('dbus gone')
+      return run(f, a, o)
+    }
+    request(h)
+    const s = await root.runUpdate(h.deps)
+    expect(['rolled_back', 'failed']).toContain(s.state)
+    expect(status(h).state).not.toBe('running')
+    expect(readFileSync(join(h.box, 'VERSION'), 'utf-8').trim()).toBe('1.92.0')
+    expect(h.restores).toBe(1)
+  })
+
+  it('refuses to swap over a code path that is a symlink', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    const away = tmp()
+    rmSync(join(h.box, 'dist'), { recursive: true })
+    symlinkSync(away, join(h.box, 'dist'))
+    request(h)
+    const s = await root.runUpdate(h.deps)
+    expect(s.state).toBe('failed')
+    expect(lstatSync(join(h.box, 'dist')).isSymbolicLink()).toBe(true)
+    expect(readdirSync(away)).toEqual([])
+    expect(readFileSync(join(h.box, 'VERSION'), 'utf-8').trim()).toBe('1.92.0')
+  })
+
+  it('keeps the two newest backups', async () => {
+    const h = harness({ release: makeRelease({ version: '1.93.0' }) })
+    mkdirSync(h.paths.backups, { recursive: true })
+    for (const n of ['v1.90.0-100', 'v1.91.0-200', 'v1.91.5-300']) mkdirSync(join(h.paths.backups, n))
+    request(h)
+    await root.runUpdate(h.deps)
+    const left = readdirSync(h.paths.backups).sort()
+    expect(left).toHaveLength(2)
+    expect(left).toContain('v1.91.5-300')
+    expect(left.some((n) => n.startsWith('v1.92.0-'))).toBe(true)
+  })
+})
+
+// ---------- swap ----------
+
+describe('swap', () => {
+  function stageTree(): string {
+    const st = tmp('havn-stage-')
+    mkdirSync(join(st, 'dist', 'src'), { recursive: true })
+    mkdirSync(join(st, 'deploy', 'root'), { recursive: true })
+    mkdirSync(join(st, 'node_modules', 'n'), { recursive: true })
+    writeFileSync(join(st, 'dist', 'src', 'index.js'), '// new')
+    writeFileSync(join(st, 'VERSION'), '1.93.0\n')
+    writeFileSync(join(st, 'package.json'), JSON.stringify({ type: 'module' }))
+    writeFileSync(join(st, 'deploy', 'root', 'gog'), readFileSync(join(REPO, 'deploy', 'root', 'gog')))
+    mkdirSync(join(st, 'store'))
+    writeFileSync(join(st, 'store', 'planted'), 'x')
+    return st
+  }
+
+  it('never calls chown on a DATA_DIRS path or an owner file', () => {
+    const box = makeBox()
+    const chowns: string[] = []
+    const backup = join(tmp(), 'b')
+    root.swap(stageTree(), box, backup, { chown: (p: string) => chowns.push(p), log: () => {} })
+    expect(chowns.length).toBeGreaterThan(0)
+    for (const p of chowns) {
+      const top = relative(box, p).split(sep)[0]
+      expect(root.CODE_PATHS).toContain(top)
+      expect(DATA_DIRS).not.toContain(top)
+      expect(OWNER_FILES).not.toContain(top)
+    }
+    // A data dir in the stage is not copied over the box's.
+    expect(existsSync(join(box, 'store', 'planted'))).toBe(false)
+    expect(readFileSync(join(box, 'store', 'keep.db'), 'utf-8')).toBe('data')
+  })
+
+  it('restore puts the old code back and removes paths the stage added', () => {
+    const box = makeBox()
+    const before = snapshot(box)
+    const backup = join(tmp(), 'b')
+    const deps = { chown: () => {}, log: () => {} }
+    root.swap(stageTree(), box, backup, deps)
+    expect(existsSync(join(box, 'bin', 'gog'))).toBe(true)
+    root.restore(box, backup, deps)
+    // The owner symlinks swap added stay: they point into owner/ and hold no code.
+    const after = snapshot(box).filter((l) => !OWNER_FILES.some((f) => l.startsWith(`${f} -> `)) || before.includes(l))
+    expect(after).toEqual(before)
+  })
+
+  it('installs a gog shim that real node runs under a "type": "module" root', () => {
+    const box = makeBox()
+    root.swap(stageTree(), box, join(tmp(), 'b'), { chown: () => {}, log: () => {} })
+    const fakeDir = tmp()
+    const fake = join(fakeDir, 'real-gog')
+    writeFileSync(fake, `#!${process.execPath}\nprocess.stdout.write('ARGS:' + JSON.stringify(process.argv.slice(2)))\n`)
+    chmodSync(fake, 0o755)
+    const r = spawnSync(process.execPath, [join(box, 'bin', 'gog'), 'version', '--x'], {
+      env: { PATH: process.env.PATH ?? '', HAVN_GOG_REAL: fake },
+      encoding: 'utf-8',
+    })
+    expect(r.stderr).toBe('')
+    expect(r.stdout).toBe('ARGS:["version","--x"]')
+    expect(r.status).toBe(0)
+  })
+})
+
+// ---------- importEnv ----------
+
+describe('importEnv', () => {
+  function envHarness() {
+    const box = makeBox()
+    const etc = tmp('havn-etc-')
+    const chowns: Array<[string, number, number]> = []
+    const deps = {
+      paths: { root: box, setupEnv: join(box, 'store', 'setup-env'), envFile: join(etc, 'havn.env') },
+      chown: (p: string, u: number, g: number) => { chowns.push([p, u, g]) },
+      lookup: (name: string) => (name === 'havn' ? { uid: ME.uid, gid: 4242 } : ME),
+      log: () => {},
+    }
+    return { box, etc, deps, chowns }
+  }
+
+  it('does nothing when there is no setup-env', () => {
+    const { etc, deps } = envHarness()
+    expect(root.importEnv(deps)).toBe(false)
+    expect(readdirSync(etc)).toEqual([])
+  })
+
+  it('throws, writes nothing and removes the link when setup-env is a symlink', () => {
+    const { etc, deps } = envHarness()
+    const secret = join(tmp(), 'shadow')
+    writeFileSync(secret, 'ROOT_ONLY=1\n')
+    symlinkSync(secret, deps.paths.setupEnv)
+    expect(() => root.importEnv(deps)).toThrow()
+    expect(readdirSync(etc)).toEqual([])
+    expect(() => lstatSync(deps.paths.setupEnv)).toThrow()
+    expect(readFileSync(secret, 'utf-8')).toBe('ROOT_ONLY=1\n')
+  })
+
+  it('throws and writes nothing when setup-env is not owned by havn', () => {
+    const { etc, deps } = envHarness()
+    writeFileSync(deps.paths.setupEnv, 'A=1\n')
+    deps.lookup = (name: string) => (name === 'havn' ? { uid: ME.uid + 1, gid: 4242 } : ME)
+    expect(() => root.importEnv(deps)).toThrow()
+    expect(readdirSync(etc)).toEqual([])
+  })
+
+  it('throws when setup-env is over 64 KiB', () => {
+    const { etc, deps } = envHarness()
+    writeFileSync(deps.paths.setupEnv, `A=${'x'.repeat(70 * 1024)}\n`)
+    expect(() => root.importEnv(deps)).toThrow()
+    expect(readdirSync(etc)).toEqual([])
+  })
+
+  it('filters, merges over existing keys with setup winning, writes root:havn 0640 and removes setup-env', () => {
+    const { etc, deps, chowns } = envHarness()
+    writeFileSync(deps.paths.envFile, '# kept\nTIMEZONE=UTC\nOLD=1\n')
+    writeFileSync(deps.paths.setupEnv, 'TIMEZONE=America/Toronto\nNODE_OPTIONS=--require /tmp/x\nNEW=2\n')
+    expect(root.importEnv(deps)).toBe(true)
+    expect(readFileSync(deps.paths.envFile, 'utf-8')).toBe('# kept\nTIMEZONE=America/Toronto\nOLD=1\nNEW=2\n')
+    expect(lstatSync(deps.paths.envFile).mode & 0o777).toBe(0o640)
+    expect(chowns.some(([, u, g]) => u === 0 && g === 4242)).toBe(true)
+    expect(existsSync(deps.paths.setupEnv)).toBe(false)
+    expect(readdirSync(etc)).toEqual(['havn.env'])
+  })
+})
+
+// ---------- unit and config files ----------
+
+describe('deploy/root files', () => {
+  const read = (f: string) => readFileSync(join(REPO, 'deploy', 'root', f), 'utf-8')
+
+  it('the path unit watches the request the bot writes', () => {
+    const t = read('havn-update.path')
+    expect(t).toContain(`PathModified=${LOCKED_ROOT}/store/${UPDATE_REQUEST_NAME}`)
+    expect(t).toContain('Unit=havn-update.service')
+  })
+
+  it('the service is a root oneshot running the root tool with the unit PATH', () => {
+    const t = read('havn-update.service')
+    expect(t).toContain('Type=oneshot')
+    expect(t).toContain('ExecStart=/usr/bin/node /usr/local/lib/havn/havn-root.mjs update')
+    expect(t).toContain('User=root')
+    expect(t).toContain('Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin')
+  })
+
+  it('gitconfig holds only the two keys safe-git exempts', () => {
+    const keys = read('gitconfig').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))
+    expect(keys).toEqual(['[core]', 'hooksPath = /dev/null', '[safe]', 'directory = /opt/havn/workspaces/*'])
+  })
+
+  it('ssh_config pins host keys and runs nothing local', () => {
+    const lines = read('ssh_config').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))
+    expect(lines).toEqual(['Host *', 'StrictHostKeyChecking yes', 'PermitLocalCommand no', 'ForwardAgent no', 'UpdateHostKeys no'])
+  })
+
+  it('havn-root.mjs imports only node built-ins', () => {
+    const src = read('havn-root.mjs')
+    const specs = [...src.matchAll(/^import .* from '([^']+)'/gm)].map((m) => m[1])
+    expect(specs.length).toBeGreaterThan(0)
+    for (const s of specs) expect(s.startsWith('node:')).toBe(true)
+    expect(src).not.toMatch(/(^|[^.\w])exec\(|execSync\(|shell:\s*true/m)
+  })
+})

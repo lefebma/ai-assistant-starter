@@ -85,6 +85,31 @@ export function syncReplyConventions(): void {
   }
 }
 
+/**
+ * The owner-facing reconciliation a source update ends with: install any new
+ * always-on skills bundled in templates/ (existing user skills are never
+ * overwritten), register the browser tools for installs that predate them,
+ * and teach CLAUDE.md the reply conventions. Each step logs and carries on.
+ *
+ * Shared by applySourceUpdate and scripts/post-update.ts, which root runs as
+ * havn after it installs a release on a locked box (deploy/root/havn-root.mjs).
+ */
+export function runPostUpdateSync(): void {
+  try {
+    const syncResult = syncAlwaysOnSkills()
+    if (syncResult.installed.length > 0) {
+      logger.info({ installed: syncResult.installed }, 'Installed new always-on skills')
+    }
+    if (syncResult.errors.length > 0) {
+      logger.warn({ errors: syncResult.errors }, 'Some always-on skills failed to install')
+    }
+  } catch (syncErr) {
+    logger.warn({ syncErr }, 'Always-on skill sync failed; continuing update')
+  }
+  syncPlaywrightMcp()
+  syncReplyConventions()
+}
+
 const GITHUB_REPO = 'lefebma/ai-assistant-starter'
 const GITHUB_RAW_BASE = `https://raw.githubusercontent.com/${GITHUB_REPO}/main`
 const GITHUB_TARBALL_URL = `https://github.com/${GITHUB_REPO}/archive/refs/heads/main.tar.gz`
@@ -447,23 +472,8 @@ async function applySourceUpdate(currentVersion: string, targetVersion: string):
       }
     }
 
-    // 6b. Install any new always-on skills bundled in templates/
-    // (existing user skills are never overwritten)
-    try {
-      const syncResult = syncAlwaysOnSkills()
-      if (syncResult.installed.length > 0) {
-        logger.info({ installed: syncResult.installed }, 'Installed new always-on skills')
-      }
-      if (syncResult.errors.length > 0) {
-        logger.warn({ errors: syncResult.errors }, 'Some always-on skills failed to install')
-      }
-    } catch (syncErr) {
-      logger.warn({ syncErr }, 'Always-on skill sync failed; continuing update')
-    }
-
-    // 6c. Register the browser tools for installs that predate them.
-    syncPlaywrightMcp()
-    syncReplyConventions()
+    // 6b/6c. New always-on skills, browser tools, CLAUDE.md conventions.
+    runPostUpdateSync()
 
     // 7. Reinstall against the lockfile that came with the update. Dev
     //    dependencies included: the build step needs tsc.

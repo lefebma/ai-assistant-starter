@@ -1,0 +1,5 @@
+Host *
+	StrictHostKeyChecking yes
+	PermitLocalCommand no
+	ForwardAgent no
+	UpdateHostKeys no

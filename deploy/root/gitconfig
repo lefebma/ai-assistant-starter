@@ -1,0 +1,4 @@
+[core]
+	hooksPath = /dev/null
+[safe]
+	directory = /opt/havn/workspaces/*

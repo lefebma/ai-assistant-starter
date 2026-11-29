@@ -1,0 +1,11 @@
+# Installed by havn-root (card #308). Installs the latest release as root from
+# a root-owned script outside the app tree, builds it as havn-build, and
+# writes /run/havn-update/status.json for the bot.
+[Unit]
+Description=Install the latest Havn release
+
+[Service]
+Type=oneshot
+User=root
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/node /usr/local/lib/havn/havn-root.mjs update
