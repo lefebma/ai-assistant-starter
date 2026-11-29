@@ -10,6 +10,7 @@ import {
 } from './db.js'
 import { computeNextRun } from './scheduler.js'
 import { installTimezone } from './env.js'
+import { applyStoredTimezone } from './hosted/timezone.js'
 import { loadRoles } from './assurance/roles.js'
 import { ROLES_FILE } from './config.js'
 import { getProject } from './projects/store.js'
@@ -43,6 +44,7 @@ function parseFlag(args: string[], flag: string): string | null {
 
 function main(): void {
   initDatabase()
+  applyStoredTimezone()
 
   const args = process.argv.slice(2)
   const cmd = args[0]

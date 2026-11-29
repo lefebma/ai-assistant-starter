@@ -5,6 +5,7 @@
  * word for word.
  */
 import { initDatabase } from '../db.js'
+import { applyStoredTimezone } from '../hosted/timezone.js'
 import { installTimezone } from '../env.js'
 import { logger } from '../logger.js'
 import { listAuthedAccounts } from '../ms/store.js'
@@ -15,6 +16,7 @@ import { createMapsClient } from '../maps/client.js'
 
 export async function main(argv: string[]): Promise<string> {
   initDatabase()
+  applyStoredTimezone()
   const tz = installTimezone()
   // The command word only.
   logger.info({ command: argv[0] ?? '' }, 'proactive control')

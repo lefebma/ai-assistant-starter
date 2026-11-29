@@ -110,13 +110,28 @@ describe('applyProfile', () => {
     const { root, home } = project()
     writeFileSync(join(root, '.env'), 'TIMEZONE=America/New_York\nFOO=1\n')
     const setState = vi.fn()
-    const res = await applyProfile(root, home, FULL, { fetch: fakeFetch(), setState, locked: true })
-    expect(setState).toHaveBeenCalledWith(TIMEZONE_STATE_KEY, 'Europe/London')
-    expect(TIMEZONE_STATE_KEY).toBe('timezone')
-    expect(setState).toHaveBeenCalledWith(RESTART_AFTER_REPLY_KEY, expect.any(String))
-    expect(read(root, '.env')).not.toContain('Europe/London')
-    expect(res.timezoneChanged).toBe(true)
-    setTimezoneOverride(null)
+    try {
+      const res = await applyProfile(root, home, FULL, { fetch: fakeFetch(), setState, locked: true })
+      expect(setState).toHaveBeenCalledWith(TIMEZONE_STATE_KEY, 'Europe/London')
+      expect(TIMEZONE_STATE_KEY).toBe('timezone')
+      expect(setState).toHaveBeenCalledWith(RESTART_AFTER_REPLY_KEY, expect.any(String))
+      expect(read(root, '.env')).not.toContain('Europe/London')
+      expect(res.timezoneChanged).toBe(true)
+    } finally {
+      setTimezoneOverride(null)
+    }
+  })
+
+  it('locked layout with an unchanged timezone stores nothing', async () => {
+    const { root, home } = project({ timezone: 'Europe/London' })
+    const setState = vi.fn()
+    try {
+      const res = await applyProfile(root, home, FULL, { fetch: fakeFetch(), setState, locked: true })
+      expect(res.timezoneChanged).toBe(false)
+      expect(setState).not.toHaveBeenCalledWith(TIMEZONE_STATE_KEY, expect.anything())
+    } finally {
+      setTimezoneOverride(null)
+    }
   })
 
   it('appends TIMEZONE when .env has none', async () => {

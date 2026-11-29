@@ -232,10 +232,14 @@ describe('owner file symlink', () => {
     mkdirSync(join(r, 'owner'))
     writeFileSync(join(r, 'owner', 'PROFILE.md'), PROFILE)
     symlinkSync(join('owner', 'PROFILE.md'), join(r, 'PROFILE.md'))
-    goals.addGoal('Ship it', goals.readGoals(r).version, r)
-    expect(lstatSync(join(r, 'PROFILE.md')).isSymbolicLink()).toBe(true)
-    expect(readFileSync(join(r, 'owner', 'PROFILE.md'), 'utf-8')).toContain('Ship it')
-    expect(readdirSync(join(r, 'owner')).filter((f) => f.endsWith('.tmp'))).toEqual([])
-    expect(readdirSync(r).filter((f) => f.endsWith('.tmp'))).toEqual([])
+    try {
+      goals.addGoal('Ship it', goals.readGoals(r).version, r)
+      expect(lstatSync(join(r, 'PROFILE.md')).isSymbolicLink()).toBe(true)
+      expect(readFileSync(join(r, 'owner', 'PROFILE.md'), 'utf-8')).toContain('Ship it')
+      expect(readdirSync(join(r, 'owner')).filter((f) => f.endsWith('.tmp'))).toEqual([])
+      expect(readdirSync(r).filter((f) => f.endsWith('.tmp'))).toEqual([])
+    } finally {
+      rmSync(r, { recursive: true, force: true })
+    }
   })
 })
