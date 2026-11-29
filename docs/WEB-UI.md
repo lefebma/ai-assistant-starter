@@ -223,7 +223,7 @@ A hosted assistant only answers on the addresses its provider has opened. Ask
 your provider to run this on the box, once:
 
 ```
-sudo node /home/havn/havn/dist/scripts/hosted/enable-teams.js <hostname> --web
+sudo node /opt/havn/dist/scripts/hosted/enable-teams.js <hostname> --web
 ```
 
 It opens `/app`, records the address, and needs a service restart. If the box

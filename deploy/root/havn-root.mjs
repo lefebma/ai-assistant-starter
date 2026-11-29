@@ -2,6 +2,7 @@
 //
 // Installed root-owned at /usr/local/lib/havn/havn-root.mjs and run as
 //   /usr/bin/node /usr/local/lib/havn/havn-root.mjs update | import-env | recover | provision | move [--undo]
+//     | env-set [KEY=value ...]   (no arguments: KEY=value lines on stdin)
 // It is never run from the app tree, and it uses Node built-ins only: there is
 // no node_modules next to it, and it must not trust anything havn can write.
 //
@@ -1821,6 +1822,90 @@ function writeImportedMarker(deps) {
   renameSync(mtmp, marker)
 }
 
+// ---------- env-set (Task 11): operator settings into havn.env ----------
+
+/** The lock is held: an update, a move or another env-set is running. */
+export const ENV_SET_BUSY = 'An update or a move is running on this box. Try again in a few minutes.'
+const MAX_ENV_SET_BYTES = 64 * 1024
+
+/**
+ * Why one `KEY=value` line may not go into havn.env, or null when it may.
+ * The same rules as filterEnv (the allowlist, then values both systemd and
+ * the app read the same way), but a refusal here is loud: the operator asked
+ * for this setting by name.
+ */
+function envSetRefusal(line) {
+  const eq = line.indexOf('=')
+  if (eq <= 0) return { key: line.slice(0, 40), why: 'not KEY=value' }
+  const key = line.slice(0, eq)
+  if (!envKeyAllowed(key)) return { key, why: 'not a setting havn.env may hold' }
+  if (UNSAFE_VALUE.test(line.slice(eq + 1))) return { key, why: 'its value has a quote, a backslash or a control character' }
+  return null
+}
+
+/**
+ * Set settings in /etc/havn/havn.env for an operator script on a locked box
+ * (enable-teams, witness-token), so nothing ever writes it but root and this
+ * tool. Each line is `KEY=value`. Every line must pass, or nothing changes;
+ * a refusal names the key, never the value. Existing lines keep their place
+ * (mergeEnv), the file stays root:havn 0640, and it is written whole under
+ * the update lock. The file must already exist: before setup has run, web
+ * setup refuses a box that has one. Returns the keys set.
+ */
+export function envSet(lines, depsIn) {
+  const deps = resolveDeps(depsIn)
+  if ((deps.uid ?? process.getuid?.()) !== 0) throw new Plain('run env-set as root')
+  const given = lines.map(stripCr).filter((l) => l !== '')
+  if (!given.length) throw new Plain('no settings given; pass KEY=value on the command line or on stdin')
+  const bad = given.map(envSetRefusal).filter(Boolean)
+  if (bad.length) throw new Plain(`refused: ${bad.map((b) => `${showName(b.key)} (${b.why})`).join(', ')}; nothing was changed`)
+
+  const release = takeLock(deps)
+  if (!release) throw new Plain(ENV_SET_BUSY)
+  try {
+    const { envFile } = deps.paths
+    const existing = readNoFollow(envFile, 1024 * 1024, `${envFile} is not a plain file`)
+    if (existing === null) throw new Plain(`${envFile} does not exist yet; finish setup first`)
+    const incoming = given.map((l) => `${l}\n`).join('')
+    installEnvFile(envFile, mergeEnv(existing, incoming), deps.lookup(APP_USER).gid, deps)
+  } finally {
+    release()
+  }
+  return [...new Set(given.map((l) => l.slice(0, l.indexOf('='))))]
+}
+
+/**
+ * `env-set [KEY=value ...]` as the command line sees it. With no arguments
+ * the lines come from stdin, which keeps secrets off the process list. 0
+ * done, EXIT_BUSY when the lock is held, 1 for a refusal or anything else.
+ */
+export async function envSetCli(depsIn, argv = [], stdinText = '', out = process.stdout, err = process.stderr) {
+  try {
+    if (stdinText.length > MAX_ENV_SET_BYTES) throw new Plain('too much on stdin')
+    const lines = argv.length ? argv : stdinText.split('\n')
+    const keys = envSet(lines, depsIn)
+    out.write(`Set ${keys.join(', ')} in ${(depsIn?.paths?.envFile) ?? HAVN_ENV_FILE}. Restart havn to apply.\n`)
+    return 0
+  } catch (e) {
+    err.write(`havn-root env-set: ${e && e.message}\n`)
+    return e instanceof Plain && e.reason === ENV_SET_BUSY ? EXIT_BUSY : 1
+  }
+}
+
+/** All of stdin, capped (env-set's input is a few lines). Empty when stdin is a terminal. */
+function readStdin(max) {
+  if (process.stdin.isTTY) return ''
+  const buf = Buffer.alloc(max + 1)
+  let n = 0
+  for (;;) {
+    const r = readSync(0, buf, n, buf.length - n, null)
+    if (r === 0) break
+    n += r
+    if (n > max) throw new Plain('too much on stdin')
+  }
+  return buf.subarray(0, n).toString('utf-8')
+}
+
 // ---------- move (Task 10): an existing box to /opt/havn ----------
 //
 // Old boxes run from /home/havn/havn, a tree havn (and so the assistant) owns
@@ -2788,6 +2873,17 @@ async function main(argv) {
     return 0
   }
   if (cmd === 'provision') return provisionCli()
+  if (cmd === 'env-set') {
+    const args = argv.slice(1)
+    let text = ''
+    try {
+      if (!args.length) text = readStdin(MAX_ENV_SET_BYTES)
+    } catch (err) {
+      process.stderr.write(`havn-root env-set: ${err && err.message}\n`)
+      return 1
+    }
+    return envSetCli(undefined, args, text)
+  }
   if (cmd === 'move') {
     // The operator's ssh may drop mid-move: finish (or undo) anyway, and
     // never die on a closed output.
@@ -2796,7 +2892,7 @@ async function main(argv) {
     process.stderr.on('error', () => {})
     return moveCli(undefined, argv.slice(1))
   }
-  process.stderr.write('usage: havn-root.mjs update | import-env | recover | provision | move [--keep-roles | --undo]\n')
+  process.stderr.write('usage: havn-root.mjs update | import-env | recover | provision | move [--keep-roles | --undo] | env-set [KEY=value ...]\n')
   return 2
 }
 

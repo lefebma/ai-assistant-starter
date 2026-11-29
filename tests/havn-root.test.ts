@@ -1345,6 +1345,112 @@ describe('importEnv', () => {
   })
 })
 
+// ---------- env-set (Task 11) ----------
+
+describe('env-set', () => {
+  function setHarness(initial: string | null = 'TELEGRAM_BOT_TOKEN=1:a\nPUBLIC_HOSTNAME=old.example\n') {
+    const etc = tmp('havn-etc-')
+    const sys = tmp('havn-sys-')
+    const envFile = join(etc, 'havn.env')
+    if (initial !== null) writeFileSync(envFile, initial)
+    const fchowns: Array<[number, number]> = []
+    const deps = {
+      paths: { envFile, lock: join(sys, 'run', 'lock') },
+      uid: 0,
+      chown: () => {},
+      fchown: (_fd: number, u: number, g: number) => { fchowns.push([u, g]) },
+      lookup: (name: string) => (name === 'havn' ? { uid: 1000, gid: 4242 } : ME),
+      proc: fakeProc(),
+      log: () => {},
+    }
+    return { envFile, deps, fchowns, sys }
+  }
+
+  it('merges allowed keys into havn.env, root:havn 0640, keeping the rest in place', () => {
+    const { envFile, deps, fchowns } = setHarness()
+    expect(root.envSet(['PUBLIC_HOSTNAME=box.example', 'HTTP_BEARER_TOKEN=abc123'], deps)).toEqual(['PUBLIC_HOSTNAME', 'HTTP_BEARER_TOKEN'])
+    expect(readFileSync(envFile, 'utf-8')).toBe('TELEGRAM_BOT_TOKEN=1:a\nPUBLIC_HOSTNAME=box.example\nHTTP_BEARER_TOKEN=abc123\n')
+    expect(statSync(envFile).mode & 0o777).toBe(0o640)
+    expect(fchowns).toEqual([[0, 4242]])
+  })
+
+  it('refuses a key the box may not hold, and changes nothing', () => {
+    const { envFile, deps } = setHarness()
+    const before = readFileSync(envFile, 'utf-8')
+    for (const bad of ['NODE_OPTIONS=--require /tmp/x', 'HAVN_GOG_REAL=/tmp/x', 'PATH=/tmp', 'EGRESS=off', 'NOT_A_SETTING=1', 'lower=1']) {
+      expect(() => root.envSet(['PUBLIC_HOSTNAME=box.example', bad], deps), bad).toThrow(/refused.*nothing was changed/)
+    }
+    expect(readFileSync(envFile, 'utf-8')).toBe(before)
+  })
+
+  it('refuses a value with a quote, a backslash or a control character, and never echoes it', () => {
+    const { envFile, deps } = setHarness()
+    const before = readFileSync(envFile, 'utf-8')
+    for (const v of ['a"b', "a'b", 'a\\b', 'a\rb', 'a\tb', 'a\u0000b', 'a\u007fb']) {
+      let msg = ''
+      try { root.envSet([`HTTP_BEARER_TOKEN=${v}`], deps) } catch (e) { msg = (e as Error).message }
+      expect(msg, JSON.stringify(v)).toMatch(/HTTP_BEARER_TOKEN.*nothing was changed/)
+      expect(msg).not.toContain(v)
+    }
+    expect(readFileSync(envFile, 'utf-8')).toBe(before)
+  })
+
+  it('takes KEY=value lines from stdin text, CRLF and blank lines included', async () => {
+    const { envFile, deps } = setHarness()
+    const out: string[] = []
+    const err: string[] = []
+    const code = await root.envSetCli(deps, [], 'PUBLIC_HOSTNAME=box.example\r\n\nAUDIT_WITNESS_TOKEN=t0k\n', { write: (s: string) => { out.push(s) } }, { write: (s: string) => { err.push(s) } })
+    expect(err.join('')).toBe('')
+    expect(code).toBe(0)
+    expect(readFileSync(envFile, 'utf-8')).toBe('TELEGRAM_BOT_TOKEN=1:a\nPUBLIC_HOSTNAME=box.example\nAUDIT_WITNESS_TOKEN=t0k\n')
+    // Names only, never values.
+    expect(out.join('')).toContain('PUBLIC_HOSTNAME, AUDIT_WITNESS_TOKEN')
+    expect(out.join('')).not.toContain('t0k')
+  })
+
+  it('takes them from argv too, and a refusal exits 1', async () => {
+    const { envFile, deps } = setHarness()
+    const w = { write: () => {} }
+    expect(await root.envSetCli(deps, ['PUBLIC_HOSTNAME=a.example'], '', w, w)).toBe(0)
+    expect(readFileSync(envFile, 'utf-8')).toContain('PUBLIC_HOSTNAME=a.example\n')
+    expect(await root.envSetCli(deps, ['LD_PRELOAD=/tmp/x.so'], '', w, w)).toBe(1)
+    expect(await root.envSetCli(deps, [], '', w, w)).toBe(1)
+  })
+
+  it('needs root, an existing havn.env that is not a link, and the lock', async () => {
+    const a = setHarness()
+    expect(() => root.envSet(['PUBLIC_HOSTNAME=a.example'], { ...a.deps, uid: 1000 })).toThrow(/as root/)
+    const b = setHarness(null)
+    expect(() => root.envSet(['PUBLIC_HOSTNAME=a.example'], b.deps)).toThrow(/does not exist yet/)
+    expect(existsSync(b.envFile)).toBe(false)
+    const c = setHarness(null)
+    const victim = join(tmp(), 'victim')
+    writeFileSync(victim, 'X=1\n')
+    symlinkSync(victim, c.envFile)
+    expect(() => root.envSet(['PUBLIC_HOSTNAME=a.example'], c.deps)).toThrow()
+    expect(readFileSync(victim, 'utf-8')).toBe('X=1\n')
+    const d = setHarness()
+    mkdirSync(join(d.sys, 'run'), { recursive: true })
+    writeFileSync(join(d.sys, 'run', 'lock'), JSON.stringify({ pid: 4242, boot: 'boot-1', start: 'S' }))
+    const busy = { ...d.deps, proc: fakeProc({ 4242: { start: 'S', uid: 0 } }) }
+    expect(() => root.envSet(['PUBLIC_HOSTNAME=a.example'], busy)).toThrow(/running/)
+    const w = { write: () => {} }
+    expect(await root.envSetCli(busy, ['PUBLIC_HOSTNAME=a.example'], '', w, w)).toBe(root.EXIT_BUSY)
+  })
+
+  it.skipIf(process.getuid?.() === 0)('the real command line reads stdin and refuses to run as anyone but root', () => {
+    const r = spawnSync(process.execPath, [join(REPO, 'deploy', 'root', 'havn-root.mjs'), 'env-set'], { input: 'PUBLIC_HOSTNAME=x.example\n', encoding: 'utf-8' })
+    expect(r.stderr).toContain('havn-root env-set: run env-set as root')
+    expect(r.status).toBe(1)
+  })
+
+  it('every key the operator scripts set is one havn.env may hold', () => {
+    for (const k of ['PUBLIC_HOSTNAME', 'HTTP_BEARER_TOKEN', 'AUDIT_WITNESS_URL', 'AUDIT_WITNESS_TOKEN', 'TEAMS_APP_ID', 'TEAMS_APP_SECRET', 'TEAMS_TENANT_ID']) {
+      expect(root.envKeyAllowed(k), k).toBe(true)
+    }
+  })
+})
+
 describe('SETUP_ENV_ALLOW', () => {
   it('is a subset of ENV_ALLOW', () => {
     for (const k of root.SETUP_ENV_ALLOW) expect(root.ENV_ALLOW.has(k), k).toBe(true)

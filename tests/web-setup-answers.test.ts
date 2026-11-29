@@ -202,7 +202,8 @@ describe('setup edge', () => {
     expect(buildHandoffService('/opt/havn', false)).not.toContain(pre)
     // enable-setup asks its own install, which is root-owned /opt/havn on a new box.
     const src = readFileSync(join(__dirname, '..', 'scripts', 'hosted', 'enable-setup.ts'), 'utf-8')
-    expect(src).toContain('buildHandoffService(INSTALL_DIR, onLockedLayout())')
-    expect(src).toContain("import { onLockedLayout } from '../../src/hosted/layout.js'")
+    expect(src).toContain('buildHandoffService(installDir, d.locked)')
+    expect(src).toContain('locked: onLockedLayout(),')
+    expect(src).toContain('const installDir = LOCKED_ROOT')
   })
 })

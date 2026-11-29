@@ -3,11 +3,17 @@
  *
  * Run as root from the havn-admin login (the havn user has no general sudo),
  * once, after cloud-init has finished and the app is built:
- *   sudo node /home/havn/havn/dist/scripts/hosted/enable-teams.js <hostname>
- *   sudo node /home/havn/havn/dist/scripts/hosted/enable-teams.js <hostname> --voice
- *   sudo node /home/havn/havn/dist/scripts/hosted/enable-teams.js <hostname> --web
+ *   sudo node /opt/havn/dist/scripts/hosted/enable-teams.js <hostname>
+ *   sudo node /opt/havn/dist/scripts/hosted/enable-teams.js <hostname> --voice
+ *   sudo node /opt/havn/dist/scripts/hosted/enable-teams.js <hostname> --web
  *
- * --voice exposes the voice UI and records PUBLIC_HOSTNAME in .env so the
+ * Card #308: it runs only from root-owned /opt/havn (assertRootOwnedTree and
+ * the locked layout), so a box still on /home/havn/havn is refused until it
+ * moves. Its settings go into /etc/havn/havn.env through the root tool
+ * (`havn-root.mjs env-set`, the same allowlist and value checks as every
+ * other write there); root never reads or writes a havn-owned .env.
+ *
+ * --voice exposes the voice UI and records PUBLIC_HOSTNAME in havn.env so the
  * assistant can build links for it. The page is not gated by a shared secret in
  * this config: each user mints their own expiring link with `/voice ui` in
  * chat, and the app validates it (src/voice-links.ts).
@@ -23,71 +29,108 @@
  * DNS to manage; an owned subdomain works the same way. Every command runs via
  * execFileSync with an argument array: no shell, nothing interpolated.
  */
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { writeFileSync, readFileSync, mkdirSync } from 'node:fs'
-import { resolve, dirname } from 'node:path'
-import { ACCESS_LOG_PATH, buildCaddyfile, ensureBearerToken, isValidHostname } from '../../src/deploy/teams-edge.js'
+import { dirname } from 'node:path'
+import { ACCESS_LOG_PATH, buildCaddyfile, isValidHostname, newBearerTokenLine } from '../../src/deploy/teams-edge.js'
+import { ROOT_TOOL } from '../../src/deploy/setup-edge.js'
+import { PROJECT_ROOT } from '../../src/env.js'
+import { HAVN_ENV_FILE, LOCKED_ROOT, onLockedLayout } from '../../src/hosted/layout.js'
+import { assertRootOwnedTree, type TreeStat } from './egress-helper.js'
 
-const USAGE = 'Usage: sudo node dist/scripts/hosted/enable-teams.js <hostname> [--voice] [--web]   (e.g. 5-161-197-79.sslip.io)'
+const USAGE = 'Usage: sudo node /opt/havn/dist/scripts/hosted/enable-teams.js <hostname> [--voice] [--web]   (e.g. 5-161-197-79.sslip.io)'
 const ENV = { ...process.env, DEBIAN_FRONTEND: 'noninteractive', NEEDRESTART_MODE: 'a' }
 
-function run(cmd: string, args: string[]): void {
-  execFileSync(cmd, args, { stdio: 'inherit', env: ENV })
+/** Everything enable-teams does to the box, so a test can see each step. */
+export interface TeamsDeps {
+  uid: () => number | undefined
+  /** This script's own install (PROJECT_ROOT). */
+  root: string
+  /** onLockedLayout() for that install. */
+  locked: boolean
+  treeStat?: TreeStat
+  run: (cmd: string, args: string[]) => void
+  installed: (cmd: string) => boolean
+  caddyVersion: () => string | undefined
+  mkdirp: (p: string) => void
+  write: (p: string, content: string) => void
+  readFile: (p: string) => string
+  /** `havn-root.mjs env-set` with these KEY=value lines on stdin; true when it set them. */
+  envSet: (lines: string[]) => boolean
+  token: () => string
+  log: (m: string) => void
+  error: (m: string) => void
 }
 
-function installed(cmd: string): boolean {
-  try {
-    execFileSync('which', [cmd], { stdio: 'ignore' })
-    return true
-  } catch {
-    return false
+export function realTeamsDeps(): TeamsDeps {
+  return {
+    uid: () => process.getuid?.(),
+    root: PROJECT_ROOT,
+    locked: onLockedLayout(),
+    run: (cmd, args) => { execFileSync(cmd, args, { stdio: 'inherit', env: ENV }) },
+    installed: (cmd) => {
+      try {
+        execFileSync('which', [cmd], { stdio: 'ignore' })
+        return true
+      } catch {
+        return false
+      }
+    },
+    caddyVersion,
+    mkdirp: (p) => { mkdirSync(p, { recursive: true }) },
+    write: (p, content) => { writeFileSync(p, content) },
+    readFile: (p) => readFileSync(p, 'utf-8'),
+    // The values ride on stdin, never on a command line another user could read.
+    envSet: (lines) => spawnSync('/usr/bin/node', [ROOT_TOOL, 'env-set'], {
+      input: lines.map((l) => `${l}\n`).join(''),
+      stdio: ['pipe', 'inherit', 'inherit'],
+      env: { PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' },
+    }).status === 0,
+    token: () => randomBytes(32).toString('hex'),
+    log: (m) => console.log(m),
+    error: (m) => console.error(m),
   }
 }
 
-const ENV_PATH = '/home/havn/havn/.env'
+/** Root reads its own root-owned env file; it never writes it, the root tool does. */
+function readEnv(d: TeamsDeps): string | null {
+  try {
+    return d.readFile(HAVN_ENV_FILE)
+  } catch {
+    d.error(`Cannot read ${HAVN_ENV_FILE}; is this box set up yet?`)
+    return null
+  }
+}
 
 /**
- * Record the edge hostname so `/voice ui` can build links. Rewrites the value
- * in place if the key already exists (re-running with a new hostname should
- * move the links, not leave two lines fighting).
+ * Record the edge hostname so `/voice ui` can build links. env-set replaces
+ * the value in place if the key already exists (re-running with a new
+ * hostname should move the links, not leave two lines fighting).
  */
-function writePublicHostname(hostname: string): void {
-  const envPath = resolve(ENV_PATH)
-  let content = ''
-  try {
-    content = readFileSync(envPath, 'utf-8')
-  } catch {
-    console.error(`Cannot read ${ENV_PATH}; is the app installed?`)
-    process.exit(1)
-  }
-  const line = `PUBLIC_HOSTNAME=${hostname}`
-  const updated = /^PUBLIC_HOSTNAME=.*$/m.test(content)
-    ? content.replace(/^PUBLIC_HOSTNAME=.*$/m, line)
-    : content.replace(/\n*$/, `\n${line}\n`)
-  // Truncating an existing file keeps its owner and mode; .env stays havn-owned.
-  writeFileSync(envPath, updated)
+function writePublicHostname(hostname: string, d: TeamsDeps): boolean {
+  if (d.envSet([`PUBLIC_HOSTNAME=${hostname}`])) return true
+  d.error(`Could not set PUBLIC_HOSTNAME in ${HAVN_ENV_FILE}; see the line above.`)
+  return false
 }
 
 /**
  * Give the box an HTTP API credential before anything is exposed. Without one
  * the app would have refused operator calls from the edge anyway (1.26.3), but
  * an edge should never go up on a box whose API has no key at all. Never
- * printed: the operator reads it from .env if they need it.
+ * printed: the operator reads it from the env file if they need it.
  */
-function ensureBoxToken(): void {
-  const envPath = resolve(ENV_PATH)
-  let content = ''
-  try {
-    content = readFileSync(envPath, 'utf-8')
-  } catch {
-    console.error(`Cannot read ${ENV_PATH}; is the app installed?`)
-    process.exit(1)
+function ensureBoxToken(d: TeamsDeps): boolean {
+  const content = readEnv(d)
+  if (content === null) return false
+  const line = newBearerTokenLine(content, d.token)
+  if (line === null) return true
+  if (!d.envSet([line])) {
+    d.error(`Could not set the box API token in ${HAVN_ENV_FILE}; see the line above.`)
+    return false
   }
-  const { content: updated, generated } = ensureBearerToken(content, () => randomBytes(32).toString('hex'))
-  if (!generated) return
-  writeFileSync(envPath, updated)
-  console.log('  Generated the box API token in .env (it had none). Restart the service to apply it.')
+  d.log(`  Generated the box API token in ${HAVN_ENV_FILE} (it had none). Restart the service to apply it.`)
+  return true
 }
 
 /**
@@ -120,9 +163,9 @@ const RESTART_OVERRIDE_PATH = `${RESTART_OVERRIDE_DIR}/restart-delay.conf`
  * (see lb_try_duration in the Caddyfile), which is what turns a lost message
  * into a slow one.
  */
-function writeRestartOverride(): void {
-  mkdirSync(RESTART_OVERRIDE_DIR, { recursive: true })
-  writeFileSync(
+function writeRestartOverride(d: TeamsDeps): void {
+  d.mkdirp(RESTART_OVERRIDE_DIR)
+  d.write(
     RESTART_OVERRIDE_PATH,
     [
       '# Written by enable-teams. A webhook box has no poller to collide with,',
@@ -132,82 +175,95 @@ function writeRestartOverride(): void {
       '',
     ].join('\n')
   )
-  run('systemctl', ['daemon-reload'])
-  console.log(`  Restart delay lowered to 5s (${RESTART_OVERRIDE_PATH}).`)
+  d.run('systemctl', ['daemon-reload'])
+  d.log(`  Restart delay lowered to 5s (${RESTART_OVERRIDE_PATH}).`)
 }
 
-function main(): void {
-  const args = process.argv.slice(2)
+/** The whole run. Returns the exit code. */
+export function enableTeams(args: string[], d: TeamsDeps = realTeamsDeps()): number {
   const hostname = args.find(a => !a.startsWith('--'))
   const enableVoice = args.includes('--voice')
   const enableWeb = args.includes('--web')
 
   if (!hostname) {
-    console.error(USAGE)
-    process.exit(1)
+    d.error(USAGE)
+    return 1
   }
-  if (process.getuid?.() !== 0) {
-    console.error('Run as root: sudo, from the havn-admin login.')
-    process.exit(1)
+  if (d.uid() !== 0) {
+    d.error('Run as root: sudo, from the havn-admin login.')
+    return 1
   }
   if (!isValidHostname(hostname)) {
-    console.error(`Not a valid hostname: ${hostname}`)
-    process.exit(1)
+    d.error(`Not a valid hostname: ${hostname}`)
+    return 1
+  }
+  try {
+    assertRootOwnedTree(d.root, d.treeStat, d.uid)
+  } catch (err) {
+    d.error((err as Error).message)
+    return 1
+  }
+  // A root-owned tree anywhere else would still leave the settings in havn's
+  // /home/havn/havn/.env, so only the locked layout is supported.
+  if (!d.locked) {
+    d.error(`Run this from ${LOCKED_ROOT}: sudo node ${LOCKED_ROOT}/dist/scripts/hosted/enable-teams.js <hostname>`)
+    return 1
   }
 
-  if (!installed('caddy')) {
-    run('apt-get', ['update', '-q'])
-    run('apt-get', ['install', '-y', 'caddy'])
+  if (!d.installed('caddy')) {
+    d.run('apt-get', ['update', '-q'])
+    d.run('apt-get', ['install', '-y', 'caddy'])
   }
 
   // Before the edge exists, not after: there must be no window where the API is
   // reachable without a credential.
-  ensureBoxToken()
-  if (enableVoice || enableWeb) writePublicHostname(hostname)
+  if (!ensureBoxToken(d)) return 1
+  if ((enableVoice || enableWeb) && !writePublicHostname(hostname, d)) return 1
 
   // The apt package creates this, but a box where Caddy was installed another
   // way would otherwise fail to start on a log path it cannot write.
-  mkdirSync(dirname(ACCESS_LOG_PATH), { recursive: true })
+  d.mkdirp(dirname(ACCESS_LOG_PATH))
   try {
-    run('chown', ['caddy:caddy', dirname(ACCESS_LOG_PATH)])
+    d.run('chown', ['caddy:caddy', dirname(ACCESS_LOG_PATH)])
   } catch {
     // No caddy user (unusual install); Caddy will report the real problem.
   }
 
-  writeFileSync(
+  d.write(
     '/etc/caddy/Caddyfile',
-    buildCaddyfile(hostname, { teams: true, voice: enableVoice, web: enableWeb, caddyVersion: caddyVersion() })
+    buildCaddyfile(hostname, { teams: true, voice: enableVoice, web: enableWeb, caddyVersion: d.caddyVersion() })
   )
-  run('caddy', ['validate', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile'])
+  d.run('caddy', ['validate', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile'])
 
-  run('ufw', ['allow', '80/tcp'])
-  run('ufw', ['allow', '443/tcp'])
+  d.run('ufw', ['allow', '80/tcp'])
+  d.run('ufw', ['allow', '443/tcp'])
 
-  run('systemctl', ['enable', '--now', 'caddy'])
+  d.run('systemctl', ['enable', '--now', 'caddy'])
   try {
-    run('systemctl', ['reload', 'caddy'])
+    d.run('systemctl', ['reload', 'caddy'])
   } catch {
-    run('systemctl', ['restart', 'caddy'])
+    d.run('systemctl', ['restart', 'caddy'])
   }
 
-  writeRestartOverride()
+  writeRestartOverride(d)
 
-  console.log('Edge configured. Restart the service so it picks up any .env changes: sudo systemctl restart havn')
-  console.log(`  Teams endpoint: https://${hostname}/api/teams/messages`)
+  d.log(`Edge configured. Restart the service so it picks up any ${HAVN_ENV_FILE} changes: sudo systemctl restart havn`)
+  d.log(`  Teams endpoint: https://${hostname}/api/teams/messages`)
   if (enableVoice) {
-    console.log(`  Voice UI:       https://${hostname}/voice`)
-    console.log('                  Users get their own link by sending /voice ui in chat.')
-    console.log('                  Restart the service so it picks up PUBLIC_HOSTNAME:')
-    console.log('                    sudo systemctl restart havn')
+    d.log(`  Voice UI:       https://${hostname}/voice`)
+    d.log('                  Users get their own link by sending /voice ui in chat.')
+    d.log('                  Restart the service so it picks up PUBLIC_HOSTNAME:')
+    d.log('                    sudo systemctl restart havn')
   }
   if (enableWeb) {
-    console.log(`  Web app:        https://${hostname}/app`)
-    console.log('                  Users get a sign-in link by sending /app in chat.')
-    console.log('                  Restart the service so it picks up PUBLIC_HOSTNAME:')
-    console.log('                    sudo systemctl restart havn')
+    d.log(`  Web app:        https://${hostname}/app`)
+    d.log('                  Users get a sign-in link by sending /app in chat.')
+    d.log('                  Restart the service so it picks up PUBLIC_HOSTNAME:')
+    d.log('                    sudo systemctl restart havn')
   }
-  console.log('  Caddy obtains the certificate on first request; give it a minute.')
-  console.log(`  Check: curl -si https://${hostname}/api/teams/messages -X POST | head -1`)
+  d.log('  Caddy obtains the certificate on first request; give it a minute.')
+  d.log(`  Check: curl -si https://${hostname}/api/teams/messages -X POST | head -1`)
+  return 0
 }
 
-main()
+if (process.argv[1]?.match(/enable-teams\.(ts|js)$/)) process.exit(enableTeams(process.argv.slice(2)))

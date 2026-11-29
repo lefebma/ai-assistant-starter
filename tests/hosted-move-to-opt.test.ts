@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest'
 import { BOOTSTRAP, BUSY, CHECK, EXIT_BUSY, UNDO, WRAPPER, WRAPPER_TARGET, bootstrap, moveToOpt, type Ssh } from '../scripts/hosted/move-to-opt.js'
 import * as root from '../deploy/root/havn-root.mjs'
 import { PROVE } from '../scripts/hosted/enable-egress.js'
+import { CHECK as LOCK_CHECK } from '../scripts/hosted/lock-box.js'
 import { FETCH_ROOT_TOOL, renderTemplate } from '../src/deploy/cloud-init.js'
 
 const REPO = join(__dirname, '..')
@@ -67,12 +68,13 @@ describe('the bootstrap', () => {
 type Step = { user: string; command: string; stdin?: string }
 
 /** A fake ssh: each step answers by what it is. */
-function fakeSsh(answers: Partial<Record<'sudo' | 'prove' | 'move' | 'check' | 'undo', Array<{ ok: boolean; code?: number; out?: string }>>>) {
+function fakeSsh(answers: Partial<Record<'sudo' | 'lock' | 'prove' | 'move' | 'check' | 'undo', Array<{ ok: boolean; code?: number; out?: string }>>>) {
   const steps: Step[] = []
   const kind = (command: string, stdin?: string) => {
     if (command === 'sudo -n true') return 'sudo'
     if (command === UNDO) return 'undo'
     if (stdin === PROVE) return 'prove'
+    if (stdin === LOCK_CHECK) return 'lock'
     if (stdin === BOOTSTRAP || stdin === bootstrap({ keepRoles: true })) return 'move'
     if (stdin === CHECK) return 'check'
     throw new Error(`unexpected ssh: ${command}`)
@@ -82,7 +84,7 @@ function fakeSsh(answers: Partial<Record<'sudo' | 'prove' | 'move' | 'check' | '
     const k = kind(command, stdin)
     const list = answers[k] ?? []
     const a = list.length > 1 ? list.shift()! : (list[0] ?? { ok: true })
-    const out = a.out ?? (k === 'check' && a.ok ? 'MOVE_OK\n' : '')
+    const out = a.out ?? (k === 'check' && a.ok ? 'MOVE_OK\n' : k === 'lock' && a.ok ? 'CHECK_OK\n' : '')
     return { ok: a.ok, code: a.code ?? (a.ok ? 0 : 1), out }
   }
   const kinds = () => steps.map((s) => kind(s.command, s.stdin))
@@ -95,7 +97,7 @@ describe('moveToOpt', () => {
   it('checks sudo, proves egress, moves, proves again and checks the result', () => {
     const f = fakeSsh({})
     expect(moveToOpt('box', f.ssh, quiet)).toBe(0)
-    expect(f.kinds()).toEqual(['sudo', 'prove', 'move', 'prove', 'check'])
+    expect(f.kinds()).toEqual(['sudo', 'lock', 'prove', 'move', 'prove', 'check'])
     for (const s of f.steps) expect(s.user).toBe('havn-admin')
     for (const s of f.steps.filter((x) => x.stdin)) expect(s.command).toBe('sudo -n bash -s')
   })
@@ -108,16 +110,24 @@ describe('moveToOpt', () => {
     expect(warn.join('\n')).toMatch(/cannot sudo.*Nothing was changed/)
   })
 
+  it('does not move a box that lock-box has not locked: the check after the move would fail on sshd (card #308)', () => {
+    const f = fakeSsh({ lock: [{ ok: true, out: 'FAIL sshd does not deny havn\n' }] })
+    const warn: string[] = []
+    expect(moveToOpt('box', f.ssh, { ...quiet, warn: (m: string) => { warn.push(m) } })).toBe(1)
+    expect(f.kinds()).toEqual(['sudo', 'lock'])
+    expect(warn.join('\n')).toMatch(/npm run lock-box -- box.*Nothing was changed/)
+  })
+
   it('does not move a box whose egress does not hold yet', () => {
     const f = fakeSsh({ prove: [{ ok: false }] })
     expect(moveToOpt('box', f.ssh, quiet)).toBe(1)
-    expect(f.kinds()).toEqual(['sudo', 'prove'])
+    expect(f.kinds()).toEqual(['sudo', 'lock', 'prove'])
   })
 
   it('a failed move is not proven or undone again (the box put itself back)', () => {
     const f = fakeSsh({ move: [{ ok: false, code: 1 }] })
     expect(moveToOpt('box', f.ssh, quiet)).toBe(1)
-    expect(f.kinds()).toEqual(['sudo', 'prove', 'move'])
+    expect(f.kinds()).toEqual(['sudo', 'lock', 'prove', 'move'])
   })
 
   it('a release that is not ready says to try later', () => {
@@ -130,26 +140,26 @@ describe('moveToOpt', () => {
   it('a prove that fails after the move undoes it', () => {
     const f = fakeSsh({ prove: [{ ok: true }, { ok: false }] })
     expect(moveToOpt('box', f.ssh, quiet)).toBe(1)
-    expect(f.kinds()).toEqual(['sudo', 'prove', 'move', 'prove', 'undo'])
+    expect(f.kinds()).toEqual(['sudo', 'lock', 'prove', 'move', 'prove', 'undo'])
   })
 
   it('a final check that fails undoes the move', () => {
     const f = fakeSsh({ check: [{ ok: true, out: 'havn: failed\n' }] })
     expect(moveToOpt('box', f.ssh, quiet)).toBe(1)
-    expect(f.kinds()).toEqual(['sudo', 'prove', 'move', 'prove', 'check', 'undo'])
+    expect(f.kinds()).toEqual(['sudo', 'lock', 'prove', 'move', 'prove', 'check', 'undo'])
   })
 
   it('a rerun that finds the box already moved still proves it', () => {
     const f = fakeSsh({ move: [{ ok: true, out: 'Already moved.\n' }] })
     expect(moveToOpt('box', f.ssh, quiet)).toBe(0)
-    expect(f.kinds()).toEqual(['sudo', 'prove', 'move', 'prove', 'check'])
+    expect(f.kinds()).toEqual(['sudo', 'lock', 'prove', 'move', 'prove', 'check'])
   })
 
   it('an already moved box that fails the prove asks the box to undo; a refusal is said plainly', () => {
     const f = fakeSsh({ move: [{ ok: true, out: 'Already moved.\n' }], prove: [{ ok: true }, { ok: false }], undo: [{ ok: false, code: 1 }] })
     const warn: string[] = []
     expect(moveToOpt('box', f.ssh, { ...quiet, warn: (m: string) => { warn.push(m) } })).toBe(1)
-    expect(f.kinds()).toEqual(['sudo', 'prove', 'move', 'prove', 'undo'])
+    expect(f.kinds()).toEqual(['sudo', 'lock', 'prove', 'move', 'prove', 'undo'])
     expect(warn.join('\n')).toMatch(/was not put back.*two hours.*still runs from \/opt\/havn/)
   })
 
@@ -172,7 +182,7 @@ describe('moveToOpt', () => {
     expect(moveToOpt('box', f.ssh, { ...quiet, warn: (m: string) => { warn.push(m) } })).toBe(EXIT_BUSY)
     expect(warn.join('\n')).toContain('A move is still running on this box. Wait a few minutes and run move-to-opt again.')
     expect(warn.join('\n')).not.toMatch(/put back/)
-    expect(f.kinds()).toEqual(['sudo', 'prove', 'move'])
+    expect(f.kinds()).toEqual(['sudo', 'lock', 'prove', 'move'])
   })
 
   it('sends --keep-roles to the box when asked', () => {

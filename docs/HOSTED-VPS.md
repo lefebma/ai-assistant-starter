@@ -482,7 +482,7 @@ session for you. As `havn-admin`, once cloud-init has finished:
 
 ```bash
 # as havn-admin
-sudo node /home/havn/havn/dist/scripts/hosted/enable-setup.js <ip-with-dashes>.sslip.io
+sudo node /opt/havn/dist/scripts/hosted/enable-setup.js <ip-with-dashes>.sslip.io
 ```
 
 It installs Caddy with an edge that exposes only `/setup` and the sign-in
@@ -751,8 +751,11 @@ the credentials blank).
 1. **Expose the webhook.** On the box, as `havn-admin`:
 
    ```bash
-   sudo node /home/havn/havn/dist/scripts/hosted/enable-teams.js <ip-with-dashes>.sslip.io
+   sudo node /opt/havn/dist/scripts/hosted/enable-teams.js <ip-with-dashes>.sslip.io
    ```
+
+   It runs only from the root-owned `/opt/havn`. A box still on
+   `/home/havn/havn` is refused until it moves (`npm run move-to-opt -- <box>`).
 
    Use the box's public IP with dots replaced by dashes (`5.161.197.79` →
    `5-161-197-79.sslip.io`), or a subdomain you control that points at the IP.
@@ -935,7 +938,8 @@ Two details matter if you ever change it:
   rotating in a folder the assistant can write would let a planted symlink
   truncate any file on the box.
 
-A box provisioned earlier needs it once, as `havn-admin`. The first command
+A box moved to `/opt/havn` (`npm run move-to-opt`) already has it: the move
+writes it. A box still on `/home/havn/havn` needs it once, as `havn-admin`. The first command
 fixes the logs' owner (web setup's `setup.log` was root-owned too), the last
 rotates once now and checks the config:
 
@@ -971,7 +975,7 @@ conversation to that key) and HTTPS for the microphone. Enable both on the edge:
 
 ```
 # as havn-admin
-sudo node /home/havn/havn/dist/scripts/hosted/enable-teams.js <hostname> --voice
+sudo node /opt/havn/dist/scripts/hosted/enable-teams.js <hostname> --voice
 sudo systemctl restart havn
 ```
 

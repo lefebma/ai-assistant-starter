@@ -8,7 +8,10 @@
  * changed. This puts them on the locked layout without root ever running
  * anything from that tree:
  *
- * 1. Checks that havn-admin can sudo (npm run split-admin first).
+ * 1. Checks that havn-admin can sudo (npm run split-admin first) and that
+ *    the box is locked (npm run lock-box first): the check after the move
+ *    needs sshd to refuse havn, so an unlocked box would only be moved and
+ *    put back.
  * 2. Proves the egress fence holds before the move (npm run enable-egress
  *    --prove). A box where it does not hold is left alone: the check after the
  *    move would prove nothing.
@@ -36,6 +39,7 @@ import { spawnSync } from 'node:child_process'
 import { FETCH_ROOT_TOOL } from '../../src/deploy/cloud-init.js'
 import { SSH_OPTS } from './box-ssh.js'
 import { PROVE } from './enable-egress.js'
+import { CHECK as LOCK_CHECK } from './lock-box.js'
 
 export const WRAPPER = '/usr/local/sbin/havn-move-to-opt'
 export const WRAPPER_TARGET = '/usr/local/lib/havn/move-to-opt'
@@ -135,6 +139,13 @@ export function moveToOpt(
   const s = ssh('havn-admin', host, 'sudo -n true')
   if (!s.ok) {
     io.warn(s.code === SSH_LOST ? `Cannot reach ${host} over ssh. Nothing was changed.` : `havn-admin cannot sudo on ${host}. Run npm run split-admin -- ${host} first. Nothing was changed.`)
+    return 1
+  }
+
+  const lk = asRoot(LOCK_CHECK)
+  if (lk.code === SSH_LOST) { io.warn(`Connection lost during the check. Nothing was changed. Run move-to-opt again.`); return 1 }
+  if (!lk.out.includes('CHECK_OK')) {
+    io.warn(`${host} is not locked yet (see the lines above). Run npm run lock-box -- ${host} first. Nothing was changed.`)
     return 1
   }
 

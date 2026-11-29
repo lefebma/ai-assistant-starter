@@ -37,7 +37,33 @@ export const TOOLS_CGROUP = `/sys/fs/cgroup/${TOOLS_CGROUP_REL}`
 export const HELPER_DIR = '/usr/local/lib/havn'
 export const JOIN_PATH = `${HELPER_DIR}/tools-join`
 export const DAEMON_PATH = `${HELPER_DIR}/egressd.py`
+import { lstatSync } from 'node:fs'
 import { EGRESS_SOCKET } from '../../src/egress/hosted.js'
+
+/** What a root script says when it is run from a tree the assistant can write (card #308). */
+export const WRITABLE_TREE = 'This box still runs from a folder the assistant can write. Run sudo havn-move-to-opt first.'
+
+export type TreeStat = (p: string) => { uid: number; mode: number; isSymbolicLink(): boolean }
+
+/**
+ * Card #308: a script running as root must not run from code the assistant
+ * could have changed. As root, `dir` (the script's own install) and
+ * `dir/dist` must be real folders, owned by root, with no group or other
+ * write. Anything else, a missing dist included, throws WRITABLE_TREE. Not
+ * root: nothing to check, the script refuses on its own.
+ */
+export function assertRootOwnedTree(dir: string, stat: TreeStat = (p) => lstatSync(p), getuid: () => number | undefined = () => process.getuid?.()): void {
+  if (getuid() !== 0) return
+  for (const p of [dir, `${dir.replace(/\/+$/, '')}/dist`]) {
+    let st: ReturnType<TreeStat>
+    try {
+      st = stat(p)
+    } catch {
+      throw new Error(WRITABLE_TREE)
+    }
+    if (st.isSymbolicLink() || st.uid !== 0 || (st.mode & 0o022) !== 0) throw new Error(WRITABLE_TREE)
+  }
+}
 
 export const SOCKET_DIR = '/run/havn-egress'
 export const SOCKET_PATH = EGRESS_SOCKET

@@ -4,6 +4,7 @@ import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildCaddyfile, isValidHostname, sslipHostname } from '../src/deploy/teams-edge.js'
 import { parseRegisterArgs, registrationPlan, pickExistingAppId } from '../src/deploy/teams-register.js'
+import { HAVN_ENV_FILE } from '../src/hosted/layout.js'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const ENABLE = join(ROOT, 'scripts', 'hosted', 'enable-teams.ts')
@@ -126,7 +127,7 @@ describe('enable-teams script', () => {
   it('supports --web and records the hostname for it', () => {
     const t = readFileSync(ENABLE, 'utf-8')
     expect(t).toContain("'--web'")
-    expect(t).toMatch(/enableVoice \|\| enableWeb\) writePublicHostname/)
+    expect(t).toMatch(/enableVoice \|\| enableWeb\) && !writePublicHostname/)
     expect(t).toContain('web: enableWeb')
   })
 
@@ -137,6 +138,14 @@ describe('enable-teams script', () => {
     // Reading the bearer token out of .env to paste into a URL is the thing
     // this replaced; if it comes back, so does the operator's standing key.
     expect(t).not.toContain('HTTP_BEARER_TOKEN')
+  })
+
+  it('on the locked layout writes /etc/havn/havn.env through the root tool, never a havn-owned .env (card #308)', () => {
+    const t = readFileSync(ENABLE, 'utf-8')
+    expect(t).toContain('HAVN_ENV_FILE')
+    expect(t).toContain("'env-set'")
+    expect(t).toContain('assertRootOwnedTree(')
+    expect(HAVN_ENV_FILE).toBe('/etc/havn/havn.env')
   })
 })
 
