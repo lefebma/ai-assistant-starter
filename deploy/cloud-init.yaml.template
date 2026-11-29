@@ -239,21 +239,7 @@ write_files:
       # corrupt or cut-short download, not a tampered release. Returns 75 for
       # a download or checksum failure (a release still being published), 1
       # for anything else.
-      REL=https://github.com/lefebma/ai-assistant-starter/releases/latest/download
-      fetch_root_tool() {
-        local boot tool
-        boot=$(mktemp -d)
-        curl -fsSL "$REL/havn-src.tar.gz" -o "$boot/havn-src.tar.gz" || { rm -rf "$boot"; return 75; }
-        curl -fsSL "$REL/havn-src.tar.gz.sha256" -o "$boot/havn-src.tar.gz.sha256" || { rm -rf "$boot"; return 75; }
-        (cd "$boot" && sha256sum -c havn-src.tar.gz.sha256) || { rm -rf "$boot"; return 75; }
-        mkdir "$boot/x"
-        tar -xzf "$boot/havn-src.tar.gz" -C "$boot/x" --no-same-owner --no-same-permissions havn-src/deploy/root/havn-root.mjs || { rm -rf "$boot"; return 1; }
-        tool="$boot/x/havn-src/deploy/root/havn-root.mjs"
-        if [ -L "$tool" ] || [ ! -f "$tool" ]; then echo "havn-provision: the release has no plain havn-root.mjs"; rm -rf "$boot"; return 1; fi
-        install -d -m 0755 -o root -g root /usr/local/lib/havn || { rm -rf "$boot"; return 1; }
-        install -m 0644 -o root -g root "$tool" /usr/local/lib/havn/havn-root.mjs || { rm -rf "$boot"; return 1; }
-        rm -rf "$boot"
-      }
+      {{FETCH_ROOT_TOOL}}
       # Then stage (download, check, build as havn-build) and swap into an
       # empty {{INSTALL_DIR}}; then the havn-owned data folders, the owner-file
       # and .env links, the root-owned git and ssh settings, the ptrace sysctl

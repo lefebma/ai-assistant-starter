@@ -36,6 +36,31 @@ export const DEFAULT_GIT_REF = 'main'
 export const DEFAULT_INSTALL_DIR = '/opt/havn'
 
 /**
+ * The root tool's bootstrap, as bash: `fetch_root_tool` downloads both assets
+ * of the latest release, checks the sha256, and installs only
+ * deploy/root/havn-root.mjs (root 0644) in /usr/local/lib/havn. Returns 75 for
+ * a download or checksum failure (a release still being published), 1 for
+ * anything else. One text for both callers: cloud-init's provision.sh (new
+ * boxes) and move-to-opt (existing boxes). No blank lines, so it can be
+ * indented into a YAML block.
+ */
+export const FETCH_ROOT_TOOL = `TAR=https://github.com/lefebma/ai-assistant-starter/releases/latest/download/havn-src.tar.gz
+fetch_root_tool() {
+  local boot tool
+  boot=$(mktemp -d)
+  curl -fsSL "$TAR" -o "$boot/havn-src.tar.gz" || { rm -rf "$boot"; return 75; }
+  curl -fsSL "$TAR.sha256" -o "$boot/havn-src.tar.gz.sha256" || { rm -rf "$boot"; return 75; }
+  (cd "$boot" && sha256sum -c havn-src.tar.gz.sha256) || { rm -rf "$boot"; return 75; }
+  mkdir "$boot/x"
+  tar -xzf "$boot/havn-src.tar.gz" -C "$boot/x" --no-same-owner --no-same-permissions havn-src/deploy/root/havn-root.mjs || { rm -rf "$boot"; return 1; }
+  tool="$boot/x/havn-src/deploy/root/havn-root.mjs"
+  if [ -L "$tool" ] || [ ! -f "$tool" ]; then echo "havn-root bootstrap: the release has no plain havn-root.mjs"; rm -rf "$boot"; return 1; fi
+  install -d -m 0755 -o root -g root /usr/local/lib/havn || { rm -rf "$boot"; return 1; }
+  install -m 0644 -o root -g root "$tool" /usr/local/lib/havn/havn-root.mjs || { rm -rf "$boot"; return 1; }
+  rm -rf "$boot"
+}`
+
+/**
  * Everything the box could be told to accept for login. Public-key line
  * shapes per sshd's authorized_keys grammar; the private-key check comes
  * first because pasting the wrong file of the pair is the likeliest mistake
@@ -155,6 +180,7 @@ export function buildVars(spec: ClientSpec): Record<string, string> {
     TIMEZONE: spec.timezone.trim(),
     SSH_PUBLIC_KEY: spec.sshPublicKey.trim(),
     INSTALL_DIR: DEFAULT_INSTALL_DIR,
+    FETCH_ROOT_TOOL,
     UFW_SSH_CMD: tailscaleKey
       ? 'true  # inbound SSH stays closed; connect over Tailscale'
       : 'ufw allow OpenSSH',

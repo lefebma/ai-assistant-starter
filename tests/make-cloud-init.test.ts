@@ -310,8 +310,9 @@ describe('the root-owned layout (card #308)', () => {
     expect(base).toContain('/releases/latest/download')
     expect(script).toContain(base)
     expect(SHA256_URL).toBe(`${base}/havn-src.tar.gz.sha256`)
-    expect(script).toMatch(/curl -fsSL "\$REL\/havn-src\.tar\.gz" -o/)
-    expect(script).toMatch(/curl -fsSL "\$REL\/havn-src\.tar\.gz\.sha256" -o/)
+    expect(script).toContain(`TAR=${TARBALL_URL}\n`)
+    expect(script).toMatch(/curl -fsSL "\$TAR" -o "\$boot\/havn-src\.tar\.gz"/)
+    expect(script).toMatch(/curl -fsSL "\$TAR\.sha256" -o "\$boot\/havn-src\.tar\.gz\.sha256"/)
     expect(script).toContain('sha256sum -c havn-src.tar.gz.sha256')
     // Checked before anything comes out of the archive.
     expect(script.indexOf('sha256sum -c')).toBeLessThan(script.indexOf('tar -xzf "$boot/havn-src.tar.gz"'))
