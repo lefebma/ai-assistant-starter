@@ -14,6 +14,7 @@
  */
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { onLockedLayout } from '../hosted/layout.js'
 
 type Exists = (path: string) => boolean
 
@@ -69,10 +70,14 @@ export function resolveGogBin(
   platform: string = process.platform,
   home: string = homedir(),
   exists: Exists = existsSync,
+  locked: boolean = onLockedLayout(),
 ): string {
   if (shim) return shim
   const override = env['GOG_BIN']?.trim()
   if (override) return override
 
-  return gogCandidates(platform, home).find(exists) ?? bareName(platform)
+  // On a locked box the bot runs gog outside the egress fence, and HOME is
+  // havn's to write, so a gog under it could be a tool's (card #308).
+  const candidates = gogCandidates(platform, home).filter((p) => !locked || !p.startsWith(`${home}/`))
+  return candidates.find(exists) ?? bareName(platform)
 }

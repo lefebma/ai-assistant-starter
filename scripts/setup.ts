@@ -18,7 +18,7 @@ import { checkRequirements, planBuildStep } from '../src/setup/requirements.js'
 import { resolveBundledClaude } from '../src/infra/claude-bin.js'
 import { checkClaudeAuth, spawnClaude } from '../src/infra/claude-auth.js'
 import { resolveGogBin } from '../src/infra/gog-bin.js'
-import { writeConfiguration } from '../src/setup/finalize.js'
+import { setupEnvExists, writeConfiguration } from '../src/setup/finalize.js'
 import { loadSetupAnswers } from '../src/setup/saved.js'
 import { checkBotToken } from '../src/setup/web/telegram.js'
 import { buildNextSteps, renderNextSteps } from '../src/setup/next-steps.js'
@@ -146,7 +146,7 @@ async function main(): Promise<void> {
   // predates the first-chat profile, so it keeps the profile questions. A fresh
   // one gets a provisional profile that the first chat finishes.
   const saved = loadSetupAnswers(PROJECT_ROOT)
-  const legacyInstall = isLegacyInstall({ envExists: existsSync(resolve(PROJECT_ROOT, '.env')), saved })
+  const legacyInstall = isLegacyInstall({ envExists: setupEnvExists(PROJECT_ROOT), saved })
   const answers = await runWizard(
     prompter,
     PROJECT_ROOT,

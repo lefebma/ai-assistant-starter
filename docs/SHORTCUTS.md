@@ -98,7 +98,7 @@ checked on every request.
 A hosted box needs `/api/shortcut` on its edge. New edges get it. An existing
 one has to be regenerated once:
 
-    sudo node dist/scripts/hosted/enable-teams.js <hostname> [--voice]
+    sudo node /opt/havn/dist/scripts/hosted/enable-teams.js <hostname> [--voice]
 
 (keep `--voice` if the box had it). The edge holds a question for up to 10
 seconds across a restart rather than failing it.

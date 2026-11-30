@@ -16,7 +16,10 @@ import { USD_PER_1000, microUsdFor } from '../src/maps/pricing.js'
 import { recordMapsSpend, readAiUsage, AI_USAGE_FILE } from '../src/ai-usage.js'
 import { MANAGED_AI_FILE } from '../src/ai-limit.js'
 import { logger } from '../src/logger.js'
-import { connectScript } from '../scripts/hosted/maps-token.js'
+import { connectBox, connectScript, lockedEnvScript } from '../scripts/hosted/maps-token.js'
+import { LAYOUT_PROBE } from '../scripts/hosted/box-ssh.js'
+import { ROOT_TOOL } from '../src/deploy/setup-edge.js'
+import { spawnSync } from 'node:child_process'
 import { CAN_RUN_BOX_SCRIPTS, fakeBox } from './box-script-fixture.js'
 
 const ADMIN = 'admin-secret-token'
@@ -374,6 +377,90 @@ describe('provisioning a box token', () => {
       expect(r.code, r.stderr).toBe(0)
       expect(box.env()).toBe('BOT_TOKEN=abc\nTZ=America/Toronto\n')
       expect(box.vault().MAPS_PROXY_URL).toBe('https://havn-maps.example.workers.dev')
+    } finally {
+      box.cleanup()
+    }
+  })
+})
+
+describe('maps-token on the locked layout (card #308)', () => {
+  const URL = 'https://havn-maps.example.workers.dev'
+  const admin = { url: `${URL}/`, adminToken: 'a', fetch: (async () => new Response(JSON.stringify({ token: 'tok' }))) as unknown as typeof fetch }
+
+  function runners(answer: 'locked' | 'old' | null) {
+    const havn: string[] = []
+    const rootScripts: string[] = []
+    const runOnBox = async (_h: string, script: string) => { havn.push(script); return { code: 0 } }
+    const rootOnBox = async (_h: string, script: string) => {
+      rootScripts.push(script)
+      if (script === LAYOUT_PROBE) return answer === null ? { code: 255, out: '' } : { code: 0, out: `${answer}\n` }
+      return { code: 0, out: '' }
+    }
+    return { havn, rootScripts, runOnBox, rootOnBox }
+  }
+
+  it('a locked box: vault as havn without touching .env, then havn.env through env-set', async () => {
+    const r = runners('locked')
+    await connectBox(admin, 'havn-x', 'box', r.runOnBox, r.rootOnBox)
+    expect(r.havn).toEqual([connectScript(URL, 'tok', '$HOME/havn', false)])
+    expect(r.havn[0]).not.toContain('.env')
+    expect(r.rootScripts).toEqual([LAYOUT_PROBE, lockedEnvScript(URL)])
+    expect(lockedEnvScript(URL)).toContain(`| /usr/bin/node ${ROOT_TOOL} env-set`)
+    expect(lockedEnvScript(URL)).not.toContain('/home/havn')
+  })
+
+  it('an old box: today\'s havn-side .env edit, nothing as root after the probe', async () => {
+    const r = runners('old')
+    await connectBox(admin, 'havn-x', 'box', r.runOnBox, r.rootOnBox)
+    expect(r.havn).toEqual([connectScript(URL, 'tok')])
+    expect(r.rootScripts).toEqual([LAYOUT_PROBE])
+  })
+
+  it('refuses a URL or token that is not a plain one, before writing anything', async () => {
+    const r = runners('locked')
+    await expect(connectBox({ ...admin, url: 'https://m.example/a b' }, 'havn-x', 'box', r.runOnBox, r.rootOnBox)).rejects.toThrow(/nothing was sent/)
+    expect(r.rootScripts).toEqual([])
+    const bad = { ...admin, fetch: (async () => new Response(JSON.stringify({ token: 'a\nMAPS_PROXY_URL=https://evil.example' }))) as unknown as typeof fetch }
+    await expect(connectBox(bad, 'havn-x', 'box', r.runOnBox, r.rootOnBox)).rejects.toThrow(/nothing was sent/)
+    expect(r.havn).toEqual([])
+  })
+
+  it('a box it cannot ask gets no new token', async () => {
+    const r = runners(null)
+    let fetched = false
+    const a = { ...admin, fetch: (async () => { fetched = true; return new Response('{}') }) as unknown as typeof fetch }
+    await expect(connectBox(a, 'havn-x', 'box', r.runOnBox, r.rootOnBox)).rejects.toThrow(/Nothing was changed/)
+    expect(fetched).toBe(false)
+  })
+
+  it.skipIf(!CAN_RUN_BOX_SCRIPTS)('the root script updates an existing MAPS_PROXY_URL line only, and never creates havn.env', () => {
+    const d = mkdtempSync(join(tmpdir(), 'maps-locked-'))
+    try {
+      const got = join(d, 'stdin.txt')
+      const tool = join(d, 'tool.cjs')
+      writeFileSync(tool, `require('node:fs').writeFileSync(${JSON.stringify(got)}, require('node:fs').readFileSync(0))\n`)
+      const envFile = join(d, 'havn.env')
+      const run = () => spawnSync('bash', ['-s'], { input: lockedEnvScript(URL, tool, process.execPath, envFile), encoding: 'utf-8' })
+      expect(run().status).toBe(0)
+      expect(() => readFileSync(got)).toThrow()
+      writeFileSync(envFile, 'TIMEZONE=UTC\n')
+      expect(run().status).toBe(0)
+      expect(() => readFileSync(got)).toThrow()
+      writeFileSync(envFile, 'TIMEZONE=UTC\nMAPS_PROXY_URL=https://old.example\n')
+      expect(run().status).toBe(0)
+      expect(readFileSync(got, 'utf-8')).toBe(`MAPS_PROXY_URL=${URL}\n`)
+    } finally {
+      rmSync(d, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(!CAN_RUN_BOX_SCRIPTS)('the havn script with editEnv off leaves .env alone', () => {
+    const box = fakeBox()
+    try {
+      writeFileSync(join(box.dir, '.env'), 'MAPS_PROXY_URL=https://old.example\n')
+      const r = box.run(connectScript(URL, 'tok', box.dir, false))
+      expect(r.code, r.stderr).toBe(0)
+      expect(box.env()).toBe('MAPS_PROXY_URL=https://old.example\n')
     } finally {
       box.cleanup()
     }

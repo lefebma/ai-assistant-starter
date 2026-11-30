@@ -14,7 +14,8 @@ import { voiceCapabilities } from '../voice.js'
 import { shortcutTokenInfo } from '../shortcut-tokens.js'
 import { isManagedAi } from '../ai-limit.js'
 import { readAiUsage } from '../ai-usage.js'
-import { spawnClaudeAsync } from '../infra/claude-auth.js'
+import { spawnClaudeAsync, spawnClaudeFencedAsync } from '../infra/claude-auth.js'
+import { onLockedLayout } from '../hosted/layout.js'
 import { parseGmailAccounts } from '../email-alerts/sources.js'
 import { withRelayGmail } from '../connect/gmail-token.js'
 
@@ -111,7 +112,7 @@ function runGog(): Promise<string[] | null> {
  */
 async function runModelCheck(): Promise<{ ok: boolean; detail: string }> {
   const { credentialStatus } = await import('../selftest.js')
-  const s = await credentialStatus(spawnClaudeAsync)
+  const s = await credentialStatus(onLockedLayout() ? spawnClaudeFencedAsync : spawnClaudeAsync)
   return { ok: s.ok, detail: s.detail }
 }
 

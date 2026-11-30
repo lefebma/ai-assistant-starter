@@ -12,6 +12,9 @@
  * parseable body is treated as "cannot tell", not as "signed in".
  */
 import { execFile, spawnSync } from 'node:child_process'
+import { inToolsCgroup } from '../egress/hosted.js'
+import { EGRESS_CGROUP, EGRESS_JOIN } from '../config.js'
+import { onLockedLayout } from '../hosted/layout.js'
 
 export type AuthStatus = {
   loggedIn: boolean
@@ -68,8 +71,17 @@ export type RunCommand = (bin: string, args: string[]) => string | null
  * and treating a non-zero exit as "no answer" would report every logged-out
  * machine as an unreadable one.
  */
-export function spawnClaude(bin: string, args: string[]): string | null {
-  const r = spawnSync(bin, args, { encoding: 'utf-8', timeout: 20_000 })
+export function spawnClaude(
+  bin: string,
+  args: string[],
+  locked: boolean = onLockedLayout(),
+  cgroup: string = EGRESS_CGROUP,
+  join: string = EGRESS_JOIN,
+  spawn: typeof spawnSync = spawnSync,
+): string | null {
+  // On a locked box the check runs inside the egress fence, like every other Claude process.
+  const f = locked ? inToolsCgroup(bin, args, cgroup, join) : { command: bin, args }
+  const r = spawn(f.command, f.args, { encoding: 'utf-8', timeout: 20_000 })
   if (r.error) return null
   return typeof r.stdout === 'string' ? r.stdout : null
 }
@@ -95,10 +107,10 @@ export type RunCommandAsync = (bin: string, args: string[]) => Promise<string | 
  * webhooks while the CLI starts. Same rule on exit status: whatever was
  * printed is handed back; null only when the binary could not run at all.
  */
-export function spawnClaudeAsync(bin: string, args: string[]): Promise<string | null> {
+export function spawnClaudeAsync(bin: string, args: string[], exec: typeof execFile = execFile): Promise<string | null> {
   return new Promise((resolve) => {
     try {
-      execFile(bin, args, { encoding: 'utf-8', timeout: 20_000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+      exec(bin, args, { encoding: 'utf-8', timeout: 20_000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
         // A string code is a spawn failure (ENOENT, EACCES); killed is the
         // timeout. A non-zero exit (numeric code) still printed its answer.
         if (err && (typeof (err as NodeJS.ErrnoException).code === 'string' || err.killed)) return resolve(null)
@@ -108,6 +120,22 @@ export function spawnClaudeAsync(bin: string, args: string[]): Promise<string | 
       resolve(null)
     }
   })
+}
+
+/**
+ * spawnClaudeAsync inside the egress fence: on a locked box the sign-in check
+ * runs in the tools cgroup like every other Claude process. With no
+ * EGRESS_CGROUP, inToolsCgroup leaves the command alone.
+ */
+export function spawnClaudeFencedAsync(
+  bin: string,
+  args: string[],
+  cgroup: string = EGRESS_CGROUP,
+  join: string = EGRESS_JOIN,
+  exec: typeof execFile = execFile,
+): Promise<string | null> {
+  const f = inToolsCgroup(bin, args, cgroup, join)
+  return spawnClaudeAsync(f.command, f.args, exec)
 }
 
 /** Async twin of checkClaudeAuth. */

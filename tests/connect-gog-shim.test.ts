@@ -4,11 +4,11 @@
  * which token and arguments it was given.
  */
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync, chmodSync, existsSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, chmodSync, existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { installGogShim, resolveReal } from '../src/connect/gog-shim.js'
+import { installGogShim, resolveReal, shimSource } from '../src/connect/gog-shim.js'
 import { resolveGogBin, setGogShim } from '../src/infra/gog-bin.js'
 
 const dir = mkdtempSync(join(tmpdir(), 'gog-shim-'))
@@ -117,5 +117,15 @@ describe('installing it', () => {
     expect(resolveGogBin({ GOG_BIN: '/custom/gog' })).toBe(shim)
     setGogShim(undefined)
     expect(resolveGogBin({ GOG_BIN: '/custom/gog' })).toBe('/custom/gog')
+  })
+})
+
+describe('fixed root-owned shim', () => {
+  it('deploy/root/gog is the generated shim with the fixed paths', () => {
+    expect(readFileSync(join(__dirname, '..', 'deploy', 'root', 'gog'), 'utf-8')).toBe(shimSource('/usr/local/bin/gog', '/usr/bin/node'))
+  })
+
+  it('takes the real gog from HAVN_GOG_REAL when set', () => {
+    expect(shimSource('/baked/gog', '/usr/bin/node')).toContain("const REAL = process.env.HAVN_GOG_REAL || \"/baked/gog\"")
   })
 })

@@ -8,6 +8,7 @@
  * as-is.
  */
 import { parseArgs } from 'node:util'
+import { applyStoredTimezone } from '../hosted/timezone.js'
 import { installTimezone, readEnvFile } from '../env.js'
 import { defaultVault } from '../vault/index.js'
 import { pollDeviceCode, resolveMsConfig, startDeviceCode, type FetchLike } from './auth.js'
@@ -441,6 +442,7 @@ export async function runCalendar(argv: string[], deps: CliDeps): Promise<string
 
 /** The real world: .env beside the install, the install's vault and zone. */
 export function realDeps(): CliDeps {
+  applyStoredTimezone()
   const file = readEnvFile(['MS_CLIENT_ID', 'MS_TENANT_ID', 'MS_ACCOUNT'])
   const pick = (k: string) => process.env[k]?.trim() || file[k]
   return {

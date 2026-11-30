@@ -5,6 +5,7 @@
  * agent relays it word for word.
  */
 import { initDatabase } from '../db.js'
+import { applyStoredTimezone } from '../hosted/timezone.js'
 import { installTimezone, readEnvFile } from '../env.js'
 import { logger } from '../logger.js'
 import { aiPausedForBackground } from '../ai-limit.js'
@@ -34,6 +35,7 @@ export async function main(argv: string[]): Promise<string> {
     return "The assistant's AI allowance for this month is used up, so a replay can't run now."
   }
   initDatabase()
+  applyStoredTimezone()
   const tz = installTimezone()
   const now = (): Date => new Date()
 

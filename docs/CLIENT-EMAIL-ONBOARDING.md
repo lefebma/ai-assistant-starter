@@ -103,7 +103,8 @@ in [SETUP-GUIDE.md § Connect Email](SETUP-GUIDE.md#step-2-connect-email).
 # havn has no ssh login (card #308): copy in as havn-admin, then work as havn.
 scp <secrets-folder>/havn-google-oauth-client.json havn-admin@<client-ip>:/tmp/
 ssh havn-admin@<client-ip>
-sudo install -o havn -g havn -m 0600 /tmp/havn-google-oauth-client.json /home/havn/ && rm /tmp/havn-google-oauth-client.json
+# havn writes the copy in its own home (root never writes there); your shell reads the file.
+sudo -u havn -H sh -c 'umask 077 && cat > ~/havn-google-oauth-client.json' < /tmp/havn-google-oauth-client.json && rm /tmp/havn-google-oauth-client.json
 sudo -u havn -H bash && cd ~
 gog auth credentials set ~/havn-google-oauth-client.json
 rm ~/havn-google-oauth-client.json      # don't leave the raw secret on disk
@@ -114,8 +115,25 @@ Add a keyring password to `.env` (encrypts the file-based token store; the
 systemd service picks it up from `.env` automatically, but *you* need to
 export it by hand in any interactive shell — `.env` isn't auto-sourced):
 
+On a box still on `/home/havn/havn`, as havn:
+
 ```bash
 echo "GOG_KEYRING_PASSWORD=$(openssl rand -base64 32)" >> ~/havn/.env
+export GOG_KEYRING_PASSWORD=$(grep GOG_KEYRING_PASSWORD ~/havn/.env | cut -d= -f2-)
+gog auth doctor        # should report ok across the board
+```
+
+On a box in `/opt/havn`, `.env` is root's `/etc/havn/havn.env` and havn can
+only read it. Set the password as `havn-admin` (leave the havn shell first),
+then go back to havn for the rest:
+
+```bash
+# as havn-admin
+pw=$(openssl rand -base64 32)
+printf 'GOG_KEYRING_PASSWORD=%s\n' "$pw" | sudo /usr/bin/node /usr/local/lib/havn/havn-root.mjs env-set
+unset pw
+sudo -u havn -H bash && cd ~
+# as havn
 export GOG_KEYRING_PASSWORD=$(grep GOG_KEYRING_PASSWORD ~/havn/.env | cut -d= -f2-)
 gog auth doctor        # should report ok across the board
 ```
@@ -138,7 +156,7 @@ account setup and everything to do with a truncated `cut`. Cost real
 debugging time on havn-test — check `-f2-` any time you see `cut -d=` in a
 command against this file.
 
-**Restart the service now.** `EnvironmentFile=-/home/havn/havn/.env` in the
+**Restart the service now.** `EnvironmentFile=` in the
 systemd unit only loads at service start — if `havn` was already running
 before you edited `.env`, it's stuck with the old environment and won't see
 `GOG_KEYRING_PASSWORD` no matter what the file says. This bit us on

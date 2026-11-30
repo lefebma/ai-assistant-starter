@@ -20,6 +20,8 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { setAppState } from '../db.js'
+import { setTimezoneOverride } from '../env.js'
+import { onLockedLayout } from '../hosted/layout.js'
 import { applyPlan } from '../setup/execute.js'
 import { buildEmailSignature, buildSkillPlan, substituteTemplate, type Answers, type PlanAction } from '../setup/plan.js'
 import { answersFromSaved, loadSetupAnswers, saveSetupAnswers, type SavedSetup } from '../setup/saved.js'
@@ -55,7 +57,12 @@ export interface ProfileDeps {
   fetch: Fetch
   /** Defaults to the app_state table; injected in tests. */
   setState?: (k: string, v: string) => void
+  /** Defaults to onLockedLayout(); injected in tests. */
+  locked?: boolean
 }
+
+/** app_state key holding the timezone on a locked box, where .env is root-owned. */
+export const TIMEZONE_STATE_KEY = 'timezone'
 
 const NO_SAVED_SETUP =
   'This assistant was set up before profile changes were possible here. Edit CLAUDE.md and PERSONALITY.md directly.'
@@ -236,11 +243,22 @@ export async function applyProfile(projectRoot: string, home: string, input: Pro
   const actions = selectActions(buildSkillPlan(merged, home), buildSkillPlan(old, home), pending, projectRoot, kept)
   const changed = applyPlan(actions, projectRoot).written
 
-  const timezoneChanged = merged.timezone !== old.timezone && writeEnvTimezone(projectRoot, merged.timezone)
+  const setState = deps.setState ?? setAppState
+  const locked = deps.locked ?? onLockedLayout()
+  let timezoneChanged = false
+  if (merged.timezone !== old.timezone) {
+    if (locked) {
+      setState(TIMEZONE_STATE_KEY, merged.timezone)
+      setTimezoneOverride(merged.timezone)
+      timezoneChanged = true
+    } else {
+      timezoneChanged = writeEnvTimezone(projectRoot, merged.timezone)
+    }
+  }
   saveSetupAnswers(projectRoot, merged, false)
   // Only once the answers are saved, so a failed save cannot leave a restart
   // queued for a change that was never recorded.
-  if (timezoneChanged) (deps.setState ?? setAppState)(RESTART_AFTER_REPLY_KEY, new Date().toISOString())
+  if (timezoneChanged) setState(RESTART_AFTER_REPLY_KEY, new Date().toISOString())
   return { changed, kept, place, placeNotFound, timezone: merged.timezone, timezoneChanged }
 }
 

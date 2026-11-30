@@ -1,3 +1,4 @@
+import { LAYOUT_PROBE } from '../scripts/hosted/box-ssh.js'
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -155,8 +156,8 @@ describe('provision', () => {
 
     // Waited through ssh-refused and running before enabling setup.
     expect(w.sshCalls.filter((c) => c.includes('cloud-init status'))).toHaveLength(3)
-    // havn-admin cannot enter /home/havn (mode 750), so the cd has to happen as root.
-    expect(w.sshCalls.at(-1)).toBe("45.77.1.2 sudo sh -c 'cd /home/havn/havn && node dist/scripts/hosted/enable-setup.js leif.gethavn.ai'")
+    // New boxes run from root-owned /opt/havn (card #308); the cd still happens as root.
+    expect(w.sshCalls.at(-1)).toBe('45.77.1.2 sudo node /opt/havn/dist/scripts/hosted/enable-setup.js leif.gethavn.ai')
     // havn has no general sudo (card #196): the root step logs in as havn-admin, polling as havn.
     expect(w.sshUsers.at(-1)).toBe('havn-admin')
     expect(w.sshUsers.slice(0, -1).every((u) => u === 'havn')).toBe(true)
@@ -215,7 +216,9 @@ describe('provision', () => {
       const runOnBox = async (_host: string, script: string) => box.run(script)
       const okFetch = (answer: unknown) => (async () => new Response(JSON.stringify(answer), { status: 200 })) as unknown as typeof fetch
       w.deps.connectMaps = (b, host) =>
-        connectBox({ url: 'https://maps.example', adminToken: 'm', fetch: okFetch({ token: 'maps-tok' }) }, b, host, runOnBox)
+        // Before setup there is no /etc/havn/havn.env, so the probe says old (card #308).
+        connectBox({ url: 'https://maps.example', adminToken: 'm', fetch: okFetch({ token: 'maps-tok' }) }, b, host, runOnBox,
+          async (_h, script) => (script === LAYOUT_PROBE ? { code: 0, out: 'old\n' } : { code: 1, out: '' }))
       w.deps.connectRelay = async (b, host, address) =>
         void (await connectRelayBox(
           { url: 'https://connect.example', adminToken: 'r', fetch: okFetch({ box: b, origin: `https://${address}`, label: 'L', handoffKey: 'h'.repeat(43) }) },

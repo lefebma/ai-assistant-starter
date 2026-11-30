@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync, lstatSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -225,3 +225,21 @@ describe('routes', () => {
 })
 
 afterAll(() => rmSync(root, { recursive: true, force: true }))
+
+describe('owner file symlink', () => {
+  it('writes through a PROFILE.md symlink and leaves it in place', () => {
+    const r = mkdtempSync(join(tmpdir(), 'web-goals-link-'))
+    mkdirSync(join(r, 'owner'))
+    writeFileSync(join(r, 'owner', 'PROFILE.md'), PROFILE)
+    symlinkSync(join('owner', 'PROFILE.md'), join(r, 'PROFILE.md'))
+    try {
+      goals.addGoal('Ship it', goals.readGoals(r).version, r)
+      expect(lstatSync(join(r, 'PROFILE.md')).isSymbolicLink()).toBe(true)
+      expect(readFileSync(join(r, 'owner', 'PROFILE.md'), 'utf-8')).toContain('Ship it')
+      expect(readdirSync(join(r, 'owner')).filter((f) => f.endsWith('.tmp'))).toEqual([])
+      expect(readdirSync(r).filter((f) => f.endsWith('.tmp'))).toEqual([])
+    } finally {
+      rmSync(r, { recursive: true, force: true })
+    }
+  })
+})

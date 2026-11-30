@@ -76,6 +76,9 @@ import { getSkills, setSkillEnabled, reloadSkills, buildSkillIndex } from './ski
 import { checkForUpdate, applyUpdate, getCurrentVersion, getChangelog, getBootVersion, restartPending } from './updater.js'
 import { canSelfRestart } from './service/supervisor.js'
 import { requestRestart, rememberRestartNotice } from './infra/restart.js'
+import { onLockedLayout } from './hosted/layout.js'
+import { enableTeamsHint } from './hosted/operator-hints.js'
+import { planUpdateCommand, readRootUpdateStatus, requestRootUpdate, watchRootUpdate } from './update/root-request.js'
 import { workingPhrase } from './working-indicator.js'
 import { SecretFlow } from './secrets/flow.js'
 import { getConnectFlow } from './connect/instance.js'
@@ -1467,8 +1470,10 @@ async function handleBrowserCommand(adapter: PlatformAdapter, chatId: string, te
       return
     }
     const useDefault = text.includes('--default')
-    const ok = launchChrome({ useDefaultProfile: useDefault })
-    if (ok) {
+    const launched = launchChrome({ useDefaultProfile: useDefault })
+    if (!launched.ok && launched.error) {
+      await adapter.sendMessage(chatId, launched.error)
+    } else if (launched.ok) {
       const mode = useDefault ? 'default profile (your logins)' : 'isolated profile'
       await adapter.sendMessage(chatId, `Chrome launched with CDP on port 9222 (${mode}).${EGRESS === 'enforce' ? `\n${EGRESS_BROWSER_NOTE}` : ''}`)
     } else {
@@ -1624,8 +1629,7 @@ async function handleVoiceUiCommand(
       [
         'This box has no public address, so there is no voice page to link to.',
         '',
-        'Operator: as havn-admin, run',
-        '  sudo node /home/havn/havn/dist/scripts/hosted/enable-teams.js <hostname> --voice',
+        ...enableTeamsHint('--voice'),
         'then restart the service.',
       ].join('\n')
     )
@@ -1680,8 +1684,7 @@ async function handleAppCommand(
       [
         'This box has no public address and I could not find one on your network, so there is no web app to link to.',
         '',
-        'Operator: as havn-admin, run',
-        '  sudo node /home/havn/havn/dist/scripts/hosted/enable-teams.js <hostname> --web',
+        ...enableTeamsHint('--web'),
         'then restart the service. (Re-running it without --voice or --web removes those pages, so pass every flag the box needs.)',
       ].join('\n')
     )
@@ -2049,6 +2052,36 @@ async function handleUpdateCommand(adapter: PlatformAdapter, chatId: string, tex
     }
 
     pendingUpdateConfirm.delete(chatId)
+
+    // On the locked layout this process cannot write its own code. Ask root to
+    // do it; root restarts us and the boot notice reports what happened.
+    const locked = onLockedLayout()
+    const plan = planUpdateCommand(locked, locked ? readRootUpdateStatus() : null)
+    if (plan.kind === 'already_running') {
+      await adapter.sendMessage(chatId, plan.reply)
+      return
+    }
+    if (plan.kind === 'ask_root') {
+      const latest = (await checkForUpdate(false)).latestVersion ?? ''
+      try {
+        rememberRestartNotice({ chatId, toVersion: latest })
+        requestRootUpdate(STORE_DIR)
+      } catch (err) {
+        logger.error({ err }, 'Could not write the update request')
+        await adapter.sendMessage(chatId, 'I could not ask for the update. Try again in a minute.')
+        return
+      }
+      await adapter.sendMessage(chatId, plan.reply)
+      // Root does not restart for `current` or `failed`, so this process is the
+      // one still here to report them. After a restart the boot watcher takes
+      // over; the notice is cleared before any send, so only one of them speaks.
+      void watchRootUpdate({
+        patient: true,
+        send: async (to, text) => { await adapter.sendMessage(to, text) },
+      }).catch((err) => logger.warn({ err }, 'Update watcher failed'))
+      return
+    }
+
     await adapter.sendMessage(chatId, 'Downloading and applying update... this may take a minute.')
 
     const result = await applyUpdate()

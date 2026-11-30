@@ -9,7 +9,8 @@ import { describe, it, expect, vi } from 'vitest'
 import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { applyProfile, skipProfile, RESTART_AFTER_REPLY_KEY } from '../src/onboarding/profile.js'
+import { setTimezoneOverride } from '../src/env.js'
+import { applyProfile, skipProfile, RESTART_AFTER_REPLY_KEY, TIMEZONE_STATE_KEY } from '../src/onboarding/profile.js'
 import { InputError } from '../src/setup/web/answers.js'
 import type { Fetch } from '../src/setup/web/telegram.js'
 import { writeConfiguration } from '../src/setup/finalize.js'
@@ -103,6 +104,34 @@ describe('applyProfile', () => {
     expect(RESTART_AFTER_REPLY_KEY).toBe('restart_after_reply')
     expect(res.timezoneChanged).toBe(true)
     expect(res.timezone).toBe('Europe/London')
+  })
+
+  it('locked layout stores the timezone and leaves .env alone', async () => {
+    const { root, home } = project()
+    writeFileSync(join(root, '.env'), 'TIMEZONE=America/New_York\nFOO=1\n')
+    const setState = vi.fn()
+    try {
+      const res = await applyProfile(root, home, FULL, { fetch: fakeFetch(), setState, locked: true })
+      expect(setState).toHaveBeenCalledWith(TIMEZONE_STATE_KEY, 'Europe/London')
+      expect(TIMEZONE_STATE_KEY).toBe('timezone')
+      expect(setState).toHaveBeenCalledWith(RESTART_AFTER_REPLY_KEY, expect.any(String))
+      expect(read(root, '.env')).not.toContain('Europe/London')
+      expect(res.timezoneChanged).toBe(true)
+    } finally {
+      setTimezoneOverride(null)
+    }
+  })
+
+  it('locked layout with an unchanged timezone stores nothing', async () => {
+    const { root, home } = project({ timezone: 'Europe/London' })
+    const setState = vi.fn()
+    try {
+      const res = await applyProfile(root, home, FULL, { fetch: fakeFetch(), setState, locked: true })
+      expect(res.timezoneChanged).toBe(false)
+      expect(setState).not.toHaveBeenCalledWith(TIMEZONE_STATE_KEY, expect.anything())
+    } finally {
+      setTimezoneOverride(null)
+    }
   })
 
   it('appends TIMEZONE when .env has none', async () => {

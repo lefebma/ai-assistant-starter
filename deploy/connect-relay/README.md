@@ -89,7 +89,8 @@ A hosted box's Caddy must pass `POST /connect/handoff` to the app. Web setup
 (`enable-setup`) writes that from card #216 on, and `enable-teams` from 1.64.1
 on; an older box needs its edge written again with the same flags it was
 enabled with, e.g.
-`sudo node dist/scripts/hosted/enable-teams.js <hostname> --voice --web`.
+`sudo node /opt/havn/dist/scripts/hosted/enable-teams.js <hostname> --voice --web` (a box still on
+`/home/havn/havn` moves first: `npm run move-to-opt -- <box>`).
 Check from outside: `curl -X POST https://<hostname>/connect/handoff -d '{}'`
 answers 401 (the app refusing an unsigned call). A 404 means Caddy dropped it.
 

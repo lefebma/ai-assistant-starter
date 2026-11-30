@@ -2,7 +2,7 @@
  * Provision a hosted Havn box on Vultr in one command (card #214).
  *
  *   npm run provision -- --client leif --country us --ssh-key ~/.ssh/id_ed25519.pub \
- *     [--name "Leif"] [--timezone America/New_York] [--ref main] [--dry-run]
+ *     [--name "Leif"] [--timezone America/New_York] [--dry-run]
  *
  * Creates havn-<client> (New Jersey for us, Toronto for ca) with daily
  * backups, points <client>.gethavn.ai at it, waits for first boot, turns on
@@ -52,7 +52,6 @@ const USAGE = `Usage: npm run provision -- --client <name> --country <us|ca> --s
   --name <text>       Client's first name for the email greeting
   --label <text>      What the sign-in page calls the assistant (default "Havn assistant for <name>")
   --timezone <tz>     IANA timezone (default America/New_York for us, America/Toronto for ca)
-  --ref <ref>         Branch or tag to deploy (default main)
   --dry-run           Check everything, create nothing
 
 Environment: VULTR_API_KEY, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ZONE_ID
@@ -178,7 +177,7 @@ async function main(): Promise<void> {
       await preflight(cli.spec, deps)
       console.log(
         `Dry run OK: ${hostNameFor(cli.spec.client)} and ${addressFor(cli.spec.client)} are free, ` +
-          `user-data renders (${cli.spec.timezone}, ref ${cli.spec.gitRef ?? 'main'}). Nothing was created.`
+          `user-data renders (${cli.spec.timezone}, latest release). Nothing was created.`
       )
       return
     }

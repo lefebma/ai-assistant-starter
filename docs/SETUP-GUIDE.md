@@ -85,7 +85,7 @@ that the assistant never calls.
 
 ### Teams Setup
 Teams delivers messages by HTTPS, so the assistant needs a public address.
-On a hosted box this is `sudo node dist/scripts/hosted/enable-teams.js <hostname>` (Caddy on 443);
+On a hosted box this is `sudo node /opt/havn/dist/scripts/hosted/enable-teams.js <hostname>` (Caddy on 443);
 the full walk-through is in `docs/HOSTED-VPS.md > Teams instead of Telegram`.
 A laptop install would need a tunnel and is not supported for Teams yet.
 

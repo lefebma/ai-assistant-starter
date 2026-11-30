@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from '
 import { resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { logger } from './logger.js'
+import { onLockedLayout } from './hosted/layout.js'
 
 /**
  * Chrome sits somewhere different on every platform, and the old macOS-only
@@ -90,7 +91,13 @@ export async function getCdpPages(): Promise<Array<{ title: string; url: string 
  * Uses a separate profile so it doesn't conflict with the user's main Chrome,
  * but you can also attach to an already-running Chrome (see attachToExisting).
  */
-export function launchChrome(opts?: { useDefaultProfile?: boolean }): boolean {
+export function launchChrome(opts?: { useDefaultProfile?: boolean; locked?: boolean }): { ok: boolean; error?: string } {
+  // Chrome would start outside the egress fence, so a locked box never runs it.
+  if (opts?.locked ?? onLockedLayout()) return { ok: false, error: 'The browser is not available on a hosted box.' }
+  return { ok: launchChromeUnlocked(opts) }
+}
+
+function launchChromeUnlocked(opts?: { useDefaultProfile?: boolean }): boolean {
   const chromePath = resolveChromePath()
   if (!chromePath) {
     logger.error({ platform: process.platform }, 'Google Chrome not found in any known install location')

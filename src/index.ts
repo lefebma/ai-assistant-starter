@@ -31,6 +31,7 @@ import { PROVISIONAL, isProfilePending, loadSetupAnswers } from './setup/saved.j
 import { auditWanted, ensureAuditTask } from './audit/index.js'
 import { auditScheduleDeps } from './audit/wiring.js'
 import { readEnvFile, installTimezone } from './env.js'
+import { applyStoredTimezone } from './hosted/timezone.js'
 import { startEmailAlerts } from './email-alerts/service.js'
 import { discoverMailboxes } from './email-alerts/sources.js'
 import { triage as triageEmail, withTimeout as withTriageTimeout } from './email-alerts/triage.js'
@@ -53,6 +54,8 @@ import { arrivalNotes } from './proactive/travel.js'
 import { bumpCallCount, callCount } from './proactive/store.js'
 import { getAgentRuntime } from './runtime/index.js'
 import { PROJECT_ROOT } from './env.js'
+import { onLockedLayout } from './hosted/layout.js'
+import { watchRootUpdate } from './update/root-request.js'
 import { clearRestartNotice, pendingRestartNotice, restartNoticeMessage, shutdownExitCode } from './infra/restart.js'
 import { RESTART_EXIT_CODE } from './service/supervisor.js'
 import { logger } from './logger.js'
@@ -121,6 +124,9 @@ async function main(): Promise<void> {
 
   // Initialize database
   initDatabase()
+  // A locked box keeps the owner's timezone in the store (.env is root-owned).
+  // Before anything schedules.
+  applyStoredTimezone()
   // Sections a newer version teaches CLAUDE.md (the updater that applied it
   // was the old one). Append-only and idempotent; a failure is logged and ignored.
   syncReplyConventions()
@@ -189,15 +195,36 @@ async function main(): Promise<void> {
   // them it is over before anything else: they are holding a message.
   const notice = pendingRestartNotice()
   if (notice) {
-    try {
-      await adapter.sendMessage(notice.chatId, restartNoticeMessage(notice))
-      logger.info({ to: notice.toVersion }, 'Told the client the restart is done')
-    } catch (err) {
-      logger.warn({ err }, 'Could not announce the restart; carrying on')
-    } finally {
-      // Cleared either way. A notice that outlived a failed send would be
-      // announced on every boot from here on.
-      clearRestartNotice()
+    const announceRestart = async (): Promise<void> => {
+      try {
+        await adapter.sendMessage(notice.chatId, restartNoticeMessage(notice))
+        logger.info({ to: notice.toVersion }, 'Told the client the restart is done')
+      } catch (err) {
+        logger.warn({ err }, 'Could not announce the restart; carrying on')
+      } finally {
+        // Cleared either way. A notice that outlived a failed send would be
+        // announced on every boot from here on.
+        clearRestartNotice()
+      }
+    }
+    if (onLockedLayout()) {
+      // Root writes `running`, restarts us, then waits for the new version to
+      // prove healthy before its final word. Watch for that word in the
+      // background so startup is not held. No newer status means no root
+      // update behind this restart, so the usual line applies.
+      void watchRootUpdate({
+        send: async (chatId, text) => {
+          try {
+            await adapter.sendMessage(chatId, text)
+          } catch (err) {
+            logger.warn({ err }, 'Could not announce the update result; carrying on')
+          }
+        },
+      }).then(async (r) => {
+        if (r === 'fallback') await announceRestart()
+      }).catch((err) => logger.warn({ err }, 'Update watcher failed'))
+    } else {
+      await announceRestart()
     }
   }
 

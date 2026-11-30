@@ -52,8 +52,8 @@ describe('the restart notice', () => {
   it('survives from the command that restarts to the boot that follows', async () => {
     const m = await restartModule()
     const s = store()
-    m.rememberRestartNotice({ chatId: 'chat-1', toVersion: '1.20.1' }, s.set)
-    expect(m.pendingRestartNotice(s.get)).toEqual({ chatId: 'chat-1', toVersion: '1.20.1' })
+    m.rememberRestartNotice({ chatId: 'chat-1', toVersion: '1.20.1' }, s.set, () => 42)
+    expect(m.pendingRestartNotice(s.get)).toEqual({ chatId: 'chat-1', toVersion: '1.20.1', at: 42 })
   })
 
   it('is nothing on an ordinary boot', async () => {

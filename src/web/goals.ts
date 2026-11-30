@@ -9,6 +9,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PROJECT_ROOT } from '../config.js'
+import { ownerFilePath } from '../hosted/layout.js'
 import { PROFILE_STUB_MARKER } from '../onboarding/interview-offer.js'
 
 export interface Goal {
@@ -108,7 +109,7 @@ function cleanText(text: unknown): string {
 }
 
 function writeAtomic(root: string, content: string): void {
-  const target = profilePath(root)
+  const target = ownerFilePath(profilePath(root))
   const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
   writeFileSync(tmp, content, 'utf-8')
   renameSync(tmp, target)

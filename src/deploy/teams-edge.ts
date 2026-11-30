@@ -24,6 +24,17 @@ export function ensureBearerToken(envContent: string, generate: () => string): {
     : envContent.replace(/\n*$/, `\n# Box credential for the HTTP API. Required once the edge is public.\n${line}\n`)
   return { content, generated: true }
 }
+
+/**
+ * The one `KEY=value` line that gives a box its API token, or null when the
+ * env already has one. For the locked layout (card #308), where root sets it
+ * through the root tool's env-set instead of rewriting the file.
+ */
+export function newBearerTokenLine(envContent: string, generate: () => string): string | null {
+  const { content, generated } = ensureBearerToken(envContent, generate)
+  if (!generated) return null
+  return content.match(/^HTTP_BEARER_TOKEN=.*$/m)?.[0] ?? null
+}
 export const APP_UPSTREAM = '127.0.0.1:3030'
 export const ACCESS_LOG_PATH = '/var/log/caddy/access.log'
 

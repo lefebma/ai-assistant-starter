@@ -1,0 +1,24 @@
+# Installed by havn-root (card #308). Installs the latest release as root from
+# a root-owned script outside the app tree, builds it as havn-build, and
+# writes /run/havn-update/status.json for the bot.
+[Unit]
+Description=Install the latest Havn release
+# Triggered by a file havn writes: never rate-limited into a failed state.
+# havn-root itself refuses a run within two minutes of the last one.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=root
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/node /usr/local/lib/havn/havn-root.mjs update
+# Above the sum of the step limits (about 44 minutes). On timeout systemd
+# sends SIGTERM; during the swap havn-root finishes the renames, goes back and
+# writes its status, and havn-recover repairs anything left at the next boot.
+TimeoutStartSec=50min
+# After SIGTERM: finish the renames, go back (30 s health wait at most) and write the status.
+TimeoutStopSec=3min
+# Reaps runuser's children and grandchildren (npm, tsc) when the run is aborted.
+KillMode=control-group
+PrivateTmp=yes
+UMask=0022

@@ -51,12 +51,13 @@ machine you can snapshot, rebuild, and reach without touching their hardware.
   shows only real catches, then set `enforce` and restart. It checks command
   text, so it is a strong second line, not a sandbox: the first line is still
   that nothing secret is reachable that doesn't need to be.
-- **No GitHub credential on the box.** The repo is public, so the clone is
-  anonymous. If you deploy a private fork and give the generator a deploy
-  token, it rides only in the clone URL and the remote is reset right after,
-  so it never persists in `.git/config`; it does remain in the cloud-init
-  user-data on the box (root-readable: `/var/lib/cloud/`), so make it
-  fine-grained, read-only, and expiring.
+- **No GitHub credential on the box.** A new box downloads the latest
+  release of the public repo, anonymously, and checks its sha256. There is no
+  deploy token any more, and no private-fork install: the generator refuses
+  `--repo`, `--ref` and `--install-dir` unless they are the defaults.
+- **The app's code is root-owned** (card #308). The assistant runs from
+  `/opt/havn`, which `havn` can read but not change, so a tool running as
+  `havn` cannot rewrite the code root later runs. See "The root-owned layout".
 
 ## One command on Vultr (recommended)
 
@@ -110,9 +111,8 @@ arm64 builds; the provisioner picks the right gog asset from `dpkg
 ## Before you start, collect
 
 1. **Your SSH public key** (`~/.ssh/id_ed25519.pub`).
-2. **Optional: a GitHub deploy token**, only if you deploy a private fork.
-   Fine-grained PAT on that repo, **Contents: read-only**, expiry set; it is
-   only used at provision time. The public repo needs nothing.
+2. **Nothing for GitHub.** A new box installs the latest release of the
+   public repo, so no token is needed (and a deploy token is no longer used).
 3. **Optional: a Tailscale auth key** (admin console → Settings → Keys).
    Pre-authorized, not ephemeral (the server should survive key GC), ideally
    tagged (e.g. `tag:havn`) so ACLs can scope it.
@@ -127,7 +127,6 @@ arm64 builds; the provisioner picks the right gog asset from `dpkg
 Secrets, when you have any, go in environment variables, never in argv:
 
 ```bash
-export GITHUB_DEPLOY_TOKEN=<paste, only for a private fork>
 export TAILSCALE_AUTH_KEY=<paste, only if using --tailscale>
 
 npm run make-cloud-init -- \
@@ -144,8 +143,7 @@ Or keep per-client values in a small JSON file (no secrets in it):
   "hostName": "havn-marina",
   "timezone": "America/Toronto",
   "sshPublicKeyFile": "~/.ssh/id_ed25519.pub",
-  "tailscale": true,
-  "gitRef": "main"
+  "tailscale": true
 }
 ```
 
@@ -154,13 +152,17 @@ npm run make-cloud-init -- --config clients/marina.json
 ```
 
 The generator validates everything (hostname shape, IANA timezone, SSH key
-format, token shape if given), refuses to emit if any `{{VAR}}` would remain
+format), refuses to emit if any `{{VAR}}` would remain
 unfilled, and writes `deploy/rendered/<host>.user-data.yaml` with mode 0600.
-That file holds your SSH public key and **any deploy token or Tailscale key
-you gave**: the directory is gitignored, and you should delete the file once
+That file holds your SSH public key and **any Tailscale key you gave**: the directory is gitignored, and you should delete the file once
 the server exists.
 
 It then prints the create command for each provider. It never runs them.
+
+A new box installs the latest release only. `--repo`, `--ref` and
+`--install-dir` (and `gitRepo`, `gitRef`, `installDir` in a config file) are
+refused unless they are the defaults, and `GITHUB_DEPLOY_TOKEN` is ignored.
+To test a branch, use a staging box or a release.
 
 ## Create the VPS
 
@@ -177,7 +179,7 @@ manager, pick Ubuntu 24.04, and paste the rendered file's contents into the
 cloud-init box on the create form.
 
 First boot takes 5–15 minutes (apt upgrade, Node 22 from NodeSource, gog from
-its GitHub release, ufw, optional Tailscale, clone, `npm ci`, build). Watch it:
+its GitHub release, ufw, optional Tailscale, the latest Havn release, `npm ci`, build). Watch it:
 
 ```bash
 ssh havn-admin@<ip>      # or: ssh havn-admin@havn-marina over the tailnet
@@ -197,7 +199,11 @@ The box has two users (card #196), and only one of them logs in:
   (`/etc/ssh/sshd_config.d/11-havn-no-login.conf`). To work as the assistant,
   log in as `havn-admin` and run `sudo -u havn -H bash`, then `cd ~/havn`.
   The operator scripts (`relay-box`, `maps-token`, `witness-token`,
-  `audit-compare`, `enable-audit`) do the same.
+  `audit-compare`, `enable-audit`) do the same. `witness-token` and
+  `maps-token` also take one root step through `havn-admin`'s sudo: they ask
+  the box which layout it runs (from root-owned files only) and, on
+  `/opt/havn`, write root's `havn.env` through env-set. So every box needs
+  `havn-admin` (`npm run split-admin`) before either runs.
 
 A box provisioned before 1.91.0 still logs to a file and lets `havn` in. Close
 both once, from your machine (needs `split-admin` done first):
@@ -209,11 +215,225 @@ npm run lock-box -- <ip-or-host>   # restarts the assistant once
 The split exists because the assistant can write to `havn`'s own
 `~/.bashrc` and `~/.ssh/authorized_keys`. With full sudo on `havn`, either one
 would be a step to root at the next login. Inside the running service, sudo is
-already blocked by `NoNewPrivileges=true`. One gap remains: root steps that
-run code from the install (`enable-teams`, Playwright's `install-deps`) run
-files `havn` can write, so run them only on a box you have no reason to
-distrust, right after an update. Boxes provisioned before this
-change: run `npm run split-admin -- <ip>` from your machine once.
+already blocked by `NoNewPrivileges=true`. Root steps that run code from the
+install (`enable-setup`, `enable-teams`) run only from the root-owned
+`/opt/havn`; on a box still on `/home/havn/havn`, whose files `havn` can
+write, they refuse until it moves (`npm run move-to-opt -- <box>`). Boxes
+provisioned before this change: run
+`npm run split-admin -- <ip> --ssh-key ~/.ssh/id_ed25519.pub` from your
+machine once. `havn-admin` gets that key only, never a copy of `havn`'s
+`authorized_keys`, which the assistant could have added a key to.
+
+### The root-owned layout
+
+A new box installs into `/opt/havn` from the latest release (a tarball and its
+sha256, never a git clone, never a branch). The generator and `npm run
+provision` refuse `--repo`, `--ref` and `--install-dir` unless they are the
+defaults, rather than quietly ignoring them. What is where:
+
+| Path | Owner | What it is |
+|---|---|---|
+| `/opt/havn` | root | The app: `dist`, `node_modules`, `src`, `scripts`, `public`, `templates`, `docs`, `deploy`, `package.json`, `VERSION`, `.mcp.json`, `bin/gog` and the rest of the release. `havn` can read it, not change it. |
+| `/opt/havn/store`, `logs`, `workspace`, `workspaces`, `projects`, `skills`, `decisions`, `feature-requests`, `support-requests`, `certification`, `owner` | havn | The assistant's own data. These folders stay writable. |
+| `/opt/havn/PROFILE.md`, `PERSONALITY.md`, `CLAUDE.md`, `seed-jobs.json` | root (links) | Root-owned symlinks into `owner/`, so the owner's files stay editable and the links cannot be repointed. |
+| `/opt/havn/.env` | root (link) | A link to `/etc/havn/havn.env`. |
+| `/etc/havn/havn.env` | root:havn 0640 | The settings. `havn` reads it, only root writes it. |
+| `/etc/havn/gitconfig`, `ssh_config`, `roles.json` | root 0644 | Git and ssh settings for workspace syncs, and the roles file. |
+| `/etc/havn/setup-imported` | root | Marker: web setup's settings were imported once. |
+| `/usr/local/lib/havn/havn-root.mjs`, `VERSION` | root | The root tool and the release it came from. It is never run from `/opt/havn`. |
+| `/etc/systemd/system/havn-update.path`, `havn-update.service` | root | Start the root update when the bot asks for one. |
+| `/etc/systemd/system/havn-recover.service` | root | At boot, before `havn`, puts back an update a crash left half done. |
+| `/var/backups/havn`, `/var/lib/havn-update` | root | Update backups and the build stage. |
+| `/home/havn/havn` | havn | A link to `/opt/havn`, for habit. Nothing root runs goes through it. |
+
+`/opt/havn`, `/var/lib/havn-update` and `/var/backups/havn` must be on one
+disk (renames, not copies); `enable-egress --prove` checks it. Releases are
+built as a third user, `havn-build`, never as root or `havn`.
+
+`havn`'s home stays `/home/havn`, which the assistant's tools can write. Node
+looks for code in `$HOME/.node_modules` and `$HOME/.node_libraries` on every
+bare `require`, so every node that runs app code as `havn` outside the egress
+fence (`havn.service`, web setup, the setup link, post-update) starts with
+`--import /opt/havn/dist/src/hosted/node-paths.js`, a root-owned preload that
+takes those folders out before any app code loads. `enable-egress --prove`
+checks that the running assistant was started that way and that neither
+folder exists.
+
+Desktop and Mac installs are not affected; all of this is behind the locked
+layout.
+
+### Moving an existing box
+
+A box provisioned before 1.92.0 runs from `/home/havn/havn`, a tree the
+assistant owns. It keeps working, including `/update`, until you move it. In
+this order, from your machine, one box at a time:
+
+1. `npm run split-admin -- <box> --ssh-key ~/.ssh/id_ed25519.pub` (the key is
+   now required; `havn-admin` gets that key only).
+2. `npm run lock-box -- <box>`.
+3. Egress enforced, and `npm run enable-egress -- <box> --prove` passing. The
+   move proves the fence before and after; a box where it does not hold is
+   left alone.
+4. `npm run move-to-opt -- <box>` (add `--keep-roles` only if you checked
+   `roles.json`, below). Safe to run again: a moved box says "Already moved."
+
+The move downloads the latest release, installs the root tool, and runs
+itself as its own systemd unit, so a dropped ssh connection does not stop it
+(`journalctl -u havn-move-<time>`). It builds the release, stops the
+assistant, copies the data folders and owner files across as `havn`, writes
+the new unit, starts it, then proves egress again. If the proof or the final
+check fails, it puts the old install back. It needs a few minutes and room
+for the build, the data copy and a tarball of the old tree; it says how much
+it needs if the disk is short.
+
+What it prints, and what to read:
+
+- `Settings dropped (not allowed on the locked layout)`: key names only, never
+  values. Anything dropped here is not carried: `NODE_OPTIONS`, `*_BIN`
+  paths, proxies, `GIT_*` and the like. A value with a quote, a backslash or a
+  control character stops the move before anything changes.
+- `Address carried: KEY -> host`: where the settings that name a server point
+  (`AI_BASE_URL`, `CONNECT_RELAY_URL`, `MAPS_PROXY_URL`, `AUDIT_WITNESS_URL`).
+  Check each host is one you expect: the old `.env` was writable by the
+  assistant.
+- **roles.json summary.** The old `roles.json` was writable by the assistant,
+  so it is saved root-only with the undo record and **not installed**; the box
+  uses the built-in roles. The summary lists each role's tools, wildcards,
+  obligations and egress hosts, and flags a role that replaces a built-in one.
+  If it is right, run the move again with `--keep-roles` (the file must also
+  pass the app's own roles check).
+- `Not carried, still in the old tree`: files outside the known lists.
+
+The old tree is kept as `/home/havn/havn-pre-opt-<date>` with a tarball
+beside it. To put everything back, as `havn-admin`:
+
+```bash
+sudo havn-move-to-opt --undo
+```
+
+It stops `havn`, gives `/home/havn/havn` back to the old tree, sets `/opt/havn`
+aside, turns off the units the move added, puts the saved system files back
+and starts the old install. It refuses once the move is **two hours** old,
+because the old tree would lose what the assistant has done since; past that,
+work by hand from the undo record the move printed. `move-to-opt` calls it
+itself when the proof after the move fails.
+
+**Dry run on a staging box before any customer box** (havn-test first):
+
+- `systemd-run` exit codes from the move: 0 done; 73 a move or update holds
+  the lock (wait and rerun); 75 the release is not published yet (rerun in a
+  few minutes); 1 failed, with the old install put back.
+- Drop the ssh connection in the middle of the build and rerun: the move must
+  finish or undo on its own, and the rerun must say "Already moved." and prove
+  egress.
+- GNU `cp`, `find` and `du` run as `havn` on Ubuntu 24.04; check the data copy
+  and the size estimate against a real box.
+- Free-space numbers: the message names what it needs and what is free.
+- `enable-egress --prove` passes on the moved box, including the new section
+  (`/opt/havn` owned by root, the update units active, the three paths on one
+  disk).
+- `/update` from Telegram works afterwards, and a tool running as `havn`
+  cannot write under `/opt/havn` or `/etc/havn`.
+
+### Settings on a box in /opt/havn
+
+On a box moved to (or provisioned in) `/opt/havn`, `.env` is a link to
+`/etc/havn/havn.env`, which root owns and the assistant can only read.
+Wherever this guide says to put a line in `.env`, set it as `havn-admin`
+instead, then restart:
+
+```bash
+printf 'KEY=value\n' | sudo /usr/bin/node /usr/local/lib/havn/havn-root.mjs env-set
+sudo systemctl restart havn
+```
+
+or, with the value on the command line (it then shows in the process list for
+that moment):
+
+```bash
+sudo /usr/bin/node /usr/local/lib/havn/havn-root.mjs env-set KEY=VALUE
+```
+
+Rules, all enforced by root:
+
+- **Only an allowlist of settings is accepted** (`ENV_ALLOW` in
+  `deploy/root/havn-root.mjs`). Anything that changes what runs or where
+  traffic goes is never accepted (`ENV_NEVER`): `NODE_OPTIONS`, `LD_*`, `PATH`,
+  `HOME`, `*_BIN` and `*_PATH`, `GIT_*`, `SSH_*`, proxies, `EGRESS*` and
+  similar. A refusal names the key, never the value. All lines pass or none
+  are written, and the rest of the file is kept.
+- **A value with a quote, a backslash or a control character is refused.**
+  systemd reads the file, and those characters mean something to it. `$` is
+  allowed (see Known limits).
+- **Web setup's keys are imported once.** Setup writes its settings to the
+  store; root imports only the keys setup writes, then drops a marker
+  (`/etc/havn/setup-imported`). Running setup again on a locked box does not
+  import again; set what you need with `env-set`, or remove the marker first.
+- `witness-token` and `maps-token` write the setting through `env-set` over
+  `havn-admin`'s sudo, so those boxes need `havn-admin` first.
+
+`printf` is a shell builtin, so a piped value never shows on a command line. A
+box still on `/home/havn/havn` keeps editing `.env` as `havn`.
+
+### Updating a box in /opt/havn
+
+`/update` in the owner's chat works as before; underneath, the assistant
+cannot write its own code, so root does the work:
+
+1. The bot writes a request file (`/opt/havn/store/update-request.json`,
+   `want: latest` only). The root path unit `havn-update.path` sees it and
+   starts `havn-update.service`, which runs `havn-root.mjs update`. Root
+   opens the request without following links, refuses anything odd, and
+   deletes it.
+2. Root writes `running` to `/run/havn-update/status.json`. A real run is
+   allowed at most every two minutes; a request inside that gets "asked again
+   too soon". Only one update or move runs at a time (lock in
+   `/run/havn-update/lock`).
+3. It downloads the latest release tarball and its sha256 and stages it in
+   `/var/lib/havn-update` as `havn-build` (unpack, `npm ci`, build), then takes
+   the files back for root. The sha256 guards against a corrupt download. It
+   does not protect against a tampered release: both files come from the same
+   place. A 404 or a mismatch right after a release is published is reported
+   as "the new release is not ready yet" and can be retried.
+4. It swaps in the new code by rename: each replaced item goes into
+   `/var/backups/havn/v<old version>-<time>` first. Only the code paths move;
+   data folders and owner files are never touched.
+5. It runs the release's post-update step as `havn`, restarts `havn`, and
+   waits: `havn` must stay active for 60 seconds, and it gives up at 90
+   seconds. If it fails, it puts the old code back and restarts once
+   (30 seconds of health needed, 60 at most). One rollback only. The
+   status ends as `updated`, `current` (already on the latest), `rolled_back`
+   or `failed`, and the bot tells the owner once when it restarts.
+6. After a healthy update, root refreshes its own tool and units from the
+   release it just installed, so fixes to the root side ship with releases.
+   It keeps the two newest backups.
+7. At boot, `havn-recover.service` runs before `havn`: it puts back a swap a
+   crash or power cut left half done, and turns a `running` status nobody
+   will finish into `failed`.
+
+The bot watches the status file for 15 minutes after `/update`; a `running`
+status older than 60 minutes counts as stale (root died) and no longer blocks
+the next `/update`. `journalctl -u havn-update` has root's side of any run;
+`cat /run/havn-update/status.json` is the last result.
+
+**Roll back by hand** from `/var/backups/havn`. Each directory
+`v<version>-<time>` holds the code a swap replaced, with a `.havn-swap.json`
+record. As `havn-admin`, take the newest one (`sudo ls -t /var/backups/havn`),
+then:
+
+```bash
+B=/var/backups/havn/v1.91.2-1790000000000    # the directory you chose
+sudo systemctl stop havn
+for n in $(sudo ls -A "$B" | grep -v '^\.havn-swap\.json$'); do
+  sudo rm -rf "/opt/havn/$n" && sudo mv "$B/$n" "/opt/havn/$n"
+done
+sudo systemctl start havn
+```
+
+A backup whose log line says "has no readable record" is left alone on
+purpose: it holds code but root cannot tell whether a swap finished, so it
+never restores or deletes it by itself. It means disk damage or a hand edit;
+look at it with a person before touching it.
 
 ### Audit log
 
@@ -448,7 +668,11 @@ When it finishes you'll see the MOTD on login:
 
 ```
 Havn: provisioned, awaiting first-run setup.
-  As the havn user:  cd /home/havn/havn && npm run setup
+  Log in as havn-admin (havn itself cannot log in over ssh). Setup by hand:
+    sudo -u havn -H bash -c 'cd /opt/havn && npm run setup'
+  Full finishing steps, web setup included: docs/HOSTED-VPS.md in the repo.
+  When setup is done:
+    sudo node /usr/local/lib/havn/havn-root.mjs import-env && sudo systemctl enable --now havn
 ```
 
 Provisioning leaves the systemd unit **registered but disabled**: the
@@ -482,7 +706,7 @@ session for you. As `havn-admin`, once cloud-init has finished:
 
 ```bash
 # as havn-admin
-sudo node /home/havn/havn/dist/scripts/hosted/enable-setup.js <ip-with-dashes>.sslip.io
+sudo node /opt/havn/dist/scripts/hosted/enable-setup.js <ip-with-dashes>.sslip.io
 ```
 
 It installs Caddy with an edge that exposes only `/setup` and the sign-in
@@ -493,7 +717,11 @@ page they make a Telegram bot, tap Start in it to pair (no chat id to look
 up), and paste their AI key. They are not asked their name or city there: the
 assistant asks in the first Telegram chat. When they finish:
 
-- their keys go into the vault, and `.env` is written without secrets;
+- their keys go into the vault, and the settings are written without
+  secrets. On a box in `/opt/havn` that file is `store/setup-env` (havn
+  cannot write `/etc/havn/havn.env`); the hand-off imports from it only the
+  keys setup writes, into `havn.env`, before it starts the assistant (web
+  setup runs only on a box in `/opt/havn`);
 - the assistant says hello in their Telegram and asks its welcome questions
   (name, its own name, city, tone, what they do), at most three replies' worth;
 - the setup server (which runs as `havn`, with no sudo) writes
@@ -501,10 +729,11 @@ assistant asks in the first Telegram chat. When they finish:
   retires the setup units and enables and starts `havn.service`;
 - the link is used up, and `/setup` is a 404 from then on.
 
-The link works once and expires in 48 hours. To send a new one (as `havn`):
+The link works once and expires in 48 hours. To send a new one, as
+`havn-admin` (havn cannot log in; DenyUsers havn):
 
 ```bash
-node /home/havn/havn/dist/scripts/setup-web.js --issue-link <hostname>
+sudo -u havn -H /usr/bin/node --import /opt/havn/dist/src/hosted/node-paths.js /opt/havn/dist/scripts/setup-web.js --issue-link <hostname>
 ```
 
 A Claude subscription sign-in is not offered on a hosted box. A client with no
@@ -520,14 +749,20 @@ the link if that matters to you; the access log always redacts it. Run
 ## Finishing steps (interactive, over SSH; Teams, or if you prefer)
 
 The wizard and the credential flows are interactive by design; budget 20–30
-minutes the first time. All as the `havn` user:
+minutes the first time. All as the `havn` user: `havn` cannot log in over
+ssh (DenyUsers havn), so log in as `havn-admin` and run `sudo -u havn -H bash`.
 
 ### 1. Run the setup wizard
 
 ```bash
-cd /home/havn/havn
+# as havn (sudo -u havn -H bash, from havn-admin)
+cd /opt/havn
 npm run setup
 ```
+
+On a box in `/opt/havn` the wizard writes its settings to `store/setup-env`.
+Import them as `havn-admin` before you start the service:
+`sudo node /usr/local/lib/havn/havn-root.mjs import-env`.
 
 Answer the questions (owner, personality, platform token, skills) as on any
 install. Two VPS-specific notes:
@@ -551,7 +786,8 @@ detour. Two candidate paths, **neither yet proven on a headless Havn VPS**:
   ```
 
   Sign in as the account carrying the client's Pro/Max plan, then put the
-  resulting token in the VPS's `.env` as `CLAUDE_CODE_OAUTH_TOKEN=...`. The
+  resulting token in the VPS's `.env` as `CLAUDE_CODE_OAUTH_TOKEN=...` (on a
+  box in `/opt/havn`, with env-set: see "Settings on a box in /opt/havn"). The
   systemd unit exports `.env` into the service environment, which is how the
   engine should pick it up. *Pilot check: confirm the engine honours the token
   from `.env` on this box (`--selftest --live` below proves it either way).*
@@ -577,7 +813,8 @@ havn-test (178.156.205.93) on 2026-08-23. Two headless wrinkles, both solved:
   ```
 
   (That's a config key, not a CLI flag.) File-backend tokens are encrypted
-  with `GOG_KEYRING_PASSWORD`. Put it in `.env` (systemd's `EnvironmentFile`
+  with `GOG_KEYRING_PASSWORD`. Put it in `.env` (on a box in `/opt/havn`,
+  with env-set: see "Settings on a box in /opt/havn"; systemd's `EnvironmentFile`
   picks it up for the service automatically), but it must **also** be
   exported by hand in any interactive SSH session, since `.env` isn't
   auto-sourced by a plain shell:
@@ -751,8 +988,11 @@ the credentials blank).
 1. **Expose the webhook.** On the box, as `havn-admin`:
 
    ```bash
-   sudo node /home/havn/havn/dist/scripts/hosted/enable-teams.js <ip-with-dashes>.sslip.io
+   sudo node /opt/havn/dist/scripts/hosted/enable-teams.js <ip-with-dashes>.sslip.io
    ```
+
+   It runs only from the root-owned `/opt/havn`. A box still on
+   `/home/havn/havn` is refused until it moves (`npm run move-to-opt -- <box>`).
 
    Use the box's public IP with dots replaced by dashes (`5.161.197.79` →
    `5-161-197-79.sslip.io`), or a subdomain you control that points at the IP.
@@ -771,7 +1011,8 @@ the credentials blank).
    wants the bot in its own Microsoft 365 tenant, register it there: sign in
    with an account that can create app registrations in that tenant, or pass
    `--tenant`. It prints the lines for the box's `.env`: `TEAMS_APP_ID`,
-   `TEAMS_APP_SECRET`, and `TEAMS_TENANT_ID`. Paste them in (or use `/secret set`
+   `TEAMS_APP_SECRET`, and `TEAMS_TENANT_ID`. Paste them in (on a box in
+   `/opt/havn`, with env-set: see "Settings on a box in /opt/havn"; or use `/secret set`
    for the secret once the bot is up), then `sudo systemctl restart havn`.
    The secret expires in 24 months; note the date next to the box in your
    records, as with the Claude token.
@@ -795,7 +1036,7 @@ the credentials blank).
    Upload new app) and the user installs it from there.
 
 5. **Claim the chat.** Adding the app makes the bot announce the chat id (the adapter treats the install event as `/chatid`; sending `/chatid` shows it again). Put that id in
-   `ALLOWED_CHAT_ID` in `.env` and restart the service.
+   `ALLOWED_CHAT_ID` in `.env` (on a box in `/opt/havn`, with env-set) and restart the service.
 
 What works: text with Markdown, typing indicator, approval buttons (a card
 takes one answer; a second click is refused, which matters on desktop where
@@ -846,11 +1087,13 @@ instead, and `/browser start` (your own Chrome with your sessions) does not
 apply here.
 
 Boxes provisioned from this release on get the browser and its system
-libraries at first boot. A box provisioned earlier needs them once, as `havn-admin`:
+libraries at first boot. A box provisioned earlier needs them once. Move it
+to `/opt/havn` first (`npm run move-to-opt -- <box>`): root must never run
+code from `/home/havn/havn`, which the assistant can change. Then, as
+`havn-admin`:
 
 ```bash
-cd /home/havn/havn
-sudo node node_modules/playwright-core/cli.js install-deps chromium
+sudo node /opt/havn/node_modules/playwright-core/cli.js install-deps chromium
 ```
 
 then, as `havn` (the browser downloads into its home):
@@ -935,12 +1178,23 @@ Two details matter if you ever change it:
   rotating in a folder the assistant can write would let a planted symlink
   truncate any file on the box.
 
-A box provisioned earlier needs it once, as `havn-admin`. The first command
-fixes the logs' owner (web setup's `setup.log` was root-owned too), the last
-rotates once now and checks the config:
+A box moved to `/opt/havn` (`npm run move-to-opt`) already has it: the move
+writes it. Moving is the better fix for an old box. A box that must stay on
+`/home/havn/havn` for now needs it once. First, as `havn`, give any log root
+wrote (web setup's `setup.log`) back to havn. havn rewrites it in its own
+folder; root never changes anything in there, where a planted link could
+point it anywhere:
 
 ```bash
-sudo chown havn:havn /home/havn/havn/logs/*.log
+# as havn (sudo -u havn -H bash)
+for f in ~/havn/logs/*.log; do [ -O "$f" ] || { cat -- "$f" > "$f.new" && mv -f -- "$f.new" "$f"; }; done
+```
+
+Then, as `havn-admin`, write the config (root writes only `/etc`), rotate
+once now and check it. logrotate does the rotation itself as havn
+(`su havn havn`):
+
+```bash
 sudo tee /etc/logrotate.d/havn >/dev/null <<'EOF'
 /home/havn/havn/logs/*.log {
   su havn havn
@@ -971,7 +1225,7 @@ conversation to that key) and HTTPS for the microphone. Enable both on the edge:
 
 ```
 # as havn-admin
-sudo node /home/havn/havn/dist/scripts/hosted/enable-teams.js <hostname> --voice
+sudo node /opt/havn/dist/scripts/hosted/enable-teams.js <hostname> --voice
 sudo systemctl restart havn
 ```
 
@@ -1075,13 +1329,17 @@ access, which connections made through this runbook already have.
 - **OS:** unattended-upgrades applies security patches automatically. Kernel
   updates still want an occasional reboot: `sudo reboot` as `havn-admin` in a quiet moment;
   the service starts on boot once enabled.
-- **App:** the `/update` command works as on any install; the repo is public,
-  so no token is involved (a private fork would need a fine-grained PAT with
-  Contents: read in `.env` as `GITHUB_TOKEN`). The unit is `Restart=always`, so
-  from 1.19.2 the assistant restarts itself once the files are in place, and
-  from 1.20.1 it tells the client to hold off and then messages them when it is
-  back. Nothing to do over SSH. On an older box, `/update` ends with "Restart
-  the service to activate" and means it: `sudo systemctl restart havn`.
+- **App:** the `/update` command works as on any install, and no token is
+  involved. On a box in `/opt/havn`, root does the work; see "Updating a box
+  in /opt/havn" for the steps, the status file
+  (`/run/havn-update/status.json`), the backups in `/var/backups/havn` (the
+  two newest are kept) and how to roll back by hand. The unit is
+  `Restart=always`, so the assistant restarts itself once the files are in
+  place, tells the client to hold off, and messages them when it is back.
+  Nothing to do over SSH. The next three notes in this list are for a box
+  still on `/home/havn/havn`, which `/update` keeps working on until you move
+  it. On an older box, `/update` ends with "Restart the service to activate"
+  and means it: `sudo systemctl restart havn`.
 - **A restart is a gap, and on Teams the gap loses messages.** Teams pushes
   each message once, so anything sent while the app is down gets a 502 from
   Caddy and is gone rather than late (Telegram is fine: it polls, and holds the
@@ -1095,7 +1353,7 @@ access, which connections made through this runbook already have.
   cannot receive. **Re-run `enable-teams` on any box provisioned before
   1.20.1** to pick both up, with `--web` and `--voice` if the box has them:
   the run rewrites the whole edge config, and a flag left off closes that page.
-- **Do not update a hosted box with `git pull`.** The updater replaces engine
+- **Old layout only: do not update a hosted box with `git pull`.** The updater replaces engine
   files in place rather than pulling, so git on a box that has ever run
   `/update` still points at whatever commit was cloned and reports a long list
   of modified files. `git pull` fights that working tree, and `git reset --hard`
@@ -1116,11 +1374,33 @@ access, which connections made through this runbook already have.
   A snapshot taken while the service runs is fine for this workload (SQLite
   is crash-safe), but `sudo systemctl stop havn` first makes it perfect.
 - **What actually needs backing up** if you'd rather not pay for snapshots:
-  `.env`, `PERSONALITY.md`, `CLAUDE.md`, `store/` (SQLite), `skills/`,
+  `.env` (on `/opt/havn`, `/etc/havn/havn.env`), `PERSONALITY.md`,
+  `CLAUDE.md` (on `/opt/havn`, in `owner/`), `store/` (SQLite), `skills/`,
   `decisions/`, and gog's config/token store in the havn user's home. A tar of
   those restores onto a freshly provisioned box.
 - **Remember snapshots contain secrets** (`.env`, tokens). Provider-account
   security is part of the client's security.
+
+### Known limits of the root-owned layout
+
+- **Workspace `.git` check to exec (R8).** Before every git call for a
+  shared workspace, the bot checks the repo's config against an allowlist
+  and runs git with root-owned settings. Between that check and the exec,
+  `havn` (and so a tool it runs) can still rewrite `.git/config`, because
+  the workspace folder is the assistant's. A tool that rewrites it in a loop
+  could win that race on a sync, and git would then follow the repo's config
+  (a filter, for example) and run a command the tool chose. That command
+  runs as `havn` but outside the egress fence, because the bot's own git
+  calls are not fenced: it can reach the network the fence would have
+  blocked. Only boxes with a joined workspace are exposed. It is not a path
+  to root.
+- **First-boot provisioning runs built code as root once (R23).** The
+  cloud-init run installs the browser libraries and sets up egress with
+  code from the release it just built. It trusts that release (sha256 checked)
+  for that one run. Later updates never run built code as root.
+- **`$` is allowed in settings values (R17).** systemd may expand `${NAME}`
+  inside the env file. It can only change that value, never add a key. It is
+  allowed because some passwords (IMAP) contain `$`.
 
 ## Rebuild from scratch
 

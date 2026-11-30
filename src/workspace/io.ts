@@ -4,12 +4,39 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, statSyn
 import { homedir } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import { PROJECT_ROOT } from '../env.js'
+import { STORE_DIR } from '../config.js'
+import { onLockedLayout } from '../hosted/layout.js'
+import {
+  GIT_BIN, SSH_KEYGEN_BIN, SSH_KEYSCAN_BIN, knownHostsPath as lockedKnownHostsPath,
+  safeGitArgs, safeGitEnv, sshCommandFor, unsafeRepoConfig,
+} from './safe-git.js'
 import type { SyncIO } from '../sync/daily-sync.js'
-import { ensureIncludeLine, knownHostsHas } from './join.js'
+import { ensureIncludeLine, hostOf, knownHostsHas } from './join.js'
+import type { GitCtx } from './join.js'
 import type { JoinIO } from './join.js'
 import { parsePrivatePatterns } from './guards.js'
 
 const execFileAsync = promisify(execFile)
+
+export type ExecFn = (
+  file: string,
+  args: string[],
+  opts?: { cwd?: string; timeout?: number; env?: NodeJS.ProcessEnv; maxBuffer?: number },
+) => Promise<{ stdout: string; stderr?: string }>
+
+export interface IODeps {
+  locked?: boolean
+  run?: ExecFn
+  /** Locked known_hosts file; defaults to STORE_DIR/ssh/known_hosts. */
+  knownHostsFile?: string
+}
+
+/** Where the sync and join code learn which key and real host a workspace uses. */
+export interface SyncTarget {
+  name: string
+  /** The workspace's recorded repo url (its real host, not the ssh alias). */
+  repo: string
+}
 
 export function keyPathFor(name: string): string {
   return resolve(homedir(), '.ssh', `havn-workspace-${name}`)
@@ -36,16 +63,48 @@ export function readPrivatePatterns(root: string = PROJECT_ROOT): { patterns: st
   }
 }
 
-export function makeSyncIO(dir: string, log: (line: string) => void): SyncIO {
+export function makeSyncIO(dir: string, log: (line: string) => void, deps: IODeps = {}, target?: SyncTarget): SyncIO {
+  const locked = deps.locked ?? onLockedLayout()
+  const run: ExecFn = deps.run ?? (execFileAsync as unknown as ExecFn)
+  let lastRefusal = ''
+  const sshCommand = locked && target
+    ? sshCommandFor(keyPathFor(target.name), hostOf(target.repo), lockedKnownHostsPath(STORE_DIR))
+    : undefined
+  const runGit = async (args: string[]): Promise<{ ok: boolean; out: string }> => {
+    try {
+      const { stdout } = locked
+        ? await run(GIT_BIN, safeGitArgs(args), { cwd: dir, env: safeGitEnv(process.env, sshCommand) })
+        : await run('git', args, { cwd: dir })
+      return { ok: true, out: stdout }
+    } catch (err) {
+      const e = err as { stdout?: string; stderr?: string }
+      return { ok: false, out: `${e.stdout ?? ''}${e.stderr ?? String(err)}` }
+    }
+  }
   return {
     git: async (...args) => {
-      try {
-        const { stdout } = await execFileAsync('git', args, { cwd: dir })
-        return { ok: true, out: stdout }
-      } catch (err) {
-        const e = err as { stdout?: string; stderr?: string }
-        return { ok: false, out: `${e.stdout ?? ''}${e.stderr ?? String(err)}` }
+      if (locked) {
+        let refusal: string | null = null
+        try {
+          const { stdout } = await run(GIT_BIN, ['config', '--list', '--show-origin', '-z'], {
+            cwd: dir,
+            env: safeGitEnv(process.env),
+            maxBuffer: 16 * 1024 * 1024,
+            timeout: 20_000,
+          })
+          const bad = unsafeRepoConfig(stdout)
+          if (bad) refusal = `Workspace sync refused: this repo sets ${bad}, which can run commands.`
+        } catch {
+          refusal = "Workspace sync refused: could not read this repo's settings."
+        }
+        if (refusal) {
+          if (refusal !== lastRefusal) log(refusal)
+          lastRefusal = refusal
+          return { ok: false, out: refusal }
+        }
+        lastRefusal = ''
       }
+      return runGit(args)
     },
     readFile: (path) => {
       try {
@@ -69,22 +128,27 @@ export function makeSyncIO(dir: string, log: (line: string) => void): SyncIO {
   }
 }
 
-export function makeJoinIO(): JoinIO {
+export function makeJoinIO(deps: IODeps = {}): JoinIO {
+  const locked = deps.locked ?? onLockedLayout()
+  const run: ExecFn = deps.run ?? (execFileAsync as unknown as ExecFn)
   const sshConfig = resolve(homedir(), '.ssh', 'config')
   // Our Host blocks live in their own file so they can be Included ahead of
   // whatever the owner already has in ~/.ssh/config.
   const wsConfig = resolve(homedir(), '.ssh', 'havn-workspaces.conf')
   const includeLine = 'Include ~/.ssh/havn-workspaces.conf'
-  const knownHostsPath = resolve(homedir(), '.ssh', 'known_hosts')
+  const knownHostsPath = locked ? (deps.knownHostsFile ?? lockedKnownHostsPath(STORE_DIR)) : resolve(homedir(), '.ssh', 'known_hosts')
+  const sshFor = (ctx?: GitCtx): string | undefined =>
+    ctx ? sshCommandFor(ctx.keyPath, ctx.realHost, knownHostsPath) : undefined
   return {
     keyExists: (keyPath) => existsSync(keyPath) && existsSync(`${keyPath}.pub`),
     generateKey: async (keyPath, comment) => {
       mkdirSync(dirname(keyPath), { recursive: true, mode: 0o700 })
-      await execFileAsync('ssh-keygen', ['-t', 'ed25519', '-N', '', '-C', comment, '-f', keyPath])
+      await run(locked ? SSH_KEYGEN_BIN : 'ssh-keygen', ['-t', 'ed25519', '-N', '', '-C', comment, '-f', keyPath])
     },
     readPublicKey: (keyPath) => readFileSync(`${keyPath}.pub`, 'utf-8'),
-    sshConfigHas: (alias) => existsSync(wsConfig) && readFileSync(wsConfig, 'utf-8').includes(`Host ${alias}\n`),
+    sshConfigHas: (alias) => locked || (existsSync(wsConfig) && readFileSync(wsConfig, 'utf-8').includes(`Host ${alias}\n`)),
     appendSshConfig: (block) => {
+      if (locked) return
       mkdirSync(dirname(wsConfig), { recursive: true, mode: 0o700 })
       appendFileSync(wsConfig, block, { mode: 0o600 })
       chmodSync(wsConfig, 0o600)
@@ -119,7 +183,7 @@ export function makeJoinIO(): JoinIO {
         }
 
         // Any other host: trust-on-first-use via ssh-keyscan.
-        const { stdout } = await execFileAsync('ssh-keyscan', ['-T', '10', host])
+        const { stdout } = await run(locked ? SSH_KEYSCAN_BIN : 'ssh-keyscan', ['-T', '10', host])
         const lines = stdout.split('\n').filter((l) => l.trim() !== '' && !l.trim().startsWith('#'))
         if (lines.length === 0) return { ok: false, message: `ssh-keyscan returned no keys for ${host}` }
         await appendLines(lines)
@@ -131,18 +195,23 @@ export function makeJoinIO(): JoinIO {
         return { ok: false, message }
       }
     },
-    gitLsRemote: async (url) => {
+    gitLsRemote: async (url, ctx) => {
       try {
-        await execFileAsync('git', ['ls-remote', '--exit-code', '--', url, 'HEAD'], { timeout: 30_000 })
+        const args = ['ls-remote', '--exit-code', '--', url, 'HEAD']
+        if (locked) await run(GIT_BIN, safeGitArgs(args), { timeout: 30_000, env: safeGitEnv(process.env, sshFor(ctx)) })
+        else await run('git', args, { timeout: 30_000 })
         return true
       } catch {
         return false
       }
     },
-    gitClone: async (url, dir) => {
+    gitClone: async (url, dir, ctx) => {
       try {
         mkdirSync(dirname(dir), { recursive: true })
-        const { stdout } = await execFileAsync('git', ['clone', '--', url, dir], { timeout: 120_000 })
+        const args = ['clone', '--', url, dir]
+        const { stdout } = locked
+          ? await run(GIT_BIN, safeGitArgs(args), { timeout: 120_000, env: safeGitEnv(process.env, sshFor(ctx)) })
+          : await run('git', args, { timeout: 120_000 })
         return { ok: true, out: stdout }
       } catch (err) {
         const e = err as { stderr?: string }
@@ -150,7 +219,8 @@ export function makeJoinIO(): JoinIO {
       }
     },
     gitConfig: async (dir, key, value) => {
-      await execFileAsync('git', ['config', key, value], { cwd: dir })
+      if (locked) await run(GIT_BIN, safeGitArgs(['config', key, value]), { cwd: dir, env: safeGitEnv(process.env) })
+      else await run('git', ['config', key, value], { cwd: dir })
     },
     readManifest: (dir) => {
       try {

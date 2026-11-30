@@ -1,0 +1,41 @@
+name: Release assets
+
+# Every release carries a source tarball and its sha256 at fixed URLs, so
+# root on a hosted box can fetch and verify the code it installs:
+#   https://github.com/lefebma/ai-assistant-starter/releases/latest/download/havn-src.tar.gz
+#   https://github.com/lefebma/ai-assistant-starter/releases/latest/download/havn-src.tar.gz.sha256
+# workflow_dispatch backfills a release whose event was missed.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to attach the assets to (for example v1.92.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  assets:
+    name: source tarball
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.event.release.tag_name }}
+          # The upload uses GH_TOKEN below; nothing later needs git credentials.
+          persist-credentials: false
+      - name: build and upload
+        env:
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git archive --format=tar.gz --prefix=havn-src/ "$TAG" -o havn-src.tar.gz
+          sha256sum havn-src.tar.gz > havn-src.tar.gz.sha256
+          cat havn-src.tar.gz.sha256
+          gh release upload "$TAG" havn-src.tar.gz havn-src.tar.gz.sha256 --clobber

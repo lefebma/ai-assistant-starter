@@ -7,6 +7,7 @@
  * because the assistant relays them as they are.
  */
 import { parseArgs } from 'node:util'
+import { applyStoredTimezone } from '../hosted/timezone.js'
 import { installTimezone } from '../env.js'
 import { defaultVault } from '../vault/index.js'
 import { summarise } from '../ms/mail.js'
@@ -383,6 +384,7 @@ function readStdin(): Promise<string> {
 }
 
 export function realDeps(): ImapCliDeps {
+  applyStoredTimezone()
   return { vault: defaultVault(), timeZone: installTimezone(), connect, verify: verifyAccount, readStdin }
 }
 

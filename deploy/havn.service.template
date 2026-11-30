@@ -5,11 +5,15 @@
 # A VPS has no login session to hang a user unit off, so this one lives in
 # /etc/systemd/system and runs as the dedicated `havn` user instead.
 #
-# Rendered by scripts/make-cloud-init.ts, which fills the HOST_NAME and
-# INSTALL_DIR placeholders (double-brace syntax) and embeds the result into
-# the cloud-init user-data. Installed disabled:
-# first-run setup is interactive, so the operator enables it after finishing
-# the SSH steps in docs/HOSTED-VPS.md.
+# Rendered by scripts/make-cloud-init.ts, which fills the HOST_NAME
+# placeholder (double-brace syntax) and embeds the result into the cloud-init
+# user-data. Only new boxes get it this way: a box already running is moved by
+# move-to-opt, which writes its own copy. Installed disabled: first-run setup
+# is interactive, so the hand-off (or the operator) enables it afterwards.
+#
+# The layout is the locked one (card #308): the code in /opt/havn is root's,
+# and every setting that can change what runs comes from a root-owned place,
+# never from a file the assistant can write.
 [Unit]
 Description=Havn AI assistant ({{HOST_NAME}})
 After=network-online.target
@@ -22,9 +26,11 @@ StartLimitIntervalSec=0
 Type=simple
 User=havn
 Group=havn
-WorkingDirectory={{INSTALL_DIR}}
-# NodeSource puts node at /usr/bin/node on Ubuntu.
-ExecStart=/usr/bin/node {{INSTALL_DIR}}/dist/src/index.js
+WorkingDirectory=/opt/havn
+# NodeSource puts node at /usr/bin/node on Ubuntu. The --import preload
+# (src/hosted/node-paths.ts) runs before any app module and keeps Node from
+# loading code out of /home/havn/.node_modules, which havn's tools can write.
+ExecStart=/usr/bin/node --import /opt/havn/dist/src/hosted/node-paths.js /opt/havn/dist/src/index.js
 # always, not on-failure: the app has legitimate voluntary exits (polling
 # watchdog exit 43, /update relaunch, an agent turn restarting the service)
 # and a clean exit must never leave a client's assistant dead (pilot finding:
@@ -32,11 +38,18 @@ ExecStart=/usr/bin/node {{INSTALL_DIR}}/dist/src/index.js
 # pollers from leapfrogging inside Telegram's ~60s getUpdates conflict window.
 Restart=always
 RestartSec=70
+# Fixed here, never from the env file: havn-root keeps PATH, HOME and every
+# GIT_* and HAVN_* key out of it (ENV_NEVER in deploy/root/havn-root.mjs).
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=HOME=/home/havn
-# The app reads .env itself; this keeps anything systemd-relevant (PATH
-# additions, proxy vars) visible too. The dash means "fine if missing" so the
-# unit still starts on a box where setup has not written .env yet.
-EnvironmentFile=-{{INSTALL_DIR}}/.env
+Environment=GIT_CONFIG_GLOBAL=/etc/havn/gitconfig
+Environment=GIT_CONFIG_NOSYSTEM=1
+# The real gog binary behind the root-owned shim in /opt/havn/bin.
+Environment=HAVN_GOG_REAL=/usr/local/bin/gog
+# Root-owned (root:havn 0640), written only by havn-root through its
+# allowlist. No dash: a box whose settings are missing has not been set up,
+# and must not start as if it had.
+EnvironmentFile=/etc/havn/havn.env
 # Output goes to the journal (journalctl -u havn), never to a file in logs/.
 # systemd opens an append: target as root and follows symlinks, and havn owns
 # logs/, so a tool could point the log at /etc/sudoers.d and have root write

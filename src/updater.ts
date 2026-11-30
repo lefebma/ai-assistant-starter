@@ -17,6 +17,7 @@ import { resolve, dirname } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { logger } from './logger.js'
 import { PROJECT_ROOT } from './env.js'
+import { onLockedLayout } from './hosted/layout.js'
 import { syncAlwaysOnSkills } from './skills/sync.js'
 import { ensurePlaywrightMcp } from './setup/mcp-config.js'
 import {
@@ -85,8 +86,58 @@ export function syncReplyConventions(): void {
   }
 }
 
+/**
+ * The owner-facing reconciliation a source update ends with: install any new
+ * always-on skills bundled in templates/ (existing user skills are never
+ * overwritten), register the browser tools for installs that predate them,
+ * and teach CLAUDE.md the reply conventions. Each step logs and carries on.
+ *
+ * Shared by applySourceUpdate and scripts/post-update.ts, which root runs as
+ * havn after it installs a release on a locked box (deploy/root/havn-root.mjs).
+ * There (`locked`) .mcp.json is root-owned code the release rendered in the
+ * stage, so it is not touched.
+ */
+export function runPostUpdateSync(locked: boolean = false): void {
+  try {
+    const syncResult = syncAlwaysOnSkills()
+    if (syncResult.installed.length > 0) {
+      logger.info({ installed: syncResult.installed }, 'Installed new always-on skills')
+    }
+    if (syncResult.errors.length > 0) {
+      logger.warn({ errors: syncResult.errors }, 'Some always-on skills failed to install')
+    }
+  } catch (syncErr) {
+    logger.warn({ syncErr }, 'Always-on skill sync failed; continuing update')
+  }
+  if (!locked) syncPlaywrightMcp()
+  syncReplyConventions()
+}
+
 const GITHUB_REPO = 'lefebma/ai-assistant-starter'
-const GITHUB_RAW_BASE = `https://raw.githubusercontent.com/${GITHUB_REPO}/main`
+const GITHUB_RAW = `https://raw.githubusercontent.com/${GITHUB_REPO}`
+const GITHUB_RAW_BASE = `${GITHUB_RAW}/main`
+const RELEASE_TAG = /^v\d+\.\d+\.\d+$/
+
+/**
+ * Seams for the release checks. On the locked layout (card #308) root installs
+ * the latest GitHub release, so the version and notes offered come from that
+ * release's tag; everywhere else they come from main, as before.
+ */
+export interface ReleaseSourceDeps {
+  locked?: boolean
+  fetch?: typeof fetch
+}
+
+/** The latest release's tag, checked to be a plain vX.Y.Z before it goes in a URL. */
+async function latestReleaseTag(f: typeof fetch): Promise<string> {
+  const resp = await f(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+    headers: githubHeaders({ Accept: 'application/vnd.github+json' }),
+  })
+  if (!resp.ok) throw new Error(`GitHub returned ${resp.status}`)
+  const tag = ((await resp.json()) as { tag_name?: unknown }).tag_name
+  if (typeof tag !== 'string' || !RELEASE_TAG.test(tag)) throw new Error('the latest release has no plain version tag')
+  return tag
+}
 const GITHUB_TARBALL_URL = `https://github.com/${GITHUB_REPO}/archive/refs/heads/main.tar.gz`
 
 /** Auth headers, only when GITHUB_TOKEN is set (a private fork). The public repo needs none. */
@@ -187,8 +238,13 @@ function saveCachedStatus(status: UpdateStatus): void {
 
 // ── Check for updates ──
 
-export async function checkForUpdate(useCache = false): Promise<UpdateStatus> {
+export async function checkForUpdate(
+  useCache = false,
+  deps: ReleaseSourceDeps & { save?: (s: UpdateStatus) => void } = {},
+): Promise<UpdateStatus> {
   const currentVersion = getCurrentVersion()
+  const f = deps.fetch ?? fetch
+  const save = deps.save ?? saveCachedStatus
 
   // Return cached result if fresh (< 4 hours) and caller allows it
   if (useCache) {
@@ -199,7 +255,9 @@ export async function checkForUpdate(useCache = false): Promise<UpdateStatus> {
   }
 
   try {
-    const resp = await fetch(`${GITHUB_RAW_BASE}/VERSION`, {
+    // Locked: what root will install, the latest release, never main.
+    const base = (deps.locked ?? onLockedLayout()) ? `${GITHUB_RAW}/${await latestReleaseTag(f)}` : GITHUB_RAW_BASE
+    const resp = await f(`${base}/VERSION`, {
       headers: githubHeaders(),
     })
     if (!resp.ok) {
@@ -213,7 +271,7 @@ export async function checkForUpdate(useCache = false): Promise<UpdateStatus> {
       updateAvailable: isNewer(latestVersion, currentVersion),
       checkedAt: Date.now(),
     }
-    saveCachedStatus(status)
+    save(status)
     return status
   } catch (err) {
     const status: UpdateStatus = {
@@ -223,7 +281,7 @@ export async function checkForUpdate(useCache = false): Promise<UpdateStatus> {
       checkedAt: Date.now(),
       error: err instanceof Error ? err.message : String(err),
     }
-    saveCachedStatus(status)
+    save(status)
     return status
   }
 }
@@ -447,23 +505,8 @@ async function applySourceUpdate(currentVersion: string, targetVersion: string):
       }
     }
 
-    // 6b. Install any new always-on skills bundled in templates/
-    // (existing user skills are never overwritten)
-    try {
-      const syncResult = syncAlwaysOnSkills()
-      if (syncResult.installed.length > 0) {
-        logger.info({ installed: syncResult.installed }, 'Installed new always-on skills')
-      }
-      if (syncResult.errors.length > 0) {
-        logger.warn({ errors: syncResult.errors }, 'Some always-on skills failed to install')
-      }
-    } catch (syncErr) {
-      logger.warn({ syncErr }, 'Always-on skill sync failed; continuing update')
-    }
-
-    // 6c. Register the browser tools for installs that predate them.
-    syncPlaywrightMcp()
-    syncReplyConventions()
+    // 6b/6c. New always-on skills, browser tools, CLAUDE.md conventions.
+    runPostUpdateSync()
 
     // 7. Reinstall against the lockfile that came with the update. Dev
     //    dependencies included: the build step needs tsc.
@@ -535,14 +578,19 @@ async function applySourceUpdate(currentVersion: string, targetVersion: string):
 // ── Changelog ──
 
 /**
- * Release notes for the version being offered. CHANGELOG.md on main first
+ * Release notes for the version being offered. CHANGELOG.md on main (on the
+ * locked layout, at the release tag) first
  * (the entry for exactly that version, never the Unreleased heading), then
  * the GitHub release body for the tag. Null when neither has anything, which
  * the caller must treat as "no notes", not as a blank to fill.
  */
-export async function getChangelog(version: string): Promise<string | null> {
+export async function getChangelog(version: string, deps: ReleaseSourceDeps = {}): Promise<string | null> {
+  const f = deps.fetch ?? fetch
+  const v = version.replace(/^v/, '')
+  // Locked: the notes of the release root installs, from its tag.
+  const base = (deps.locked ?? onLockedLayout()) && RELEASE_TAG.test(`v${v}`) ? `${GITHUB_RAW}/v${v}` : GITHUB_RAW_BASE
   try {
-    const resp = await fetch(`${GITHUB_RAW_BASE}/CHANGELOG.md`, {
+    const resp = await f(`${base}/CHANGELOG.md`, {
       headers: githubHeaders(),
     })
     if (resp.ok) {
@@ -553,7 +601,7 @@ export async function getChangelog(version: string): Promise<string | null> {
     // fall through to the release body
   }
   try {
-    const resp = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/tags/v${version.replace(/^v/, '')}`, {
+    const resp = await f(`https://api.github.com/repos/${GITHUB_REPO}/releases/tags/v${v}`, {
       headers: githubHeaders({ Accept: 'application/vnd.github+json' }),
     })
     if (!resp.ok) return null
