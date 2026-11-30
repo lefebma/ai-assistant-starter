@@ -1,4 +1,4 @@
-import { join } from 'node:path'
+import { posix } from 'node:path'
 import { GITCONFIG_FILE, SSH_CONFIG_FILE } from '../hosted/layout.js'
 
 export const GIT_BIN = '/usr/bin/git'
@@ -21,8 +21,9 @@ export const SAFE_GIT_OVERRIDES: readonly string[] = [
   'core.gitProxy=',
 ]
 
+/** Locked layout only, so a Linux path on every platform. */
 export function knownHostsPath(storeDir: string): string {
-  return join(storeDir, 'ssh', 'known_hosts')
+  return posix.join(storeDir, 'ssh', 'known_hosts')
 }
 
 function shq(s: string): string {

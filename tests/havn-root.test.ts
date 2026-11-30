@@ -34,7 +34,9 @@ afterEach(() => {
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true })
 })
 
-const ME = { uid: process.getuid!(), gid: process.getgid!() }
+// havn-root.mjs is the Linux box's root tool (uids, modes, links, tar); it never runs on Windows.
+const WIN = process.platform === 'win32'
+const ME = WIN ? { uid: -1, gid: -1 } : { uid: process.getuid!(), gid: process.getgid!() }
 /** GNU cp, as on the box, when this machine has it (coreutils). */
 const GNU_CP = ['/usr/bin/cp', '/opt/homebrew/bin/gcp', '/usr/local/bin/gcp'].find((p) => {
   try { return spawnSync(p, ['--version'], { encoding: 'utf-8' }).stdout.includes('GNU') } catch { return false }
@@ -298,7 +300,7 @@ const EXTERNAL_ENV_KEYS = ['GOG_KEYRING_PASSWORD']
 
 // ---------- pure pieces ----------
 
-describe('filterEnv', () => {
+describe.skipIf(WIN)('filterEnv', () => {
   it('keeps plain keys and drops code-running ones, comments and junk', () => {
     expect(root.filterEnv('NODE_OPTIONS=--require x\nTIMEZONE=UTC\nGOG_BIN=/tmp/x\nLD_PRELOAD=y\n# c\n')).toBe('TIMEZONE=UTC\n')
   })
@@ -354,7 +356,7 @@ describe('filterEnv', () => {
   })
 })
 
-describe('constants', () => {
+describe.skipIf(WIN)('constants', () => {
   it('copies DATA_DIRS and OWNER_FILES from layout.ts exactly', () => {
     expect(root.DATA_DIRS).toEqual(DATA_DIRS)
     expect(root.OWNER_FILES).toEqual(OWNER_FILES)
@@ -374,7 +376,7 @@ describe('constants', () => {
   })
 })
 
-describe('compareVersions and parseSha256File', () => {
+describe.skipIf(WIN)('compareVersions and parseSha256File', () => {
   it('compares numerically', () => {
     expect(root.compareVersions('1.91.1', '1.92.0')).toBeLessThan(0)
     expect(root.compareVersions('1.100.0', '1.99.9')).toBeGreaterThan(0)
@@ -391,7 +393,7 @@ describe('compareVersions and parseSha256File', () => {
   })
 })
 
-describe('findEscapingLinks', () => {
+describe.skipIf(WIN)('findEscapingLinks', () => {
   const bad = (d: string) => root.findEscapingLinks(d).map((p: string) => relative(d, p)).sort()
 
   it('allows a relative link that stays inside its own code path, like npm .bin links', () => {
@@ -443,7 +445,7 @@ describe('findEscapingLinks', () => {
   })
 })
 
-describe('findOutsideHardlinks', () => {
+describe.skipIf(WIN)('findOutsideHardlinks', () => {
   it('allows hard links whose names are all inside (esbuild does this), refuses one to a file outside', () => {
     const d = tmp()
     mkdirSync(join(d, 'node_modules', 'esbuild', 'bin'), { recursive: true })
@@ -460,7 +462,7 @@ describe('findOutsideHardlinks', () => {
 
 // ---------- runUpdate ----------
 
-describe('runUpdate', () => {
+describe.skipIf(WIN)('runUpdate', () => {
   it('does nothing and writes no status when there is no request', async () => {
     const h = harness({ release: makeRelease({ version: '1.93.0' }) })
     expect(await root.runUpdate(h.deps)).toBeNull()
@@ -929,7 +931,7 @@ describe('runUpdate', () => {
 
 // ---------- swap ----------
 
-describe('swap', () => {
+describe.skipIf(WIN)('swap', () => {
   function stageTree(): string {
     const st = tmp('havn-stage-')
     mkdirSync(join(st, 'dist', 'src'), { recursive: true })
@@ -1226,7 +1228,7 @@ describe('swap', () => {
 
 // ---------- the real fixOwner ----------
 
-describe('fixOwner (real, as the current user)', () => {
+describe.skipIf(WIN)('fixOwner (real, as the current user)', () => {
   it('refuses a path swapped for a link after its lstat', () => {
     const d = tmp()
     const f = join(d, 'f')
@@ -1240,13 +1242,28 @@ describe('fixOwner (real, as the current user)', () => {
     expect(lstatSync(elsewhere).mode & 0o777).toBe(0o600)
   })
 
+  // The new file is made before the old one goes, so it cannot reuse the old
+  // inode number (ext4 and tmpfs hand a freed number straight back out).
   it('refuses a path swapped for another file after its lstat', () => {
     const d = tmp()
     const f = join(d, 'f')
     writeFileSync(f, 'x')
     expect(() => root.fixOwner(f, ME.uid, ME.gid, {
-      afterLstat: () => { rmSync(f); writeFileSync(f, 'y') },
+      afterLstat: () => { writeFileSync(`${f}.new`, 'y'); renameSync(`${f}.new`, f) },
     })).toThrow(/changed under us/)
+  })
+
+  it('refuses a path swapped for a hard link to a file elsewhere after its lstat', () => {
+    const d = tmp()
+    const f = join(d, 'f')
+    writeFileSync(f, 'x')
+    const elsewhere = join(tmp(), 'victim')
+    writeFileSync(elsewhere, 'v')
+    chmodSync(elsewhere, 0o600)
+    expect(() => root.fixOwner(f, ME.uid, ME.gid, {
+      afterLstat: () => { rmSync(f); linkSync(elsewhere, f) },
+    })).toThrow(/changed under us/)
+    expect(lstatSync(elsewhere).mode & 0o777).toBe(0o600)
   })
 
   it('drops setuid, setgid and group or other write', () => {
@@ -1266,7 +1283,7 @@ describe('fixOwner (real, as the current user)', () => {
 
 // ---------- importEnv ----------
 
-describe('importEnv', () => {
+describe.skipIf(WIN)('importEnv', () => {
   function envHarness() {
     const box = makeBox()
     const etc = tmp('havn-etc-')
@@ -1371,7 +1388,7 @@ describe('importEnv', () => {
 
 // ---------- env-set (Task 11) ----------
 
-describe('env-set', () => {
+describe.skipIf(WIN)('env-set', () => {
   function setHarness(initial: string | null = 'TELEGRAM_BOT_TOKEN=1:a\nPUBLIC_HOSTNAME=old.example\n') {
     const etc = tmp('havn-etc-')
     const sys = tmp('havn-sys-')
@@ -1497,7 +1514,7 @@ describe('env-set', () => {
   })
 })
 
-describe('SETUP_ENV_ALLOW', () => {
+describe.skipIf(WIN)('SETUP_ENV_ALLOW', () => {
   it('is a subset of ENV_ALLOW', () => {
     for (const k of root.SETUP_ENV_ALLOW) expect(root.ENV_ALLOW.has(k), k).toBe(true)
   })
@@ -1530,7 +1547,7 @@ describe('SETUP_ENV_ALLOW', () => {
 
 // ---------- unit and config files ----------
 
-describe('deploy/root files', () => {
+describe.skipIf(WIN)('deploy/root files', () => {
   const read = (f: string) => readFileSync(join(REPO, 'deploy', 'root', f), 'utf-8')
 
   it('the path unit watches the request the bot writes', () => {
@@ -1589,7 +1606,7 @@ describe('deploy/root files', () => {
   })
 })
 
-describe('provision (Task 9: a new box starts locked)', () => {
+describe.skipIf(WIN)('provision (Task 9: a new box starts locked)', () => {
   /** A release with everything provision installs from deploy/root. */
   const fullRelease = (version = '1.92.0') =>
     makeRelease({
@@ -1747,7 +1764,7 @@ describe('provision (Task 9: a new box starts locked)', () => {
   })
 })
 
-describe('runUpdate refreshes the root side (G1)', () => {
+describe.skipIf(WIN)('runUpdate refreshes the root side (G1)', () => {
   /** A release that ships its own root tool, one unit and the settings. */
   const rootRelease = (version: string, tool = '// tool v2\n') =>
     makeRelease({
@@ -1855,7 +1872,7 @@ function ustar(entries: Array<{ name: string; body?: string; type?: string; link
   return gzipSync(Buffer.concat(blocks))
 }
 
-describe('readRootSide (R22)', () => {
+describe.skipIf(WIN)('readRootSide (R22)', () => {
   it('reads the root files from the archive bytes, pax headers and all', () => {
     const rel = makeRelease({
       version: '1.93.0',
@@ -1926,7 +1943,7 @@ describe('readRootSide (R22)', () => {
   })
 })
 
-describe('runUpdate root side (R22 and re-review)', () => {
+describe.skipIf(WIN)('runUpdate root side (R22 and re-review)', () => {
   const release = (tool = '// tool from the tarball\n', extra?: (src: string) => void) =>
     makeRelease({
       version: '1.93.0',
@@ -2012,7 +2029,7 @@ describe('runUpdate root side (R22 and re-review)', () => {
 
 // ---------- Task 10: moving an existing box to /opt/havn ----------
 
-describe('move (Task 10: an existing box moves to /opt/havn)', () => {
+describe.skipIf(WIN)('move (Task 10: an existing box moves to /opt/havn)', () => {
   const OLD_UNIT = [
     '[Unit]',
     'Description=Havn AI assistant (box-1.example.net)',

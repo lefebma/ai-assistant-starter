@@ -53,7 +53,8 @@ describe('writeConfiguration env location', () => {
       expect(SETUP_ENV_FILE).toBe('store/setup-env')
       const p = join(root, 'store', 'setup-env')
       expect(readFileSync(p, 'utf8')).toContain('TIMEZONE=')
-      expect(statSync(p).mode & 0o777).toBe(0o600)
+      // Windows has no POSIX modes; the locked layout is the Linux box only.
+      if (process.platform !== 'win32') expect(statSync(p).mode & 0o777).toBe(0o600)
       expect(existsSync(join(root, '.env'))).toBe(false)
       expect(readdirSync(join(root, 'store')).filter((f) => f.includes('.tmp'))).toEqual([])
     })

@@ -22,7 +22,8 @@ describe('requestRootUpdate', () => {
     const raw = readFileSync(join(d, 'update-request.json'), 'utf-8')
     expect(raw).toBe('{"want":"latest","at":1234}')
     expect(raw.length).toBeLessThan(4096)
-    expect(statSync(join(d, 'update-request.json')).mode & 0o077).toBe(0)
+    // Windows has no POSIX modes; the root request is only ever made on the Linux box.
+    if (process.platform !== 'win32') expect(statSync(join(d, 'update-request.json')).mode & 0o077).toBe(0)
   }))
 })
 

@@ -535,7 +535,10 @@ describe('enable-egress --prove: the root-owned layout (card #308)', () => {
   it('keeps the old checks and their exit status, and is valid bash', async () => {
     const { PROVE } = await import('../scripts/hosted/enable-egress.js')
     expect(PROVE).toContain('if grep -q \'^EGRESS=enforce\' /etc/havn/egress.env; then echo "settings: enforce"; else exit 1; fi')
-    expect(spawnSync('bash', ['-n', '-c', PROVE]).status).toBe(0)
+    // On stdin, not -c: a long script on the Windows command line does not reach bash intact.
+    const r = spawnSync('bash', ['-n'], { input: PROVE, encoding: 'utf-8' })
+    expect(r.stderr).toBe('')
+    expect(r.status).toBe(0)
   })
 })
 
@@ -596,7 +599,8 @@ describe.skipIf(!CAN_RUN_BOX_SCRIPTS || process.getuid?.() === 0)('the layout pr
       'case "$2" in',
       '  %u) echo 0 ;;',
       '  %d) echo 42 ;;',
-      '  %a) /usr/bin/stat -f %Lp "$4" 2>/dev/null || /usr/bin/stat -c %a "$4" ;;',
+      // GNU first: GNU stat takes -f too (file system status) and would print the wrong thing.
+      '  %a) /usr/bin/stat -c %a -- "$4" 2>/dev/null || /usr/bin/stat -f %Lp "$4" ;;',
       '  "%u %F") if [ -L "$4" ]; then echo "0 symbolic link"; elif [ -d "$4" ]; then echo "0 directory"; elif [ -s "$4" ]; then echo "0 regular file"; else echo "0 regular empty file"; fi ;;',
       '  *) exit 1 ;;',
       'esac',

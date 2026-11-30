@@ -1,0 +1,7 @@
+# Files that end up on a Linux box (units, the root tool, shims, cloud-init)
+# or are read by GitHub Actions stay LF in every checkout. A CRLF unit or
+# shebang from a Windows checkout would break the box it is built into.
+deploy/root/* text eol=lf
+deploy/*.template text eol=lf
+.github/workflows/*.yml text eol=lf
+*.sh text eol=lf

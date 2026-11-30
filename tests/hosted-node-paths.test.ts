@@ -64,7 +64,8 @@ console.log(JSON.stringify({
 }))
 `
 
-describe('node-paths preload', () => {
+// The preload only loads on the Linux box, and Node on Windows reads USERPROFILE, not HOME.
+describe.skipIf(process.platform === 'win32')('node-paths preload', () => {
   it('control: without it, Node loads code planted under HOME', () => {
     const r = node(['-e', PROBE])
     expect(r.status).toBe(0)
