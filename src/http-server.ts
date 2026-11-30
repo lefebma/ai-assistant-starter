@@ -26,6 +26,7 @@ import { readRecentActivity } from './cockpit/activity.js'
 import { getDeclaredMcpServers } from './cockpit/mcp.js'
 import { publicRegistry } from './cockpit/registry.js'
 import { handleRun, handleCancel, readLastRun, getActiveRun } from './cockpit/run.js'
+import { sessionToStore } from './runtime/missing-session.js'
 
 export type RouteHandler = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
 
@@ -438,9 +439,12 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   }
 
   if (!stream) {
-    const { text, newSessionId } = await withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, undefined, undefined, 'chat', hangUp.signal))
+    const turn = await withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, undefined, undefined, 'chat', hangUp.signal))
+    const { text } = turn
     if (hangUp.signal.aborted) return
-    if (newSessionId) conversationSessions.set(convoKey, newSessionId)
+    const keep = sessionToStore(turn)
+    if (keep) conversationSessions.set(convoKey, keep)
+    else if (keep === null) conversationSessions.delete(convoKey)
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify(openaiComplete(completionId, model, text ?? '')))
     return
@@ -487,9 +491,12 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   }
 
   try {
-    const { text, newSessionId } = await withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, onPartial, undefined, 'chat', hangUp.signal))
+    const turn = await withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, onPartial, undefined, 'chat', hangUp.signal))
+    const { text } = turn
     if (hangUp.signal.aborted) return
-    if (newSessionId) conversationSessions.set(convoKey, newSessionId)
+    const keep = sessionToStore(turn)
+    if (keep) conversationSessions.set(convoKey, keep)
+    else if (keep === null) conversationSessions.delete(convoKey)
 
     if (handedOffToChat) {
       // Voice already closed, so the real answer goes to the chat surface.

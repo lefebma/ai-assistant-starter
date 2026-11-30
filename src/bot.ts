@@ -14,6 +14,7 @@ import { PRIMARY_CHAT_ID, TYPING_REFRESH_MS, OPENAI_API_KEY, SUPPORT_EMAIL, REQU
 import { readGuardLog, formatGuardReport, guardLogPath, parseGuardMode } from './assurance/tool-guard.js'
 import { roleLogPath, formatRoleReport, type RoleLogEntry } from './assurance/scope-gate.js'
 import { getSession, setSession, clearSession, getMemoriesForChat, getSessionMeta, bumpSessionMessageCount } from './db.js'
+import { sessionToStore } from './runtime/missing-session.js'
 import { createTask, getAllTasks, deleteTask, pauseTask, resumeTask, setTaskRole } from './db.js'
 import { loadRoles } from './assurance/roles.js'
 import { addAuthorizedChat, removeAuthorizedChat, getAuthorizedChats, isAuthorizedChat } from './db.js'
@@ -507,8 +508,12 @@ async function runTurn(
     // /newchat can arrive mid-turn now that turns run off the message loop.
     // If the session was cleared while this turn ran, don't write the old one back.
     const clearedMidTurn = (sessionId !== undefined && getSession(scope) == null) || scopeGone(scope)
-    if (newSessionId && !clearedMidTurn) {
-      setSession(scope, newSessionId)
+    // A stored session Claude Code could not find (v1.92.1): the new one, or none.
+    const keep = sessionToStore(turn)
+    if (keep && !clearedMidTurn) {
+      setSession(scope, keep)
+    } else if (keep === null && !clearedMidTurn) {
+      clearSession(scope)
     }
     if (!clearedMidTurn) bumpSessionMessageCount(scope)
 
@@ -827,14 +832,17 @@ async function shortcutTurn(chatId: string, rawText: string, signal: AbortSignal
     const fullMessage = [skillIndex, memoryContext, projectBlock(scope), ledgerBlock(scope), SHORTCUT_FRAMING, rawText].filter(Boolean).join('\n\n')
     const sessionId = getSession(scope) ?? undefined
     logger.info({ chatId, messageLength: rawText.length }, 'Processing shortcut message')
-    const { text: raw, newSessionId, reads } = await withActor(`shortcut:${chatId}`, () => runAgent(fullMessage, sessionId, undefined, undefined, undefined, 'chat', signal, undefined, { model: getChatModel(chatId), effort: getChatEffort(chatId), chatId, scope }))
+    const shortcutTurn = await withActor(`shortcut:${chatId}`, () => runAgent(fullMessage, sessionId, undefined, undefined, undefined, 'chat', signal, undefined, { model: getChatModel(chatId), effort: getChatEffort(chatId), chatId, scope }))
+    const { text: raw, reads } = shortcutTurn
     // Shortcuts get no instruction to propose decisions; strip a stray marker.
     const text = raw ? extractReplyMarkers(raw).cleanText : raw
     // Same rules as a chat turn: a cancelled run keeps the previous session,
     // and a session cleared mid-turn by /newchat is not written back.
     if (signal.aborted) return 'Cancelled.'
     const clearedMidTurn = (sessionId !== undefined && getSession(scope) == null) || scopeGone(scope)
-    if (newSessionId && !clearedMidTurn) setSession(scope, newSessionId)
+    const keep = sessionToStore(shortcutTurn)
+    if (keep && !clearedMidTurn) setSession(scope, keep)
+    else if (keep === null && !clearedMidTurn) clearSession(scope)
     if (!clearedMidTurn) bumpSessionMessageCount(scope)
     // No marker instruction here either, so a stray [[remember:]] is dropped, never saved.
     if (text) await saveConversationTurn(scope, rawText, text, { reads })
@@ -870,6 +878,8 @@ export interface WebTurnResult {
   paused?: string
   /** Refused sites to ask the main chat's owner about (card #306), already filtered by sitesToOffer. */
   sites?: string[]
+  /** The conversation's session was gone and the turn ran on a fresh one (v1.92.1). */
+  sessionLost?: true
 }
 
 const webQueueKey = (conversationId: string): string => `web:${conversationId}`
@@ -982,7 +992,7 @@ async function webTurn(input: WebTurnInput, key: string, signal: AbortSignal): P
     }
     // Only the main chat is ever asked about a site (card #306).
     const offer = EGRESS === 'enforce' && isPrimaryChat(chatId) ? sitesToOffer(sites, { owner: text, reply: reply ?? '' }) : []
-    return { text: reply, newSessionId, cancelled: false, ...(offer.length ? { sites: offer } : {}) }
+    return { text: reply, newSessionId, cancelled: false, ...(turn.sessionLost ? { sessionLost: true } : {}), ...(offer.length ? { sites: offer } : {}) }
   } finally {
     clearLane(key)
   }

@@ -34,6 +34,7 @@ import type { AgentRunOptions, AgentRunResult, AgentRuntime, RunScope } from './
 import { turnChat } from '../memory/turn-context.js'
 import { briefWithDecisions } from '../memory/decisions.js'
 import { recordClaudeModels } from '../models/claude-models.js'
+import { isMissingSession } from './missing-session.js'
 
 /** The CLI's model list is asked for once per process: it only changes with an update, which restarts. */
 let modelsRecorded = false
@@ -250,7 +251,12 @@ type LaneOutcome = {
   aiPaused?: AiLimitKind
   /** Managed lane only: the model gave a real answer (clears a pause marker). */
   answered?: boolean
+  /** The session to resume was gone; the turn ran on a fresh one (v1.92.1). */
+  sessionLost?: true
 }
+
+/** Carries `sessionLost` from a lane outcome onto a result. */
+const lostFlag = (o: LaneOutcome): { sessionLost?: true } => (o.sessionLost ? { sessionLost: true } : {})
 
 /** Managed box (card #158) with no key in the vault yet. */
 const MANAGED_NOT_SET_UP = 'The AI connection for this assistant is not set up yet.'
@@ -486,7 +492,7 @@ export class ClaudeAgentRuntime implements AgentRuntime {
 
     // Cancelled: never escalate a turn nobody wants any more to paid billing.
     if (!primary.usageLimitHit || options.signal?.aborted) {
-      return { text: primary.text, newSessionId: primary.newSessionId }
+      return { text: primary.text, newSessionId: primary.newSessionId, ...lostFlag(primary) }
     }
 
     // Subscription window exhausted from here down.
@@ -496,6 +502,7 @@ export class ClaudeAgentRuntime implements AgentRuntime {
       return {
         text: `Claude usage window hit${window}. No overflow lane is configured, so I can't fall back to API billing. Add ANTHROPIC_API_KEY to .env to keep going when the subscription window is exhausted.`,
         newSessionId: primary.newSessionId,
+        ...lostFlag(primary),
       }
     }
 
@@ -506,9 +513,10 @@ export class ClaudeAgentRuntime implements AgentRuntime {
     options.onLaneSwitch?.({ rateLimitType: primary.rateLimitType, resetsAt: primary.resetsAt })
 
     // Resume the session the subscription lane created so history carries over.
-    const resumeId = primary.newSessionId ?? options.sessionId
+    // A session the subscription lane found gone is not resumed again.
+    const resumeId = primary.newSessionId ?? (primary.sessionLost ? undefined : options.sessionId)
     const fallback = await this.runOnLane(options, resumeId, cwd, overflowKey)
-    return { text: fallback.text, newSessionId: fallback.newSessionId ?? primary.newSessionId }
+    return { text: fallback.text, newSessionId: fallback.newSessionId ?? primary.newSessionId, ...(primary.sessionLost || fallback.sessionLost ? { sessionLost: true as const } : {}) }
   }
 
   /**
@@ -522,19 +530,19 @@ export class ClaudeAgentRuntime implements AgentRuntime {
     if (pre.paused) return { text: null, aiPaused: pre.paused }
 
     const outcome = await this.runOnLane(options, options.sessionId, cwd, key, true)
-    if (outcome.aiPaused) return { text: null, newSessionId: outcome.newSessionId, aiPaused: outcome.aiPaused }
+    if (outcome.aiPaused) return { text: null, newSessionId: outcome.newSessionId, aiPaused: outcome.aiPaused, ...lostFlag(outcome) }
     // No subscription on a managed box, so any usage-limit signal (a rejected
     // rate_limit_event, or a thrown "usage limit" error) is the API allowance.
     if (outcome.usageLimitHit) {
       logger.warn({ rateLimitType: outcome.rateLimitType }, 'Usage limit signal on the managed lane; treating it as the AI allowance')
       recordAiLimit({ kind: 'spend_limit' })
-      return { text: null, newSessionId: outcome.newSessionId, aiPaused: 'spend_limit' }
+      return { text: null, newSessionId: outcome.newSessionId, aiPaused: 'spend_limit', ...lostFlag(outcome) }
     }
     if (pre.hadMarker && outcome.answered) {
       clearAiLimit()
       logger.info('AI allowance recovery probe succeeded; managed box resumed')
     }
-    return { text: outcome.text, newSessionId: outcome.newSessionId }
+    return { text: outcome.text, newSessionId: outcome.newSessionId, ...lostFlag(outcome) }
   }
 
   /**
@@ -555,6 +563,26 @@ export class ClaudeAgentRuntime implements AgentRuntime {
     cwd: string,
     apiKeyOverride?: string,
     managed = false
+  ): Promise<LaneOutcome> {
+    // v1.92.1: a session Claude Code cannot find (the box's tree moved, so
+    // its session folder has another name) fails the resume before any
+    // request. Run the turn once more on a fresh session; the user never
+    // sees the error. Only for that error, only once, never after a cancel.
+    const seen = { missing: false }
+    const first = await this.runOnLaneAttempts(options, sessionId, cwd, apiKeyOverride, managed, seen)
+    if (!seen.missing || options.signal?.aborted) return first
+    logger.warn('Claude Code has no conversation for the stored session; running the turn on a fresh session')
+    const fresh = await this.runOnLaneAttempts(options, undefined, cwd, apiKeyOverride, managed, { missing: false })
+    return { ...fresh, sessionLost: true }
+  }
+
+  private async runOnLaneAttempts(
+    options: AgentRunOptions,
+    sessionId: string | undefined,
+    cwd: string,
+    apiKeyOverride: string | undefined,
+    managed: boolean,
+    seen: { missing: boolean }
   ): Promise<LaneOutcome> {
     const { onTyping, onPartial, onToolProgress } = options
     let lastError: unknown
@@ -585,6 +613,8 @@ export class ClaudeAgentRuntime implements AgentRuntime {
       // Managed lane: the result event was an API error that is not a limit.
       // Its text is still delivered (as today) but it does not end a pause.
       let resultWasError = false
+      // Any event but a result or a rate-limit notice: the CLI got going (v1.92.1).
+      let ranSomething = false
 
       if (options.signal?.aborted) {
         logger.info({ attempt }, 'Agent turn cancelled before starting')
@@ -722,6 +752,13 @@ export class ClaudeAgentRuntime implements AgentRuntime {
             resultWasError = true
           }
 
+          // A resume of a session that is not there: some CLIs report it
+          // only as an error result. Handled with the thrown form below.
+          if (event.type !== 'result' && event.type !== 'rate_limit_event') ranSomething = true
+          if (sessionId && event.type === 'result' && event.subtype !== 'success' && !ranSomething && isMissingSession(resultEventText(event), sessionId)) {
+            throw new Error(`Claude Code returned an error result: ${resultEventText(event)}`)
+          }
+
           if (aiLimitHit) {
             // Nothing from this turn is an answer. Stop reading.
             break
@@ -830,6 +867,14 @@ export class ClaudeAgentRuntime implements AgentRuntime {
           logger.info({ attempt, sessionId: newSessionId }, 'Agent turn cancelled')
           if (newSessionId) this.activeWorkspaces.delete(newSessionId)
           return { text: null, newSessionId }
+        }
+
+        // The session to resume is gone: runOnLane starts a fresh one. Only
+        // when this attempt ran nothing at all (no event but the error result,
+        // no session, no tool), so a retry can never repeat a side effect.
+        if (sessionId && !responseText && !ranSomething && !newSessionId && toolsCalled.length === 0 && isMissingSession(err, sessionId)) {
+          seen.missing = true
+          return { text: null }
         }
 
         // Managed lane: a limit (seen in a result event, or thrown) pauses the

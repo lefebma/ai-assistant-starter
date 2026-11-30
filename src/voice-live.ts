@@ -25,6 +25,7 @@ import { resolve, relative } from 'node:path'
 import { OPENAI_API_KEY, LIVE_VOICE, PROJECT_ROOT, PRIMARY_CHAT_ID } from './config.js'
 import { installTimezone } from './env.js'
 import { runAgent } from './agent.js'
+import { sessionToStore } from './runtime/missing-session.js'
 import { withActor } from './assurance/audit-trail.js'
 import { identity } from './workspace/registry.js'
 import { saveConversationTurn } from './memory.js'
@@ -516,7 +517,8 @@ export function createAssistantBackend(chatId: string = memoryChatId(null), scop
     engine ??= createDefaultEngine()
     const memoryContext = await engine.buildContext(scope, prompt).catch(() => '')
     const full = [buildSkillIndex(), memoryContext, prompt].filter(Boolean).join('\n\n')
-    const { text, newSessionId } = await withActor(`live-voice:${chatId}`, () => runAgent(full, sessionId, undefined, undefined, undefined, 'chat', signal, undefined, { chatId, scope }))
+    const turn = await withActor(`live-voice:${chatId}`, () => runAgent(full, sessionId, undefined, undefined, undefined, 'chat', signal, undefined, { chatId, scope }))
+    const { text } = turn
     if (signal.aborted) {
       // Never resume a session a cancelled run touched: resuming it right after
       // the abort failed with error_during_execution and then an unhandled
@@ -525,7 +527,9 @@ export function createAssistantBackend(chatId: string = memoryChatId(null), scop
       sessionId = undefined
       return ''
     }
-    if (newSessionId) sessionId = newSessionId
+    // A session Claude Code could not find is replaced, or dropped (v1.92.1).
+    const keep = sessionToStore(turn)
+    if (keep !== undefined) sessionId = keep ?? undefined
     return text ?? ''
   }
 }

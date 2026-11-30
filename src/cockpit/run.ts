@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto'
 import { logger } from '../logger.js'
 import { runAgent } from '../agent.js'
 import { withActor } from '../assurance/audit-trail.js'
-import { getSession, setSession } from '../db.js'
+import { getSession, setSession, clearSession } from '../db.js'
+import { sessionToStore } from '../runtime/missing-session.js'
 import { findSkill } from './registry.js'
 import { appendActivity } from './activity.js'
 import { dashboardDataFile } from './paths.js'
@@ -111,10 +112,14 @@ export async function handleRun(req: IncomingMessage, res: ServerResponse): Prom
       sse(res, { type: 'delta', text: hideRememberMarkers(accumulated) })
     }
 
-    const { text, newSessionId } = await withActor(`cockpit:${chatKey}`, () => runAgent(tagged, sessionId, undefined, onPartial, undefined, 'chat', state.controller.signal))
+    const turn = await withActor(`cockpit:${chatKey}`, () => runAgent(tagged, sessionId, undefined, onPartial, undefined, 'chat', state.controller.signal))
+    const { text, newSessionId } = turn
 
     // A stopped run keeps the previous session, like a cancelled chat turn.
-    if (newSessionId && !state.cancelled) setSession(chatKey, newSessionId)
+    // A session Claude Code could not find is replaced, or dropped (v1.92.1).
+    const keep = sessionToStore(turn)
+    if (keep && !state.cancelled) setSession(chatKey, keep)
+    else if (keep === null && !state.cancelled) clearSession(chatKey)
 
     if (state.cancelled) {
       logger.info({ runId, skillId: skill.id }, 'cockpit: run cancelled by user')

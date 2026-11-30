@@ -303,6 +303,15 @@ What it prints, and what to read:
   If it is right, run the move again with `--keep-roles` (the file must also
   pass the app's own roles check).
 - `Not carried, still in the old tree`: files outside the known lists.
+- `Claude Code sessions copied to ...`: Claude Code keeps each chat's
+  conversation under a folder named after the app's path, so the move copies
+  `~havn/.claude/projects/-home-havn-havn` to `-opt-havn` as `havn` (the old
+  folder stays). If the copy fails it says so and each chat starts a fresh
+  conversation; the assistant also starts a fresh one by itself whenever the
+  session it stored is gone.
+- `N files havn could not read were left out of the tarball`: names only,
+  usually an old root-owned backup such as `.env.bak-...`. They are still in
+  the renamed old tree.
 
 The old tree is kept as `/home/havn/havn-pre-opt-<date>` with a tarball
 beside it. To put everything back, as `havn-admin`:
@@ -312,8 +321,9 @@ sudo havn-move-to-opt --undo
 ```
 
 It stops `havn`, gives `/home/havn/havn` back to the old tree, sets `/opt/havn`
-aside, turns off the units the move added, puts the saved system files back
-and starts the old install. It refuses once the move is **two hours** old,
+aside, removes the Claude Code session copy the move made, turns off the
+units the move added, puts the saved system files back and starts the old
+install. It refuses once the move is **two hours** old,
 because the old tree would lose what the assistant has done since; past that,
 work by hand from the undo record the move printed. `move-to-opt` calls it
 itself when the proof after the move fails.
@@ -334,6 +344,8 @@ itself when the proof after the move fails.
   disk).
 - `/update` from Telegram works afterwards, and a tool running as `havn`
   cannot write under `/opt/havn` or `/etc/havn`.
+- Send the assistant a message after the move and confirm it replies (checks
+  the Claude session folder moved).
 
 ### Settings on a box in /opt/havn
 
