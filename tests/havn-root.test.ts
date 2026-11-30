@@ -2506,6 +2506,22 @@ describe.skipIf(WIN)('move (Task 10: an existing box moves to /opt/havn)', () =>
     expect(existsSync(claudeDir(b.home, b.target))).toBe(false)
   })
 
+  it('counts the session folder in the free-space check, measured as havn', async () => {
+    const needMb = async (withSessions: boolean) => {
+      const x = moveHarness()
+      if (withSessions) {
+        mkdirSync(claudeDir(x.home, x.old), { recursive: true })
+        writeFileSync(join(claudeDir(x.home, x.old), 'big.jsonl'), Buffer.alloc(6 * 1024 * 1024, 1))
+      }
+      x.h.deps.statfs = () => 1024 * 1024
+      const err = await root.move(x.h.deps).catch((e: Error) => e)
+      if (withSessions) expect(x.asHavn).toContainEqual(['du', '-sk', '--', claudeDir(x.home, x.old)])
+      else expect(x.asHavn.some((c) => c[0] === 'du' && c.join(' ').includes('.claude'))).toBe(false)
+      return Number(/need about (\d+) MB/.exec(String(err))![1])
+    }
+    expect((await needMb(true)) - (await needMb(false))).toBeGreaterThanOrEqual(6)
+  })
+
   it('--undo removes the copy it made, as havn, and keeps the old folder', async () => {
     const { h, home, old, target, asHavn } = moveHarness()
     const from = claudeDir(home, old)

@@ -9,12 +9,23 @@
  * replace or drop the id they kept.
  */
 
-const MISSING = /No conversation found with session ID/i
+/**
+ * The CLI's exact form, at the end of the text: the SDK throws
+ * "Claude Code returned an error result: No conversation found with session
+ * ID: <id>", and the error result carries the same words.
+ */
+const MISSING = /(?:^|: )No conversation found with session ID: (\S+)\s*$/
 
-/** True for Claude Code's error when the session to resume does not exist. */
-export function isMissingSession(err: unknown): boolean {
+/**
+ * True only for Claude Code's error that the session we asked it to resume
+ * (`resumed`) does not exist: the id in the message must be that one, so
+ * the words quoted elsewhere in an error never count.
+ */
+export function isMissingSession(err: unknown, resumed: string | undefined): boolean {
+  if (!resumed) return false
   const text = typeof err === 'string' ? err : String((err as { message?: unknown } | null)?.message ?? err)
-  return MISSING.test(text)
+  const m = MISSING.exec(text.trim())
+  return m !== null && m[1] === resumed
 }
 
 /**

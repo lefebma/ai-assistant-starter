@@ -832,14 +832,17 @@ async function shortcutTurn(chatId: string, rawText: string, signal: AbortSignal
     const fullMessage = [skillIndex, memoryContext, projectBlock(scope), ledgerBlock(scope), SHORTCUT_FRAMING, rawText].filter(Boolean).join('\n\n')
     const sessionId = getSession(scope) ?? undefined
     logger.info({ chatId, messageLength: rawText.length }, 'Processing shortcut message')
-    const { text: raw, newSessionId, reads } = await withActor(`shortcut:${chatId}`, () => runAgent(fullMessage, sessionId, undefined, undefined, undefined, 'chat', signal, undefined, { model: getChatModel(chatId), effort: getChatEffort(chatId), chatId, scope }))
+    const shortcutTurn = await withActor(`shortcut:${chatId}`, () => runAgent(fullMessage, sessionId, undefined, undefined, undefined, 'chat', signal, undefined, { model: getChatModel(chatId), effort: getChatEffort(chatId), chatId, scope }))
+    const { text: raw, reads } = shortcutTurn
     // Shortcuts get no instruction to propose decisions; strip a stray marker.
     const text = raw ? extractReplyMarkers(raw).cleanText : raw
     // Same rules as a chat turn: a cancelled run keeps the previous session,
     // and a session cleared mid-turn by /newchat is not written back.
     if (signal.aborted) return 'Cancelled.'
     const clearedMidTurn = (sessionId !== undefined && getSession(scope) == null) || scopeGone(scope)
-    if (newSessionId && !clearedMidTurn) setSession(scope, newSessionId)
+    const keep = sessionToStore(shortcutTurn)
+    if (keep && !clearedMidTurn) setSession(scope, keep)
+    else if (keep === null && !clearedMidTurn) clearSession(scope)
     if (!clearedMidTurn) bumpSessionMessageCount(scope)
     // No marker instruction here either, so a stray [[remember:]] is dropped, never saved.
     if (text) await saveConversationTurn(scope, rawText, text, { reads })

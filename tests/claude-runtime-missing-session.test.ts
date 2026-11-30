@@ -110,9 +110,42 @@ describe('a resumed turn whose session Claude Code cannot find', () => {
     expect(sessionToStore({ sessionLost: true })).toBeNull()
     expect(sessionToStore({ newSessionId: 'n' })).toBe('n')
     expect(sessionToStore({})).toBeUndefined()
-    expect(isMissingSession(NOT_FOUND('a'))).toBe(true)
-    expect(isMissingSession('No conversation found with session ID: a')).toBe(true)
-    expect(isMissingSession(new Error('session expired'))).toBe(false)
+    expect(isMissingSession(NOT_FOUND('a'), 'a')).toBe(true)
+    expect(isMissingSession('No conversation found with session ID: a', 'a')).toBe(true)
+    expect(isMissingSession(new Error('session expired'), 'a')).toBe(false)
+    // Only the CLI's exact form, naming the session we asked to resume.
+    expect(isMissingSession(NOT_FOUND('b'), 'a')).toBe(false)
+    expect(isMissingSession(NOT_FOUND('ab'), 'a')).toBe(false)
+    expect(isMissingSession('tool said: No conversation found with session ID: a, then more', 'a')).toBe(false)
+    expect(isMissingSession(NOT_FOUND('a'), undefined)).toBe(false)
+  })
+
+  it('retries only when the failed attempt ran nothing and the error names our session', async () => {
+    // A tool ran before the error.
+    mockQuery.mockReturnValueOnce((async function* () {
+      yield { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Read', input: {} }] } }
+      throw NOT_FOUND('sess-stale')
+    })()).mockReturnValueOnce(fakeConversation('never'))
+    const tool = await new ClaudeAgentRuntime().run({ message: 'hi', sessionId: 'sess-stale', workingDirectory: '/tmp' })
+    expect(mockQuery).toHaveBeenCalledTimes(1)
+    expect(tool.sessionLost).toBeUndefined()
+
+    // The session started (an init event) before the error.
+    mockQuery.mockReset()
+    mockQuery.mockReturnValueOnce((async function* () {
+      yield { type: 'system', subtype: 'init', session_id: 'sess-stale' }
+      throw NOT_FOUND('sess-stale')
+    })()).mockReturnValueOnce(fakeConversation('never'))
+    const started = await new ClaudeAgentRuntime().run({ message: 'hi', sessionId: 'sess-stale', workingDirectory: '/tmp' })
+    expect(mockQuery).toHaveBeenCalledTimes(1)
+    expect(started.sessionLost).toBeUndefined()
+
+    // The error names another session.
+    mockQuery.mockReset()
+    mockQuery.mockReturnValueOnce(missing('sess-other')).mockReturnValueOnce(fakeConversation('never'))
+    const other = await new ClaudeAgentRuntime().run({ message: 'hi', sessionId: 'sess-stale', workingDirectory: '/tmp' })
+    expect(mockQuery).toHaveBeenCalledTimes(1)
+    expect(other.sessionLost).toBeUndefined()
   })
 })
 
@@ -153,6 +186,7 @@ describe('the retry of a private turn goes through the relay', () => {
   })
 
   it('the fresh attempt gets its own relay route, and the failed one does not raise the no-request alarm', async () => {
+    mockQuery.mockReset()
     const error = vi.spyOn(logger, 'error')
     const bases: string[] = []
     mockQuery

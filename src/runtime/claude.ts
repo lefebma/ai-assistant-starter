@@ -613,6 +613,8 @@ export class ClaudeAgentRuntime implements AgentRuntime {
       // Managed lane: the result event was an API error that is not a limit.
       // Its text is still delivered (as today) but it does not end a pause.
       let resultWasError = false
+      // Any event but a result or a rate-limit notice: the CLI got going (v1.92.1).
+      let ranSomething = false
 
       if (options.signal?.aborted) {
         logger.info({ attempt }, 'Agent turn cancelled before starting')
@@ -752,7 +754,8 @@ export class ClaudeAgentRuntime implements AgentRuntime {
 
           // A resume of a session that is not there: some CLIs report it
           // only as an error result. Handled with the thrown form below.
-          if (sessionId && event.type === 'result' && event.subtype !== 'success' && isMissingSession(resultEventText(event))) {
+          if (event.type !== 'result' && event.type !== 'rate_limit_event') ranSomething = true
+          if (sessionId && event.type === 'result' && event.subtype !== 'success' && !ranSomething && isMissingSession(resultEventText(event), sessionId)) {
             throw new Error(`Claude Code returned an error result: ${resultEventText(event)}`)
           }
 
@@ -866,10 +869,11 @@ export class ClaudeAgentRuntime implements AgentRuntime {
           return { text: null, newSessionId }
         }
 
-        // The session to resume is gone: runOnLane starts a fresh one.
-        if (sessionId && !responseText && isMissingSession(err)) {
+        // The session to resume is gone: runOnLane starts a fresh one. Only
+        // when this attempt ran nothing at all (no event but the error result,
+        // no session, no tool), so a retry can never repeat a side effect.
+        if (sessionId && !responseText && !ranSomething && !newSessionId && toolsCalled.length === 0 && isMissingSession(err, sessionId)) {
           seen.missing = true
-          if (newSessionId) this.activeWorkspaces.delete(newSessionId)
           return { text: null }
         }
 

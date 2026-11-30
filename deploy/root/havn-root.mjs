@@ -2216,24 +2216,30 @@ export function tarSkipped(stderr) {
   return names
 }
 
+/** The old and new Claude Code session folders, when there is one to carry and the new name is free. Root only lstats. */
+function claudeSessionsToCarry(P) {
+  const projects = join(P.appHome, '.claude', 'projects')
+  const from = join(projects, claudeProjectSlug(P.homeLink))
+  const to = join(projects, claudeProjectSlug(P.root))
+  let src = null
+  try { src = lstatSync(from) } catch { /* none */ }
+  if (!src || !src.isDirectory()) return null
+  try { lstatSync(to); return null } catch { /* free */ }
+  return { from, to }
+}
+
 /**
  * Claude Code finds a chat's session by the working directory, so moving
  * the tree to /opt/havn would lose every conversation (v1.92.1). As havn,
  * copy the old project folder to the new name, links as links. Skipped when
  * there is no old folder or the new name is taken. The old one stays for
  * undo. A failure is a note: the bot starts a fresh session when the one it
- * stored is gone. lstat only, so root follows nothing of havn's at the end.
+ * stored is gone. Root only lstats; every read and write is havn's.
  */
 async function carryClaudeSessions(P, rec, dir, say, deps) {
-  const projects = join(P.appHome, '.claude', 'projects')
-  const from = join(projects, claudeProjectSlug(P.homeLink))
-  const to = join(projects, claudeProjectSlug(P.root))
-  let src = null
-  try { src = lstatSync(from) } catch { /* none */ }
-  if (!src || !src.isDirectory()) return
-  let taken = true
-  try { lstatSync(to) } catch { taken = false }
-  if (taken) return
+  const s = claudeSessionsToCarry(P)
+  if (!s) return
+  const { from, to } = s
   // Recorded first, so undo removes even a copy that stopped part way.
   rec.claudeSessions = to
   writeRecord(dir, rec)
@@ -2606,6 +2612,9 @@ async function moveLocked(deps) {
     // Room for the build, the data copy and the old-tree tarball.
     const dataBytes = await sizeAsHavn(present, deps)
     const treeBytes = await sizeAsHavn([old], deps)
+    // The Claude Code session copy lands in ~havn too (v1.92.1).
+    const sessions = claudeSessionsToCarry(P)
+    const sessionBytes = sessions ? await sizeAsHavn([sessions.from], deps) : 0
     const dev = deps.statDev ?? ((p) => statSync(p).dev)
     const free = deps.statfs ?? freeBytes
     const need = new Map()
@@ -2616,11 +2625,11 @@ async function moveLocked(deps) {
       need.set(k, e)
     }
     add(P.root, STAGE_BYTES + dataBytes)
-    add(P.appHome, treeBytes)
+    add(P.appHome, treeBytes + sessionBytes)
     for (const e of need.values()) {
       const have = free(e.path)
       if (have < e.bytes) {
-        throw new Plain(`not enough free disk space on the disk holding ${e.path}: the build, the data copy and the old-tree tarball need about ${mb(e.bytes)}, and ${mb(have)} is free`)
+        throw new Plain(`not enough free disk space on the disk holding ${e.path}: the build, the data copy, the old-tree tarball and the session copy need about ${mb(e.bytes)}, and ${mb(have)} is free`)
       }
     }
   } catch (err) {

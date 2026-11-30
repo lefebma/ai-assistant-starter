@@ -196,4 +196,19 @@ describe('recall', () => {
     expect(prompt).toContain('earlier call about pricing')
     expect(prompt.endsWith('what did we say about pricing?')).toBe(true)
   })
+
+  it('drops a session the runtime found gone, so the next request starts fresh (v1.92.1)', async () => {
+    mockBuildContext.mockResolvedValue('')
+    mockRunAgent
+      .mockResolvedValueOnce({ text: 'one', newSessionId: 's1' })
+      .mockResolvedValueOnce({ text: 'Ran into an error', sessionLost: true })
+      .mockResolvedValueOnce({ text: 'three', newSessionId: 's3' })
+    const backend = createAssistantBackend('chat-42')
+    const sig = new AbortController().signal
+    await backend('a', sig)
+    await backend('b', sig)
+    await backend('c', sig)
+    expect(mockRunAgent.mock.calls[1]![1]).toBe('s1')
+    expect(mockRunAgent.mock.calls[2]![1]).toBeUndefined()
+  })
 })
