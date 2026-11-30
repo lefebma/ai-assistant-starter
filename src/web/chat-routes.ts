@@ -20,6 +20,7 @@ import { registerWebRoutes, type WebContext } from './http.js'
 import { sendJson, sendError, readJsonCapped, openSse, BodyError } from './respond.js'
 import { voiceNoteFor, endCallsForConversation } from './voice-chat.js'
 import { attachmentTitle, attachmentTurnText, commitAttachments, planAttachments, removeConversationFiles, toStored, type Attached } from './attachments.js'
+import { sessionToStore } from '../runtime/missing-session.js'
 import {
   createConversation,
   getConversation,
@@ -253,7 +254,9 @@ async function answer(
       },
       onToolProgress: (tool, status) => sse.writeEvent('tool', { tool, status }),
     })
-    if (result.newSessionId) updateConversation(chatId, id, { sessionId: result.newSessionId })
+    // A session Claude Code could not find is replaced, or dropped (v1.92.1).
+    const keep = sessionToStore(result)
+    if (keep !== undefined) updateConversation(chatId, id, { sessionId: keep ?? '' })
     if (result.paused) {
       addMessage(id, 'assistant', result.paused)
       return { kind: 'paused', text: result.paused }

@@ -41,6 +41,7 @@ const ME = WIN ? { uid: -1, gid: -1 } : { uid: process.getuid!(), gid: process.g
 const GNU_CP = ['/usr/bin/cp', '/opt/homebrew/bin/gcp', '/usr/local/bin/gcp'].find((p) => {
   try { return spawnSync(p, ['--version'], { encoding: 'utf-8' }).stdout.includes('GNU') } catch { return false }
 })
+const GNU_TAR = spawnSync('tar', ['--version'], { encoding: 'utf-8' }).stdout?.includes('GNU') ?? false
 
 // ---------- a release tarball and a box ----------
 
@@ -2162,12 +2163,14 @@ describe.skipIf(WIN)('move (Task 10: an existing box moves to /opt/havn)', () =>
             return { code: 0, stdout: first ? `${first}\n` : '', stderr: '' }
           }
           if (cmd[0] === 'du' || cmd[0] === '/bin/sh') {
-            const r = spawnSync(cmd[0], cmd.slice(1), { encoding: 'utf-8', env: { ...process.env, COPYFILE_DISABLE: '1' } })
+            // The box runs GNU tar; a BSD tar here has no --ignore-failed-read.
+            const args = cmd[0] === '/bin/sh' && !GNU_TAR ? cmd.slice(1).map((x) => x.replace(' --ignore-failed-read', '')) : cmd.slice(1)
+            const r = spawnSync(cmd[0], args, { encoding: 'utf-8', env: { ...process.env, COPYFILE_DISABLE: '1' } })
             return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr }
           }
           if (cmd[0] === 'mv' && cmd[1] === '-T') { renameSync(cmd[2], cmd[3]); return ok }
           if (cmd[0] === 'ln' && cmd[1] === '-sT') { symlinkSync(cmd[2], cmd[3]); return ok }
-          if (cmd[0] === 'rm') { rmSync(cmd[cmd.length - 1], { force: true }); return ok }
+          if (cmd[0] === 'rm') { rmSync(cmd[cmd.length - 1], { force: true, recursive: cmd[1] === '-rf' }); return ok }
           if (cmd[0] === 'tar') {
             const r = spawnSync('tar', cmd.slice(1), { env: { ...process.env, COPYFILE_DISABLE: '1' } })
             return { code: r.status ?? 1, stdout: '', stderr: String(r.stderr) }
@@ -2289,7 +2292,7 @@ describe.skipIf(WIN)('move (Task 10: an existing box moves to /opt/havn)', () =>
     // Copies, the tarball, the rename and the link are all havn's.
     const havnCmds = h.calls.filter((c) => c.file === 'runuser' && c.args[1] === 'havn').map((c) => c.args.join(' '))
     expect(havnCmds.some((c) => / cp -a --no-dereference -T .*store /.test(c))).toBe(true)
-    expect(havnCmds.some((c) => / tar -czf /.test(c))).toBe(true)
+    expect(havnCmds.some((c) => / tar --ignore-failed-read -czf /.test(c))).toBe(true)
     expect(havnCmds.some((c) => / mv -T /.test(c))).toBe(true)
     expect(havnCmds.some((c) => / ln -sT /.test(c))).toBe(true)
   })
@@ -2448,6 +2451,108 @@ describe.skipIf(WIN)('move (Task 10: an existing box moves to /opt/havn)', () =>
     }
     await root.move(h.deps)
     expect(cmdsOf(h)).toContain('useradd --system --no-create-home --shell /usr/sbin/nologin havn-build')
+  })
+
+  // ---- v1.92.1: Claude Code keeps sessions under ~/.claude/projects/<slug of the cwd> ----
+  const claudeDir = (home: string, tree: string) => join(home, '.claude', 'projects', root.claudeProjectSlug(tree))
+
+  it('names a folder the way Claude Code does: every character but a letter or digit becomes -', () => {
+    expect(root.claudeProjectSlug('/home/havn/havn')).toBe('-home-havn-havn')
+    expect(root.claudeProjectSlug('/opt/havn')).toBe('-opt-havn')
+    expect(root.claudeProjectSlug('/home/x/.config/a_b')).toBe('-home-x--config-a-b')
+  })
+
+  it('carries the Claude Code session folder to the new path, as havn, after the data and before the start; the old one stays', async () => {
+    const { h, home, old, target, asHavn } = moveHarness()
+    const from = claudeDir(home, old)
+    const to = claudeDir(home, target)
+    mkdirSync(join(from, 'memory'), { recursive: true })
+    writeFileSync(join(from, 'sess-1.jsonl'), '{"turn":1}\n')
+    symlinkSync('/etc/passwd', join(from, 'pointer'))
+    await root.move(h.deps)
+    expect(readFileSync(join(to, 'sess-1.jsonl'), 'utf-8')).toBe('{"turn":1}\n')
+    expect(readlinkSync(join(to, 'pointer'))).toBe('/etc/passwd')
+    expect(existsSync(join(from, 'sess-1.jsonl'))).toBe(true)
+    expect(asHavn).toContainEqual(['cp', '-a', '--no-dereference', '-T', from, to])
+    // Root never touches it: every command naming it is havn's.
+    for (const c of h.calls) {
+      const line = [c.file, ...c.args].join(' ')
+      if (line.includes('.claude')) expect(c.file === 'runuser' && c.args[1] === 'havn', line).toBe(true)
+    }
+    const cmds = cmdsOf(h)
+    const iCopy = cmds.findIndex((c) => c.includes(`cp -a --no-dereference -T ${from} ${to}`))
+    expect(iCopy).toBeGreaterThan(cmds.findIndex((c) => / cp -a --no-dereference -T .*store /.test(c)))
+    expect(iCopy).toBeLessThan(cmds.lastIndexOf('systemctl restart havn'))
+  })
+
+  it('leaves the session folders alone when the new one is there already, or there is no old one', async () => {
+    const a = moveHarness()
+    const from = claudeDir(a.home, a.old)
+    const to = claudeDir(a.home, a.target)
+    mkdirSync(from, { recursive: true })
+    writeFileSync(join(from, 'sess-1.jsonl'), 'old\n')
+    mkdirSync(to, { recursive: true })
+    writeFileSync(join(to, 'keep.jsonl'), 'mine\n')
+    await root.move(a.h.deps)
+    expect(a.asHavn.some((c) => c.join(' ').includes('.claude'))).toBe(false)
+    expect(existsSync(join(to, 'sess-1.jsonl'))).toBe(false)
+    // Undo leaves a folder this move did not make.
+    expect(await root.moveCli(a.h.deps, ['--undo'], quietIo, quietIo)).toBe(0)
+    expect(readFileSync(join(to, 'keep.jsonl'), 'utf-8')).toBe('mine\n')
+
+    const b = moveHarness()
+    await root.move(b.h.deps)
+    expect(b.asHavn.some((c) => c.join(' ').includes('.claude'))).toBe(false)
+    expect(existsSync(claudeDir(b.home, b.target))).toBe(false)
+  })
+
+  it('--undo removes the copy it made, as havn, and keeps the old folder', async () => {
+    const { h, home, old, target, asHavn } = moveHarness()
+    const from = claudeDir(home, old)
+    const to = claudeDir(home, target)
+    mkdirSync(from, { recursive: true })
+    writeFileSync(join(from, 'sess-1.jsonl'), 'x\n')
+    await root.move(h.deps)
+    expect(existsSync(to)).toBe(true)
+    expect(await root.moveCli(h.deps, ['--undo'], quietIo, quietIo)).toBe(0)
+    expect(asHavn).toContainEqual(['rm', '-rf', '--', to])
+    expect(existsSync(to)).toBe(false)
+    expect(readFileSync(join(from, 'sess-1.jsonl'), 'utf-8')).toBe('x\n')
+  })
+
+  it('a failed session copy is a note, not a failed move', async () => {
+    const { h, home, old, target, out } = moveHarness()
+    mkdirSync(claudeDir(home, old), { recursive: true })
+    const run = runOf(h)
+    h.deps.run = async (f: string, a: string[], o?: unknown) => {
+      if (f === 'runuser' && a.join(' ').includes(`-T ${claudeDir(home, old)} `)) return { code: 1, stdout: '', stderr: 'cp: no space' }
+      return run(f, a, o)
+    }
+    const r = await root.move(h.deps)
+    expect(r.version).toBe('1.93.0')
+    expect(out.join('\n')).toMatch(/Claude Code sessions could not be copied.*no space/)
+    expect(existsSync(claudeDir(home, target))).toBe(false)
+  })
+
+  it('the old-tree tarball skips files havn cannot read and names them, and the move goes on', async () => {
+    const { h, out } = moveHarness()
+    const run = runOf(h)
+    h.deps.run = async (f: string, a: string[], o?: unknown) => {
+      const r = await run(f, a, o)
+      if (f === 'runuser' && a.join(' ').includes(' tar ')) {
+        return { ...r, code: 0, stderr: `${r.stderr}tar: havn/.env.bak-pre-web-20261025: Cannot open: Permission denied\ntar: havn/store/old: Warning: Cannot open: Permission denied\n` }
+      }
+      return r
+    }
+    const r = await root.move(h.deps)
+    const said = out.join('\n')
+    expect(said).toMatch(/2 files havn could not read were left out of the tarball: havn\/\.env\.bak-pre-web-20261025, havn\/store\/old/)
+    expect(said).toContain(`(and ${r.oldTree}.tgz)`)
+  })
+
+  it('parses the names tar skipped, nothing else', () => {
+    expect(root.tarSkipped('tar: a/b: Cannot open: Permission denied\ntar: Removing leading `/\' from member names\ntar: a/c d: Warning: Cannot opendir: Permission denied\n')).toEqual(['a/b', 'a/c d'])
+    expect(root.tarSkipped('')).toEqual([])
   })
 
   const runOf = (h: Harness) => h.deps.run as (f: string, a: string[], o?: unknown) => Promise<{ code: number; stdout: string; stderr: string }>

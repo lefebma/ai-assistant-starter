@@ -72,6 +72,12 @@ export type AgentRunResult = {
   aiPaused?: AiLimitKind
   /** Evidence types the turn's successful tool calls showed (card #235), e.g. 'mail.read'. Set by runAgent. */
   reads?: string[]
+  /**
+   * v1.92.1: the session asked for was gone (Claude Code had no conversation
+   * for it), so the turn ran on a fresh one. With no newSessionId the caller
+   * drops the id it stored (sessionToStore in missing-session.ts).
+   */
+  sessionLost?: true
 }
 
 export interface AgentRuntime {

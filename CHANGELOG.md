@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.92.1 - 2026-11-29
+
+- **Fixed: the first message after moving a box to `/opt/havn` failed.** Claude Code files each conversation under a folder named after the app's path, so after the move it could not find the chat's conversation and the reply was an error ("No conversation found with session ID"). The move now copies that folder to the new name as `havn` and keeps the old one; `--undo` removes the copy.
+- **Fixed: a missing conversation no longer shows up as an error.** When the conversation a chat (Telegram or web) should continue is gone, your assistant starts a fresh one and answers, once, and logs one line. Other errors are reported as before. With the privacy filter on, the fresh attempt goes through the filter like any other.
+- **Fixed: the old-tree tarball no longer fails on a file `havn` cannot read.** Such files (an old root-owned `.env` backup, for example) are left out and the move names them; they stay in the renamed old tree.
+- **For boxes already moved by hand,** nothing to do. A box moved with 1.92.0 that was not fixed by hand recovers by itself after this update: each chat starts a fresh conversation.
+
 ## 1.92.0 - 2026-11-29
 
 - **Closed: the assistant's own code was something its tools could change (card #308).** On a hosted box the app lived in `/home/havn/havn`, owned by the user the assistant's tools run as. A tool could rewrite code or settings that root later ran or trusted. Hosted boxes now run from `/opt/havn`, which root owns and `havn` can only read.

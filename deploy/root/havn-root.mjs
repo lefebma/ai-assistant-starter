@@ -2196,6 +2196,58 @@ async function havnStep(cmd, what, deps, timeoutMs) {
   return r
 }
 
+/**
+ * The folder name Claude Code keeps a project's sessions under, in
+ * ~/.claude/projects/: the working directory with every character that is
+ * not a letter or digit made a dash (older CLIs changed only the slashes;
+ * both agree on /home/havn/havn and /opt/havn).
+ */
+export function claudeProjectSlug(dir) {
+  return String(dir).replace(/[^a-zA-Z0-9]/g, '-')
+}
+
+/** The names GNU tar's stderr says it could not read (--ignore-failed-read), never anything else. */
+export function tarSkipped(stderr) {
+  const names = []
+  for (const line of String(stderr).split('\n')) {
+    const m = /^tar: (.+?): (?:Warning: )?Cannot [a-z]+: /.exec(line)
+    if (m) names.push(m[1])
+  }
+  return names
+}
+
+/**
+ * Claude Code finds a chat's session by the working directory, so moving
+ * the tree to /opt/havn would lose every conversation (v1.92.1). As havn,
+ * copy the old project folder to the new name, links as links. Skipped when
+ * there is no old folder or the new name is taken. The old one stays for
+ * undo. A failure is a note: the bot starts a fresh session when the one it
+ * stored is gone. lstat only, so root follows nothing of havn's at the end.
+ */
+async function carryClaudeSessions(P, rec, dir, say, deps) {
+  const projects = join(P.appHome, '.claude', 'projects')
+  const from = join(projects, claudeProjectSlug(P.homeLink))
+  const to = join(projects, claudeProjectSlug(P.root))
+  let src = null
+  try { src = lstatSync(from) } catch { /* none */ }
+  if (!src || !src.isDirectory()) return
+  let taken = true
+  try { lstatSync(to) } catch { taken = false }
+  if (taken) return
+  // Recorded first, so undo removes even a copy that stopped part way.
+  rec.claudeSessions = to
+  writeRecord(dir, rec)
+  const r = await asHavn(['cp', '-a', '--no-dereference', '-T', from, to], deps, 30 * 60_000)
+  if (r.code !== 0) {
+    say(`Note: the Claude Code sessions could not be copied (${r.stderr.slice(0, 200).trim()}); each chat starts a fresh conversation.`)
+    await asHavn(['rm', '-rf', '--', to], deps)
+    delete rec.claudeSessions
+    writeRecord(dir, rec)
+    return
+  }
+  say(`Claude Code sessions copied to ${to}.`)
+}
+
 /** havn-build, made the way cloud-init makes it, when the box predates it. */
 async function ensureBuildUser(deps) {
   try {
@@ -2313,6 +2365,8 @@ function riskyDropIns(P) {
 
 const safeShow = (s) => JSON.stringify(String(s).slice(0, 200))
 const showName = (n) => (/^[\w.@+:*-]+$/.test(n) ? n : safeShow(n))
+/** A relative path from havn's tree, quoted unless it is plain. */
+const showPath = (n) => (/^[\w.@+:*/-]+$/.test(n) ? n : safeShow(n))
 const mb = (bytes) => `${Math.ceil(bytes / (1024 * 1024))} MB`
 
 /**
@@ -2634,6 +2688,7 @@ async function moveLocked(deps) {
       const src = ownerSrc[i]
       if (src) await havnStep(['cp', '-a', '--no-dereference', '-T', src, join(P.root, 'owner', OWNER_FILES[i])], `copying ${OWNER_FILES[i]} failed`, deps)
     }
+    await carryClaudeSessions(P, rec, dir, say, deps)
     // Top-level names that are not data, owner files or code stay in the old tree; say which.
     const known = new Set([...DATA_DIRS, ...OWNER_FILES, ...CODE_PATHS, '.env', 'roles.json', '.git', '.gitignore'])
     let left = []
@@ -2688,7 +2743,12 @@ async function moveLocked(deps) {
     // ~havn/havn becomes the link. All by havn, in its own home.
     const aside = join(P.appHome, oldName)
     const tgz = `${aside}.tgz`
-    const tar = await asHavn(['/bin/sh', '-c', 'umask 077 && exec tar -czf "$1" -C "$2" "$3"', 'sh', tgz, dirname(old), basename(old)], deps, 30 * 60_000)
+    // A file havn cannot read (an old root-owned 0600 backup) is left out and named, never fatal.
+    const tar = await asHavn(['/bin/sh', '-c', 'umask 077 && exec tar --ignore-failed-read -czf "$1" -C "$2" "$3"', 'sh', tgz, dirname(old), basename(old)], deps, 30 * 60_000)
+    const skipped = tarSkipped(tar.stderr)
+    if (tar.code === 0 && skipped.length) {
+      say(`${skipped.length} file${skipped.length === 1 ? '' : 's'} havn could not read ${skipped.length === 1 ? 'was' : 'were'} left out of the tarball: ${skipped.slice(0, 20).map(showPath).join(', ')}${skipped.length > 20 ? ` and ${skipped.length - 20} more` : ''}. They are still in ${aside}.`)
+    }
     if (tar.code !== 0) {
       say(`Note: the tarball of the old tree could not be made (${tar.stderr.slice(0, 200).trim()}); the old tree itself is kept at ${aside}.`)
       await asHavn(['rm', '-f', '--', tgz], deps)
@@ -2798,6 +2858,12 @@ async function undoFrom(dir, rec, deps) {
       complete = false
       notes.push(`${P.root} is left in place, since ${old} is not the old tree again`)
     }
+  }
+
+  // The session folder move copied (the old one was never touched). Only
+  // that one name: the record is root's, but it is checked anyway.
+  if (rec.claudeSessions && rec.claudeSessions === join(P.appHome, '.claude', 'projects', claudeProjectSlug(P.root))) {
+    await step('removing the copied Claude Code sessions', async () => must(await asHavn(['rm', '-rf', '--', rec.claudeSessions], deps), 'rm'))
   }
 
   for (const u of rec.newUnits ?? []) {
