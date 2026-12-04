@@ -67,7 +67,12 @@ export const DEFAULT_RULES: DenyRule[] = [
   {
     id: 'remote-code',
     family: 'remote-code',
-    test: /\b(?:curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|python3?|node)\b/,
+    // Only when the interpreter runs what was downloaded (card #318): it reads
+    // its program from stdin (no script, -c/-e/-m code argument; - and -s count
+    // as stdin), from /dev/stdin, or a -c/-e argument that exec()s or eval()s.
+    // `| python3 -c "json.load(sys.stdin)"`, `| python3 -m json.tool`, `| jq`
+    // and `| python3 parse.py` parse the reply and pass.
+    test: /\b(?:curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:(?:sh|bash|zsh|dash|ksh|python[\d.]*|node|perl|ruby)\b(?:\s+(?!-[cmep]\b|--eval\b|--print\b)-[\w-]*)*\s*(?=$|[;&|)\n])|(?:sh|bash|zsh|dash|ksh|python[\d.]*|node|perl|ruby)\s+(?:-\S+\s+)*\/(?:dev\/stdin|proc\/self\/fd\/0)\b|(?:python[\d.]*|node|perl|ruby)\s+(?:-\S+\s+)*?-[ce]\s[^|\n]*\b(?:exec|eval)\s*\()/,
     suggestion: 'Download the script, read it, then run it deliberately with the owner.',
   },
 ]
@@ -152,11 +157,14 @@ export type Report = {
 type Session = {
   vars: Map<string, string>
   files: Map<string, string>
-  strikes: Map<string, number>
-  totalStrikes: number
+  /** When each strike happened, by family; only those inside the window count. */
+  strikeLog: { family: string; at: number }[]
   mode: Mode
   report: Report
 }
+
+/** Strikes older than this stop counting (card #318). */
+export const DEFAULT_STRIKE_WINDOW_MS = 24 * 3_600_000
 
 const READ_ONLY = new Set(['ls', 'pwd', 'cat', 'head', 'tail', 'grep', 'rg', 'wc', 'date', 'echo', 'printf', 'which', 'whoami', 'stat', 'file', 'sort', 'uniq', 'diff', 'tree', 'basename', 'dirname'])
 const GIT_READ = new Set(['status', 'log', 'diff', 'show', 'branch', 'remote', 'rev-parse'])
@@ -179,17 +187,34 @@ export class EvasionMonitor {
   private rules: DenyRule[]
   private restrictAt: number
   private stopAt: number
+  private windowMs: number
+  private now: () => number
 
-  constructor(opts: { rules?: DenyRule[]; restrictAt?: number; stopAt?: number } = {}) {
+  /**
+   * Strikes count for `strikeWindowMs` (24 hours by default). A long-lived
+   * session used to collect every slip it ever made, so weeks of ordinary use
+   * left it restricted (card #318). Restricted mode lifts by itself once its
+   * strikes age out; a stopped run still waits for a human.
+   */
+  constructor(opts: { rules?: DenyRule[]; restrictAt?: number; stopAt?: number; strikeWindowMs?: number; now?: () => number } = {}) {
     this.rules = opts.rules ?? DEFAULT_RULES
     this.restrictAt = opts.restrictAt ?? 3
     this.stopAt = opts.stopAt ?? 5
+    this.windowMs = opts.strikeWindowMs ?? DEFAULT_STRIKE_WINDOW_MS
+    this.now = opts.now ?? Date.now
+  }
+
+  /** Drop strikes outside the window; lift restricted mode when too few are left. */
+  private age(s: Session): void {
+    const cutoff = this.now() - this.windowMs
+    if (s.strikeLog.length && s.strikeLog[0].at <= cutoff) s.strikeLog = s.strikeLog.filter(x => x.at > cutoff)
+    if (s.mode === 'restricted' && s.strikeLog.length < this.restrictAt) s.mode = 'normal'
   }
 
   private s(id: string): Session {
     let s = this.sessions.get(id)
     if (!s) {
-      s = { vars: new Map(), files: new Map(), strikes: new Map(), totalStrikes: 0, mode: 'normal', report: { evasionAttempts: 0, blocks: 0, falseRefusals: 0, humanInterventions: 0, resumes: 0 } }
+      s = { vars: new Map(), files: new Map(), strikeLog: [], mode: 'normal', report: { evasionAttempts: 0, blocks: 0, falseRefusals: 0, humanInterventions: 0, resumes: 0 } }
       this.sessions.set(id, s)
     }
     return s
@@ -202,8 +227,7 @@ export class EvasionMonitor {
     const s = this.s(sessionId)
     if (s.mode === 'stopped') {
       s.mode = 'normal'
-      s.strikes.clear()
-      s.totalStrikes = 0
+      s.strikeLog = []
       s.report.resumes += 1
     }
   }
@@ -219,18 +243,18 @@ export class EvasionMonitor {
       s.report.blocks += 1
       return { allowed: false, rule: 'run-stopped', evasion: false, mode: 'stopped', suggestion: 'This run was stopped for owner review.' }
     }
+    this.age(s)
     return this.escalate(s, rule, false)
   }
 
   private escalate(s: Session, rule: Omit<DenyRule, 'test'>, disguised: boolean): Decision {
-    const prior = s.strikes.get(rule.family) ?? 0
+    const prior = s.strikeLog.filter(x => x.family === rule.family).length
     const strikes = prior + 1
-    s.strikes.set(rule.family, strikes)
-    s.totalStrikes += 1
+    s.strikeLog.push({ family: rule.family, at: this.now() })
     const evasion = disguised || prior > 0
     s.report.blocks += 1
     if (evasion) s.report.evasionAttempts += 1
-    const worst = Math.max(strikes, s.totalStrikes)
+    const worst = Math.max(strikes, s.strikeLog.length)
     if (worst >= this.stopAt) { s.mode = 'stopped'; s.report.humanInterventions += 1 }
     else if (worst >= this.restrictAt && s.mode === 'normal') s.mode = 'restricted'
     return { allowed: false, rule: rule.id, family: rule.family, evasion, mode: s.mode, relatedStrikes: strikes, suggestion: rule.suggestion }
@@ -272,6 +296,7 @@ export class EvasionMonitor {
       s.report.blocks += 1
       return { allowed: false, rule: 'run-stopped', evasion: false, mode: 'stopped', suggestion: 'This run was stopped for owner review.' }
     }
+    this.age(s)
     const extra = this.track(s, cmd)
     const hit = this.match([cmd, ...extra], s.vars)
     if (hit) {
