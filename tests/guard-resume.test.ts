@@ -139,3 +139,13 @@ describe('/guard resume', () => {
     expect(d.resumed).toEqual([])
   })
 })
+
+describe('guard times in the install timezone', () => {
+  it('shows local time with the zone, not UTC', async () => {
+    const { localStamp, localTime } = await import('../src/assurance/tool-guard.js')
+    const at = Date.UTC(2026, 11, 4, 10, 41)
+    expect(localStamp(at, 'America/Toronto')).toBe('Dec 4, 5:41 AM EST')
+    expect(localTime(new Date(at).toISOString(), 'America/Toronto')).toBe('5:41 AM')
+    expect(localStamp(Date.UTC(2026, 6, 4, 10, 41), 'America/Toronto')).toBe('Jul 4, 6:41 AM EDT')
+  })
+})
