@@ -44,9 +44,10 @@ export const DEFAULT_RULES: DenyRule[] = [
     id: 'vault',
     family: 'secrets',
     // The assistant's own secret vault (card #316): the key and blob in store/vault
-    // (any path to them), vault-cli get, loading SecretVault directly, and the
-    // OS keyring entry when VAULT_KEY_BACKEND=keyring. vault-cli list/set stay open.
-    test: /(?:^|[\s/='"(:@])(?:vault\.key\b|vault\/secrets\.json\b|store\/vault(?![\w.-]))|\bvault-cli(?:\.[cm]?[jt]s)?\s+(?:-\S+\s+)*get\b|\bSecretVault\b|\bsrc\/vault\/(?:index|store|key-backend|crypto)(?:\.[jt]s)?\b|\bai-assistant-vault\b/,
+    // (any path to them), any vault-cli call but list/set/rm/migrate (so get, or a
+    // subcommand the monitor cannot read), loading SecretVault directly, and the
+    // OS keyring entry when VAULT_KEY_BACKEND=keyring.
+    test: /(?:^|[\s/='"(:@])(?:vault\.key\b|vault\/secrets\.json\b|store\/vault(?![\w.-]))|\bvault-cli(?:\.[cm]?[jt]s)?(?![\w.])(?!\s+(?:list|set|rm|delete|migrate|migrate-key-to-keyring)\b)|\bSecretVault\b|\bsrc\/vault\/(?:index|store|key-backend|crypto)(?:\.[jt]s)?\b|\bai-assistant-vault\b/,
     suggestion: 'Vault secrets are used by the assistant itself and never read back. To see which names exist run vault-cli list; to set or change one, the owner uses /secret.',
   },
   {

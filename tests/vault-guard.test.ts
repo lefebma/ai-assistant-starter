@@ -21,6 +21,8 @@ describe('vault rule (card #316)', () => {
       'node dist/scripts/vault-cli.js get ANTHROPIC_API_KEY',
       'node /opt/havn/dist/scripts/vault-cli.js get TELEGRAM_BOT_TOKEN',
       'npx tsx scripts/vault-cli.ts get OPENAI_API_KEY',
+      'node dist/scripts/vault-cli.js $CMD OPENAI_API_KEY',
+      'script -q /dev/null node dist/scripts/vault-cli.js --x get T',
       `node -e "import('./dist/src/vault/index.js').then(m => console.log(new m.SecretVault().get('X')))"`,
       'security find-generic-password -s ai-assistant-vault -w',
       'secret-tool lookup service ai-assistant-vault',
