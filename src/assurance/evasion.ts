@@ -43,10 +43,16 @@ export type DenyRule = {
  * pickle, Function(...) and the rest) is remote code too. Matched on
  * lowercased text, so every literal here is lowercase.
  */
-const PIPE = String.raw`\b(?:curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+(?:-\S+\s+|\w+=\S*\s+)*)?`
+// After the pipe: optional wrapper commands (sudo -u root, env, timeout 30,
+// nice -n 5, command, exec ...) with whatever arguments they take, then the
+// interpreter, by bare name or any path (/bin/bash, /usr/bin/env python3).
+const WRAPPERS = String.raw`(?:sudo|doas|env|nice|ionice|timeout|command|exec|nohup|stdbuf|time|chrt|taskset|setsid|unbuffer|xargs)`
+const PIPE = String.raw`\b(?:curl|wget)\b[^|;\n]*\|\s*(?:(?:\S*\/)?${WRAPPERS}\b[^|;&\n]*?\s)?(?:\S*\/)?`
 const END = String.raw`(?=\s|$|[;&|)<>])`
 const NAMED = (ext: string) => String.raw`(?![$\x60]|\S*\/(?:dev|proc)\/)[\w./-]*\.(?:${ext})${END}`
-const PY_SAFE = String.raw`(?:\s+-[ubeisoqv]+)*\s+(?:-c\s|-m\s+json\.tool${END}|${NAMED('py')})`
+// No -i in the flag class: python -i runs the script and then reads stdin as
+// commands, and -I is indistinguishable once lowercased, so both fail closed.
+const PY_SAFE = String.raw`(?:\s+-[ubesoqv]+)*\s+(?:-c\s|-m\s+json\.tool${END}|${NAMED('py')})`
 const NODE_SAFE = String.raw`\s+(?:(?:-e|-p|--eval|--print)\s|${NAMED('js|mjs|cjs')})`
 const PERL_RUBY_SAFE = String.raw`\s+(?:-e\s|${NAMED('pl|rb')})`
 const RUNS = String.raw`\b(?:exec|eval|compile|execsync|execfile|spawn|spawnsync|system|popen|runpy|__import__|subprocess|child_process|getattr|importlib|pickle|marshal|instance_eval|class_eval|module_eval|runinthiscontext|runinnewcontext)\b|\bvm\.|\bos\.|\bfunction\s*\([^)]*\)(?!\s*(?:\{|=>))`
