@@ -51,6 +51,10 @@ machine you can snapshot, rebuild, and reach without touching their hardware.
   shows only real catches, then set `enforce` and restart. It checks command
   text, so it is a strong second line, not a sandbox: the first line is still
   that nothing secret is reachable that doesn't need to be.
+  Its rules cover `.env`, ssh and cloud keys, and the assistant's own vault
+  (`store/vault`, `vault-cli get`, the keyring entry; card #316). The vault
+  key is still a file `havn` can read, because the bot and its tools run as
+  the same user, so `enforce` matters on hosted boxes.
 - **No GitHub credential on the box.** A new box downloads the latest
   release of the public repo, anonymously, and checks its sha256. There is no
   deploy token any more, and no private-fork install: the generator refuses
