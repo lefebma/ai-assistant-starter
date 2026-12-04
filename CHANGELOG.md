@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.97.1 - 2026-12-04
+
+- **Fixed: a web chat reply cut off by a restart no longer disappears without a word.** When the assistant restarted in the middle of a reply (an update, a crash, the box rebooting), the message stayed in the chat with no answer under it and nothing saying why, so it looked ignored. Now the reply ends with "Interrupted: the assistant restarted before this reply finished. Send the message again.", keeping whatever it had written so far. If the restart was too abrupt to write anything, the note appears the next time the chat is opened. Stopping a reply yourself still shows "Stopped." as before.
+
 ## 1.97.0 - 2026-12-04
 
 - **New: `/guard resume` lets the owner release a chat the tool guard has held (card #318).** In enforce mode a chat that keeps hitting the guard is limited to read-only commands (three strikes in 24 hours) or stopped (five). Until now a stopped chat had no way out short of starting a new chat or restarting the assistant.

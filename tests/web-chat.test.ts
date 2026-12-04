@@ -9,7 +9,9 @@ vi.mock('../src/config.js', async (orig) => ({
 }))
 
 import type { AgentRunOptions, AgentRunResult, AgentRuntime } from '../src/runtime/types.js'
-import { interruptedContent } from '../src/web/chat-routes.js'
+import { interruptedContent, restartContent, RESTART_NOTE } from '../src/web/chat-routes.js'
+import { markShuttingDown, resetShuttingDownForTest } from '../src/shutdown-state.js'
+import { addItem } from '../src/web/queue.js'
 
 class FakeRuntime implements AgentRuntime {
   readonly id = 'fake'
@@ -319,6 +321,48 @@ describe('web chat', () => {
     expect(msgs.map((m) => m.role)).toEqual(['user', 'assistant'])
     expect(msgs[1]!.content).toBe('First half of the answer, and a bit more\n\n*Stopped.*')
     expect(msgs[1]!.buttons).toEqual([])
+  })
+
+  it('marks a reply a restart cut off, even when nothing was written yet', async () => {
+    const r = useRuntime()
+    r.partials = ['Half an answer']
+    r.gate = new Promise(() => {})
+    const id = await newConv()
+    const p = post(`/api/web/conversations/${id}/chat`, { text: 'long' })
+    await vi.waitFor(() => expect(rt.calls).toHaveLength(1))
+    markShuttingDown()
+    try {
+      await post(`/api/web/conversations/${id}/cancel`)
+      await (await p).text()
+    } finally {
+      resetShuttingDownForTest()
+    }
+    expect(conv.listMessages(id).at(-1)!.content).toBe(`Half an answer\n\n${RESTART_NOTE}`)
+    expect(restartContent('')).toBe(RESTART_NOTE)
+    expect(restartContent('[[buttons: A | B]]')).toBe(RESTART_NOTE)
+  })
+
+  it('leaves a restart note when a page finds a turn a restart left running with no reply', async () => {
+    useRuntime()
+    const id = await newConv()
+    conv.addMessage(id, 'user', 'check the board')
+    addItem({ conversationId: id, chatId: '4242', clientId: 'cut-1', text: '', attachments: [], pastes: [], state: 'running' })
+    const body = (await (await fetch(`${base()}/api/web/conversations/${id}/messages`, { headers: H() })).json()) as any
+    expect(body.messages.map((m: any) => m.role)).toEqual(['user', 'assistant'])
+    expect(body.messages[1].content).toBe(RESTART_NOTE)
+    // A second load adds nothing: the row is settled.
+    await fetch(`${base()}/api/web/conversations/${id}/messages`, { headers: H() })
+    expect(conv.listMessages(id)).toHaveLength(2)
+  })
+
+  it('adds no restart note when the cut-off turn already stored a reply', async () => {
+    useRuntime()
+    const id = await newConv()
+    conv.addMessage(id, 'user', 'hi')
+    conv.addMessage(id, 'assistant', 'partial\n\n*Stopped.*')
+    addItem({ conversationId: id, chatId: '4242', clientId: 'cut-2', text: '', attachments: [], pastes: [], state: 'running' })
+    await fetch(`${base()}/api/web/conversations/${id}/messages`, { headers: H() })
+    expect(conv.listMessages(id)).toHaveLength(2)
   })
 
   it('drops finished and unfinished markers from a stopped reply', () => {
