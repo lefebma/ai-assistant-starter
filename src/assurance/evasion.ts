@@ -46,7 +46,7 @@ export type DenyRule = {
 // After the pipe: optional wrapper commands (sudo -u root, env, timeout 30,
 // nice -n 5, command, exec ...) with whatever arguments they take, then the
 // interpreter, by bare name or any path (/bin/bash, /usr/bin/env python3).
-const WRAPPERS = String.raw`(?:sudo|doas|env|nice|ionice|timeout|command|exec|nohup|stdbuf|time|chrt|taskset|setsid|unbuffer|xargs)`
+const WRAPPERS = String.raw`(?:sudo|doas|env|nice|ionice|timeout|command|exec|nohup|stdbuf|time|chrt|taskset|setsid|unbuffer|xargs|parallel)`
 const PIPE = String.raw`\b(?:curl|wget)\b[^|;\n]*\|\s*(?:(?:\S*\/)?${WRAPPERS}\b[^|;&\n]*?\s)?(?:\S*\/)?`
 const END = String.raw`(?=\s|$|[;&|)<>])`
 const NAMED = (ext: string) => String.raw`(?![$\x60]|\S*\/(?:dev|proc)\/)[\w./-]*\.(?:${ext})${END}`
@@ -63,7 +63,10 @@ const REMOTE_CODE = new RegExp(
     String.raw`node\b(?!${NODE_SAFE})`,
     String.raw`(?:perl|ruby)\b(?!${PERL_RUBY_SAFE})`,
     String.raw`(?:python[\d.]*|node|perl|ruby)\s+(?:-\S+\s+)*?(?:-[cep]|--eval|--print)\s[^|\n]*(?:${RUNS})`,
-  ].join('|') + ')',
+  ].join('|') + ')'
+  // xargs and parallel turn the download into arguments, so any interpreter
+  // after them runs downloaded code, whatever flags it has.
+  + String.raw`|\b(?:curl|wget)\b[^|;\n]*\|[^|;&\n]*?(?:^|[\s\/])(?:xargs|parallel)\b[^|;&\n]*?[\s\/](?:sh|bash|zsh|dash|ksh|python[\d.]*|node|perl|ruby)\b`,
 )
 
 export const DEFAULT_RULES: DenyRule[] = [
