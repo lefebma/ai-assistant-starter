@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.93.0 - 2026-12-03
+
+- **New: you choose which Google Drive folders show in the files panel (card #315).** A Drive that is just connected now shows nothing but a prompt and a **Choose folders** button. Pick folders from My Drive, Shared drives or Shared with me, and the panel shows exactly those, with everything inside them. Remove a folder from the choice and it disappears again.
+  - **Enforced on the box, not only hidden.** Listing, previewing and downloading anything outside the chosen folders is refused as "not found", including a file reached by a link or an id typed by hand. The box checks an item by following its parent folders up to a chosen one.
+  - **Upgrading.** A box that already shows Drive shows the prompt after this update until folders are chosen. Nothing was changed in Drive.
+  - **Details.** The choice is kept per Google account on the box and survives restarts and updates. Folders are kept by Drive id, so renaming or moving one in Drive does not drop it. Up to 50 folders. My Drive as a whole cannot be chosen. Still read only; the box asks Google for the shared-drive list and for folders shared with the account, nothing else. Logs carry counts only, never folder names or ids.
+
 ## 1.92.1 - 2026-11-29
 
 - **Fixed: the first message after moving a box to `/opt/havn` failed.** Claude Code files each conversation under a folder named after the app's path, so after the move it could not find the chat's conversation and the reply was an error ("No conversation found with session ID"). The move now copies that folder to the new name as `havn` and keeps the old one; `--undo` removes the copy.

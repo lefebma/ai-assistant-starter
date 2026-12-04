@@ -77,6 +77,7 @@ const MAX_IN_FLIGHT = 2
 const TMP_MAX_AGE_MS = 10 * 60_000
 const ACCOUNTS_CACHE_MS = 5 * 60_000
 const FIELDS = 'id,name,mimeType,size,modifiedTime,trashed'
+const PARENT_FIELDS = 'id,parents'
 
 // ---------- Running gog ----------
 
@@ -201,7 +202,7 @@ async function authFor(account: string, deps: DriveDeps): Promise<{ env: Record<
 // ---------- Calls ----------
 
 /** Stdout for a good run, or null for exit 3 (gog: empty results) on `ls`, which is an empty folder. */
-async function gog(command: 'ls' | 'get' | 'download', flags: string[], positional: string | null, account: string, deps: DriveDeps): Promise<string | null> {
+async function gog(command: 'ls' | 'get' | 'download' | 'drives' | 'search', flags: string[], positional: string | null, account: string, deps: DriveDeps): Promise<string | null> {
   const auth = await authFor(account, deps)
   // Flags first, then `--` and the id, so an id can never be taken for a flag.
   const full = ['drive', command, '--json', ...flags, '--readonly', '--enable-commands-exact', `drive.${command}`, ...auth.args, ...(positional ? ['--', positional] : [])]
@@ -261,7 +262,7 @@ export async function listFolder(
   if (!DRIVE_ID.test(folderId)) throw new DriveFailure('not_found')
   if (pageToken !== undefined && !PAGE_TOKEN.test(pageToken)) throw new DriveFailure('not_found')
   const args = [
-    `--parent=${folderId}`, '--max', String(PAGE_SIZE), '--no-all-drives',
+    `--parent=${folderId}`, '--max', String(PAGE_SIZE), '--all-drives',
     '--fields', `files(${FIELDS}),nextPageToken`,
     ...(pageToken !== undefined ? [`--page=${pageToken}`] : []),
   ]
@@ -354,4 +355,65 @@ export async function fetchFile(
     mimeType: exported ? 'application/pdf' : meta.mimeType || 'application/octet-stream',
     cleanup: removeAll,
   }
+}
+
+
+// ---------- Folder choice (card #315): browsing, parents ----------
+
+/** The virtual roots of the folder picker. They are not Drive ids. */
+export const PICKER_SHARED_DRIVES = '_drives'
+export const PICKER_SHARED_WITH_ME = '_shared'
+
+const SHARED_WITH_ME_QUERY = `sharedWithMe = true and trashed = false and mimeType = '${FOLDER_MIME}'`
+
+function rowsOf(data: unknown, key: string): unknown[] {
+  if (Array.isArray(data)) return data
+  return isObj(data) && Array.isArray(data[key]) ? (data[key] as unknown[]) : []
+}
+
+function nextOf(data: unknown): string | null {
+  return isObj(data) && typeof data['nextPageToken'] === 'string' && data['nextPageToken'] ? data['nextPageToken'] : null
+}
+
+/** The shared drives this account can open, as folder rows (a shared drive's id is its root folder's id). */
+export async function listSharedDrives(account: string, pageToken?: string, deps: DriveDeps = defaultDeps()): Promise<{ entries: DriveEntry[]; nextPage: string | null }> {
+  if (pageToken !== undefined && !PAGE_TOKEN.test(pageToken)) throw new DriveFailure('not_found')
+  const out = await gog('drives', ['--max', String(PAGE_SIZE), ...(pageToken !== undefined ? [`--page=${pageToken}`] : [])], null, account, deps)
+  if (out === null) return { entries: [], nextPage: null }
+  const data = parseJson(out)
+  const entries: DriveEntry[] = []
+  for (const row of rowsOf(data, 'drives')) {
+    if (!isObj(row) || typeof row['id'] !== 'string' || !DRIVE_ID.test(row['id'])) continue
+    entries.push({ id: row['id'], name: typeof row['name'] === 'string' ? row['name'] : row['id'], isDir: true, mimeType: FOLDER_MIME })
+  }
+  entries.sort(byFoldersThenName)
+  logger.info({ event: 'drive shared drives', entries: entries.length, ok: true })
+  return { entries, nextPage: nextOf(data) }
+}
+
+/** Folders other people shared with this account. */
+export async function listSharedWithMe(account: string, pageToken?: string, deps: DriveDeps = defaultDeps()): Promise<{ entries: DriveEntry[]; nextPage: string | null }> {
+  if (pageToken !== undefined && !PAGE_TOKEN.test(pageToken)) throw new DriveFailure('not_found')
+  const args = ['--raw-query', '--max', String(PAGE_SIZE), '--all-drives', ...(pageToken !== undefined ? [`--page=${pageToken}`] : [])]
+  const out = await gog('search', args, SHARED_WITH_ME_QUERY, account, deps)
+  if (out === null) return { entries: [], nextPage: null }
+  const data = parseJson(out)
+  const entries = rowsOf(data, 'files').map(toEntry).filter((e): e is DriveEntry => e !== null && e.isDir).sort(byFoldersThenName)
+  logger.info({ event: 'drive shared with me', entries: entries.length, ok: true })
+  return { entries, nextPage: nextOf(data) }
+}
+
+/** Folders only, for the picker: the sub-folders of one folder. */
+export async function listSubfolders(account: string, folderId: string, pageToken?: string, deps: DriveDeps = defaultDeps()): Promise<{ entries: DriveEntry[]; nextPage: string | null }> {
+  const r = await listFolder(account, folderId, pageToken, deps)
+  return { entries: r.entries.filter((e) => e.isDir), nextPage: r.nextPage }
+}
+
+/** The parent folder ids of one item (empty for a root, or for something shared with no visible parent). */
+export async function getParents(account: string, id: string, deps: DriveDeps = defaultDeps()): Promise<string[]> {
+  if (!DRIVE_ID.test(id)) throw new DriveFailure('not_found')
+  const data = parseJson((await gog('get', ['--fields', PARENT_FIELDS], id, account, deps)) ?? '')
+  const row = isObj(data) && isObj(data['file']) ? data['file'] : data
+  const parents = isObj(row) && Array.isArray(row['parents']) ? row['parents'] : []
+  return parents.filter((p): p is string => typeof p === 'string' && DRIVE_ID.test(p))
 }

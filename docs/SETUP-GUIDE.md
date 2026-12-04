@@ -289,6 +289,9 @@ gog auth add <your Gmail address> --services gmail,calendar,drive --drive-scope 
 It adds read-only Drive for the files panel. On a self-installed assistant,
 this sign-in also lets the assistant's own Google tool read Drive.
 
+The files panel shows only the Drive folders you choose: open the panel, pick
+Google Drive, and press **Choose folders**. Until you choose some, it shows none.
+
 **4. Grant permissions** in the browser when prompted
 
 **5. Test:** `gog gmail search "newer_than:1d" --account primary@gmail.com`

@@ -19,7 +19,21 @@ const FETCHED = new Set(['image', 'pdf', 'text', 'markdown'])
 /** The largest Drive file the panel previews or downloads (the server's cap too). */
 export const MAX_PREVIEW_BYTES = 25 * 1024 * 1024
 
+/** Card #315: the most folders one account can show (the server's cap too). */
+export const MAX_FOLDERS = 50
+/** The picker's top-level places that are not folders you can choose themselves. */
+export const PICKER_SHARED_DRIVES = '_drives'
+export const PICKER_SHARED_WITH_ME = '_shared'
+export const PICKER_ROOTS = [
+  { id: 'root', name: 'My Drive' },
+  { id: PICKER_SHARED_DRIVES, name: 'Shared drives' },
+  { id: PICKER_SHARED_WITH_ME, name: 'Shared with me' },
+]
+export const PROMPT_TEXT = 'Choose which Google Drive folders to show here. Only the folders you pick, and what is inside them, will be visible.'
+
 const ERRORS = {
+  not_a_folder: 'That is not a folder.',
+  bad_request: 'That choice could not be saved.',
   unavailable: 'Google Drive is not available right now. Try again in a minute.',
   too_large: 'This file is too large to preview here. Open it in Google Drive.',
   not_found: 'This file is no longer in Google Drive.',
@@ -129,4 +143,40 @@ export function previewBlobType(kind, contentType) {
 /** The sign-in link to open, only when it is https; null for anything else. */
 export function safeSignInUrl(url) {
   return typeof url === 'string' && /^https:\/\//.test(url) ? url : null
+}
+
+export function foldersUrl(account) {
+  return '/api/web/sources/drive/folders?account=' + encodeURIComponent(account)
+}
+
+export function browseUrl(account, parent, page) {
+  let url = '/api/web/sources/drive/browse?account=' + encodeURIComponent(account) + '&parent=' + encodeURIComponent(parent || 'root')
+  if (page) url += '&page=' + encodeURIComponent(page)
+  return url
+}
+
+/** Whether a folder is one the picker lets you tick (the top-level places and My Drive itself are not). */
+export function isChoosable(id) {
+  return typeof id === 'string' && id !== '' && id !== 'root' && id !== PICKER_SHARED_DRIVES && id !== PICKER_SHARED_WITH_ME
+}
+
+/** The choice with this folder added, or taken out when it is already in. Unchanged past the cap. */
+export function toggleChoice(chosen, folder) {
+  const list = Array.isArray(chosen) ? chosen : []
+  if (list.some((f) => f.id === folder.id)) return list.filter((f) => f.id !== folder.id)
+  if (!isChoosable(folder.id) || list.length >= MAX_FOLDERS) return list
+  return [...list, { id: folder.id, name: String(folder.name || folder.id) }]
+}
+
+/** Whether two choices hold the same folders (order aside). */
+export function sameChoice(a, b) {
+  const x = new Set((a || []).map((f) => f.id))
+  const y = new Set((b || []).map((f) => f.id))
+  return x.size === y.size && [...x].every((id) => y.has(id))
+}
+
+/** "3 folders chosen" and friends. */
+export function choiceSummary(chosen) {
+  const n = Array.isArray(chosen) ? chosen.length : 0
+  return n === 0 ? 'No folders chosen' : n === 1 ? '1 folder chosen' : n + ' folders chosen'
 }

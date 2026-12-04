@@ -47,22 +47,36 @@ let port = 0
 let server: typeof import('../src/http-server.js')
 let routes: typeof import('../src/web/source-routes.js')
 let logger: typeof import('../src/logger.js').logger
+let setScope: typeof import('../src/web/drive-scope.js').setScope
+let getScope: typeof import('../src/web/drive-scope.js').getScope
+let forget: typeof import('../src/web/drive-scope.js').forget
 const cookies: Record<string, string> = {}
 const TMP = mkdtempSync(join(tmpdir(), 'web-src-drive-'))
 
 const GOOGLE_DOC = { id: 'abc', name: 'Doc', mimeType: 'application/vnd.google-apps.document', modifiedTime: '2026-11-01T00:00:00Z' }
-let behaviour: { code: number; getRow: Record<string, unknown>; ls: unknown; payload: Buffer } = fresh()
+let behaviour: { code: number; getRow: Record<string, unknown>; ls: unknown; payload: Buffer; parents: Record<string, string[]>; drives: unknown; search: unknown; calls: string[][] } = fresh()
 function fresh() {
-  return { code: 0, getRow: GOOGLE_DOC as Record<string, unknown>, ls: { files: [GOOGLE_DOC], nextPageToken: 'tok2' } as unknown, payload: Buffer.from('%PDF-fake') }
+  return {
+    code: 0, getRow: GOOGLE_DOC as Record<string, unknown>, ls: { files: [GOOGLE_DOC], nextPageToken: 'tok2' } as unknown, payload: Buffer.from('%PDF-fake'),
+    // id -> parent ids, answered for a `get` that asks for `parents` (the scope walk).
+    parents: {} as Record<string, string[]>, drives: { drives: [] } as unknown, search: { files: [] } as unknown, calls: [] as string[][],
+  }
 }
 
 function makeDeps(over: Partial<DriveDeps> = {}): DriveDeps {
   return {
     async run(args) {
+      behaviour.calls.push(args)
       if (behaviour.code !== 0) return { code: behaviour.code, stdout: '' }
       const cmd = args[1]
       if (cmd === 'ls') return { code: 0, stdout: JSON.stringify(behaviour.ls) }
-      if (cmd === 'get') return { code: 0, stdout: JSON.stringify(behaviour.getRow) }
+      if (cmd === 'drives') return { code: 0, stdout: JSON.stringify(behaviour.drives) }
+      if (cmd === 'search') return { code: 0, stdout: JSON.stringify(behaviour.search) }
+      if (cmd === 'get') {
+        const id = args[args.length - 1]!
+        if (args.includes('id,parents')) return id in behaviour.parents ? { code: 0, stdout: JSON.stringify({ id, parents: behaviour.parents[id] }) } : { code: 5, stdout: '' }
+        return { code: 0, stdout: JSON.stringify(behaviour.getRow) }
+      }
       const out = args[args.indexOf('--out') + 1]!
       writeFileSync(out, behaviour.payload)
       return { code: 0, stdout: '{}' }
@@ -82,6 +96,8 @@ beforeAll(async () => {
   db.initDatabase()
   db.addAuthorizedChat('777', 'second person', '4242')
   const sessions = await import('../src/web/sessions.js')
+  ;({ setScope, getScope, forget } = await import('../src/web/drive-scope.js'))
+  chooseDefaults()
   server = await import('../src/http-server.js')
   routes = await import('../src/web/source-routes.js')
   logger = (await import('../src/logger.js')).logger
@@ -108,7 +124,13 @@ afterAll(async () => {
   await server.stopHttpServer()
 })
 
+// The owner has chosen these folders (ids the older tests use), so the panel is not empty.
+function chooseDefaults() {
+  setScope('m@x.com', [{ id: 'abc', name: 'Docs' }, { id: 'f1', name: 'Dir' }])
+}
+
 afterEach(() => {
+  chooseDefaults()
   behaviour = fresh()
   h.flow.current = null
   routes.setDriveDepsForTests(makeDeps())
@@ -148,8 +170,8 @@ describe('sources', () => {
     expect(body).toEqual({
       sources: [
         { id: 'local', name: 'Havn files' },
-        { id: 'drive:m@x.com', name: 'Google Drive', account: 'm@x.com', state: 'ok' },
-        { id: 'drive:old@x.com', name: 'Google Drive', account: 'old@x.com', state: 'reconnect' },
+        { id: 'drive:m@x.com', name: 'Google Drive', account: 'm@x.com', state: 'ok', folders: 2 },
+        { id: 'drive:old@x.com', name: 'Google Drive', account: 'old@x.com', state: 'reconnect', folders: 0 },
       ],
       canConnectDrive: true,
       connect: 'relay',
@@ -169,7 +191,7 @@ describe('sources', () => {
 describe('list', () => {
   it('lists a folder with a kind on every entry', async () => {
     behaviour.ls = { files: [GOOGLE_DOC, { id: 'f1', name: 'Dir', mimeType: 'application/vnd.google-apps.folder' }], nextPageToken: 'tok2' }
-    const r = await get('/api/web/sources/drive/list?account=m@x.com', '4242')
+    const r = await get('/api/web/sources/drive/list?account=m@x.com&folder=f1', '4242')
     expect(r.status).toBe(200)
     const body = (await r.json()) as { entries: { id: string; kind: string; isDir: boolean }[]; nextPage: string | null }
     expect(body.nextPage).toBe('tok2')
@@ -192,7 +214,7 @@ describe('failures', () => {
     if (code === 'unavailable') behaviour.code = 1
     if (code === 'not_connected') account = 'nobody@x.com'
     if (code === 'too_large') behaviour.getRow = { id: 'abc', name: 'Big', mimeType: 'video/mp4', size: String(26 * 1024 * 1024) }
-    for (const p of [`/api/web/sources/drive/raw?account=${account}&id=abc`, `/api/web/sources/drive/list?account=${account}`]) {
+    for (const p of [`/api/web/sources/drive/raw?account=${account}&id=abc`, `/api/web/sources/drive/list?account=${account}&folder=f1`]) {
       if (code === 'too_large' && p.includes('/list')) continue
       const r = await get(p, '4242')
       expect(r.status).toBe(status)
@@ -322,5 +344,134 @@ describe('logging', () => {
     expect(text).toContain('drive sources failed')
     expect(text).not.toContain('m@x.com')
     expect(text).not.toContain('boom')
+  })
+})
+
+describe('chosen folders (card #315)', () => {
+  const FOLDER = 'application/vnd.google-apps.folder'
+  const listOf = (account = 'm@x.com', folder = '') => get(`/api/web/sources/drive/list?account=${account}${folder ? `&folder=${folder}` : ''}`, '4242')
+  const save = (folders: unknown, chat = '4242', account = 'm@x.com') =>
+    fetch(base() + '/api/web/sources/drive/folders', {
+      method: 'POST', headers: { Cookie: cookies[chat]!, 'Content-Type': 'application/json' }, body: JSON.stringify({ account, folders }),
+    })
+
+  it('nothing chosen shows nothing and says to choose, without asking Drive', async () => {
+    setScope('m@x.com', [])
+    const r = await listOf()
+    expect(r.status).toBe(200)
+    expect(await r.json()).toEqual({ entries: [], nextPage: null, needsSelection: true })
+    expect(behaviour.calls).toEqual([])
+  })
+
+  it('the top level is exactly the chosen folders, with no call to Drive', async () => {
+    const body = (await (await listOf()).json()) as { entries: { id: string; name: string; isDir: boolean }[]; needsSelection: boolean }
+    expect(body.needsSelection).toBe(false)
+    expect(body.entries.map((e) => [e.id, e.name, e.isDir])).toEqual([['abc', 'Docs', true], ['f1', 'Dir', true]])
+    expect(behaviour.calls).toEqual([])
+  })
+
+  it('lists inside a chosen folder, and what it shows is then reachable without more lookups', async () => {
+    behaviour.ls = { files: [{ id: 'sub1', name: 'Sub', mimeType: FOLDER }, GOOGLE_DOC] }
+    expect((await listOf('m@x.com', 'f1')).status).toBe(200)
+    behaviour.calls = []
+    behaviour.ls = { files: [] }
+    expect((await listOf('m@x.com', 'sub1')).status).toBe(200)
+    expect(behaviour.calls.filter((c) => c[1] === 'get')).toEqual([])
+  })
+
+  it('refuses a folder outside the choice, and one whose parents never reach it', async () => {
+    forget('m@x.com')
+    behaviour.parents = { out1: ['out2'], out2: ['rootid'], rootid: [] }
+    const r = await listOf('m@x.com', 'out1')
+    expect(r.status).toBe(404)
+    expect(await r.json()).toEqual({ error: 'not_found' })
+    expect(behaviour.calls.some((c) => c[1] === 'ls')).toBe(false)
+  })
+
+  it('lists a folder found under a chosen one by walking its parents', async () => {
+    forget('m@x.com')
+    behaviour.parents = { deep: ['mid'], mid: ['f1'] }
+    behaviour.ls = { files: [] }
+    expect((await listOf('m@x.com', 'deep')).status).toBe(200)
+  })
+
+  it('refuses My Drive itself as a folder to list', async () => {
+    expect((await listOf('m@x.com', 'root')).status).toBe(404)
+  })
+
+  it('refuses a download of a file outside the choice, and serves one inside', async () => {
+    forget('m@x.com')
+    behaviour.parents = { stray: ['elsewhere'], elsewhere: [], inside: ['f1'] }
+    const out = await get('/api/web/sources/drive/raw?account=m@x.com&id=stray', '4242')
+    expect(out.status).toBe(404)
+    expect(behaviour.calls.some((c) => c[1] === 'download')).toBe(false)
+    behaviour.getRow = { id: 'inside', name: 'Doc', mimeType: 'application/vnd.google-apps.document' }
+    expect((await get('/api/web/sources/drive/raw?account=m@x.com&id=inside', '4242')).status).toBe(200)
+  })
+
+  it('changing the choice takes effect at once for what was remembered', async () => {
+    behaviour.ls = { files: [{ id: 'sub1', name: 'Sub', mimeType: FOLDER }] }
+    await listOf('m@x.com', 'f1')
+    expect((await save([{ id: 'abc', name: 'Docs' }])).status).toBe(200)
+    behaviour.parents = { sub1: ['f1'], f1: [] }
+    expect((await listOf('m@x.com', 'sub1')).status).toBe(404)
+  })
+
+  it('a second chat cannot read or change the choice', async () => {
+    expect((await get('/api/web/sources/drive/folders?account=m@x.com', '777')).status).toBe(404)
+    expect((await save([{ id: 'x1', name: 'X' }], '777')).status).toBe(404)
+    expect(getScope('m@x.com').map((f) => f.id)).toEqual(['abc', 'f1'])
+  })
+
+  it('saves a choice after checking each new id is a folder', async () => {
+    behaviour.getRow = { id: 'new1', name: 'Clients', mimeType: FOLDER }
+    const r = await save([{ id: 'f1', name: 'Dir' }, { id: 'new1', name: 'Clients' }])
+    expect(r.status).toBe(200)
+    expect(getScope('m@x.com').map((f) => f.id)).toEqual(['f1', 'new1'])
+    // Only the new id was looked up.
+    expect(behaviour.calls.filter((c) => c[1] === 'get')).toHaveLength(1)
+    expect((await (await get('/api/web/sources/drive/folders?account=m@x.com', '4242')).json())).toEqual({ folders: [{ id: 'f1', name: 'Dir' }, { id: 'new1', name: 'Clients' }] })
+  })
+
+  it('refuses a file, My Drive itself, a bad id, and an unknown account', async () => {
+    behaviour.getRow = { id: 'file1', name: 'Doc', mimeType: 'application/pdf' }
+    expect((await save([{ id: 'file1', name: 'Doc' }])).status).toBe(400)
+    expect((await save([{ id: 'root', name: 'My Drive' }])).status).toBe(400)
+    expect((await save([{ id: '-rf', name: 'x' }])).status).toBe(400)
+    expect((await save('nope')).status).toBe(400)
+    expect((await save([{ id: 'f1', name: 'Dir' }], '4242', 'nobody@x.com')).status).toBe(409)
+    expect(getScope('m@x.com').map((f) => f.id)).toEqual(['abc', 'f1'])
+  })
+
+  it('choosing nothing clears the choice', async () => {
+    expect((await save([])).status).toBe(200)
+    expect(await (await listOf()).json()).toMatchObject({ needsSelection: true })
+  })
+
+  it('the picker lists sub-folders, shared drives and what was shared, folders only', async () => {
+    behaviour.ls = { files: [{ id: 'a1', name: 'A', mimeType: FOLDER }, GOOGLE_DOC] }
+    expect(await (await get('/api/web/sources/drive/browse?account=m@x.com&parent=root', '4242')).json()).toEqual({ entries: [{ id: 'a1', name: 'A' }], nextPage: null })
+    behaviour.drives = { drives: [{ id: 'sd1', name: 'Team' }] }
+    expect(await (await get('/api/web/sources/drive/browse?account=m@x.com&parent=_drives', '4242')).json()).toEqual({ entries: [{ id: 'sd1', name: 'Team' }], nextPage: null })
+    behaviour.search = { files: [{ id: 'sh1', name: 'From Sam', mimeType: FOLDER }, GOOGLE_DOC] }
+    expect(await (await get('/api/web/sources/drive/browse?account=m@x.com&parent=_shared', '4242')).json()).toEqual({ entries: [{ id: 'sh1', name: 'From Sam' }], nextPage: null })
+    const search = behaviour.calls.find((c) => c[1] === 'search')!
+    expect(search).toEqual(expect.arrayContaining(['--enable-commands-exact', 'drive.search', '--readonly', '--raw-query']))
+    expect(behaviour.calls.find((c) => c[1] === 'drives')).toEqual(expect.arrayContaining(['--enable-commands-exact', 'drive.drives', '--readonly']))
+  })
+
+  it('the picker is for the main chat, and needs a connected account', async () => {
+    expect((await get('/api/web/sources/drive/browse?account=m@x.com&parent=root', '777')).status).toBe(404)
+    expect((await get('/api/web/sources/drive/browse?account=nobody@x.com&parent=root', '4242')).status).toBe(409)
+  })
+
+  it('logs a count when the choice is saved, never a folder name or id', async () => {
+    const info = vi.spyOn(logger, 'info')
+    behaviour.getRow = { id: 'sec1', name: 'Secret client folder', mimeType: FOLDER }
+    await save([{ id: 'sec1', name: 'Secret client folder' }])
+    const logged = JSON.stringify(info.mock.calls)
+    expect(logged).toContain('drive folders saved')
+    expect(logged).not.toContain('Secret client folder')
+    expect(logged).not.toContain('sec1')
   })
 })

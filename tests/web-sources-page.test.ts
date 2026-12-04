@@ -188,3 +188,52 @@ describe('the page', () => {
     expect(js).toMatch(/tree-more-error[^\n]*moreRow\(src, folder, page\)/)
   })
 })
+
+describe('choosing Drive folders (card #315)', () => {
+  it('builds the folder URLs with the account and place encoded', () => {
+    expect(s.foldersUrl('a+b@x.com')).toBe('/api/web/sources/drive/folders?account=a%2Bb%40x.com')
+    expect(s.browseUrl('a@x.com', 'f1')).toBe('/api/web/sources/drive/browse?account=a%40x.com&parent=f1')
+    expect(s.browseUrl('a@x.com', '', 'p~1')).toBe('/api/web/sources/drive/browse?account=a%40x.com&parent=root&page=p~1')
+  })
+
+  it('only real folders can be ticked, not My Drive or the shared places', () => {
+    expect(s.isChoosable('1AbC')).toBe(true)
+    for (const id of ['root', '_drives', '_shared', '', undefined]) expect(s.isChoosable(id)).toBe(false)
+    expect(s.PICKER_ROOTS.map((r: { id: string }) => r.id)).toEqual(['root', '_drives', '_shared'])
+  })
+
+  it('toggles a folder in and out, never twice, never past the cap', () => {
+    const a = s.toggleChoice([], { id: 'a', name: 'A' })
+    expect(a).toEqual([{ id: 'a', name: 'A' }])
+    expect(s.toggleChoice(a, { id: 'a', name: 'A' })).toEqual([])
+    expect(s.toggleChoice(a, { id: 'root', name: 'My Drive' })).toBe(a)
+    const full = Array.from({ length: s.MAX_FOLDERS }, (_, i) => ({ id: 'f' + i, name: 'F' + i }))
+    expect(s.toggleChoice(full, { id: 'extra', name: 'Extra' })).toBe(full)
+    expect(s.toggleChoice(full, { id: 'f0', name: 'F0' })).toHaveLength(s.MAX_FOLDERS - 1)
+  })
+
+  it('compares choices by id, order aside', () => {
+    expect(s.sameChoice([{ id: 'a' }, { id: 'b' }], [{ id: 'b' }, { id: 'a' }])).toBe(true)
+    expect(s.sameChoice([{ id: 'a' }], [{ id: 'a' }, { id: 'b' }])).toBe(false)
+    expect(s.sameChoice(undefined, [])).toBe(true)
+  })
+
+  it('says how many folders are chosen', () => {
+    expect(s.choiceSummary([])).toBe('No folders chosen')
+    expect(s.choiceSummary([{ id: 'a' }])).toBe('1 folder chosen')
+    expect(s.choiceSummary([{ id: 'a' }, { id: 'b' }])).toBe('2 folders chosen')
+  })
+
+  it('has words for the new errors', () => {
+    expect(s.errorText('not_a_folder')).toBe('That is not a folder.')
+    expect(s.PROMPT_TEXT).toContain('Choose which Google Drive folders')
+  })
+
+  it('wires the prompt, the button and the picker into the page', () => {
+    expect(html).toContain('id="source-folders"')
+    expect(html).toContain('id="folder-picker"')
+    expect(js).toContain('needsSelection')
+    expect(js).toContain("api.post('/api/web/sources/drive/folders'")
+    expect(js).toContain('Choose folders')
+  })
+})

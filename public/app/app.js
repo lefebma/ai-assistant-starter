@@ -7,7 +7,7 @@ import { updateInfo, RESTART_TEXT } from './update.js'
 import { runsNow, newClientId, queueLabel } from './queue.js'
 import { dictationMode, createDictation, insertAtCursor, formatElapsed, micProblem } from './dictation.js'
 import { kindFromName } from './filekind.js'
-import { STORAGE_KEY, pickerOptions, showPicker, resolveSource, viewFor, accountOf, needsMore, driveListUrl, driveRawUrl, driveOpenUrl, downloadName, errorText, drivePreviewPlan, safeSignInUrl, previewBlobType } from './sources.js'
+import { STORAGE_KEY, pickerOptions, showPicker, resolveSource, viewFor, accountOf, needsMore, driveListUrl, driveRawUrl, driveOpenUrl, downloadName, errorText, drivePreviewPlan, safeSignInUrl, previewBlobType, foldersUrl, browseUrl, isChoosable, toggleChoice, sameChoice, choiceSummary, PICKER_ROOTS, PROMPT_TEXT, MAX_FOLDERS } from './sources.js'
 import { DEFAULT_WIDTH, STEP, clampWidth, widthFromPointer, loadWidth, saveWidth, clearWidth } from './panelwidth.js'
 import { voiceCallSupport, createVoiceCall, callProblem } from './voicecall.js'
 import { readChatGPTExport } from './chatgpt-export.js'
@@ -2772,7 +2772,7 @@ function driveTree(account) {
   return {
     async load(folder, page) {
       const r = await api.get(driveListUrl(account, folder, page))
-      return { entries: (r && r.entries) || [], nextPage: (r && r.nextPage) || null }
+      return { entries: (r && r.entries) || [], nextPage: (r && r.nextPage) || null, needsSelection: Boolean(r && r.needsSelection) }
     },
     folderOf: (e) => e.id,
     dirAttrs: (e) => ({ 'data-id': e.id }),
@@ -2870,6 +2870,8 @@ async function loadTree() {
   try {
     const resp = await src.load('')
     if (gen !== state.treeGen) return
+    // Card #315: a Drive with no folders chosen shows nothing but the way to choose.
+    if (resp.needsSelection) return tree.replaceChildren(promptRow())
     tree.replaceChildren(listing(resp, src, '', 'No files to show.'))
   } catch (err) {
     if (gen !== state.treeGen) return
@@ -2943,8 +2945,10 @@ function useSource(id, remember) {
   if ($('source-picker').value !== id) $('source-picker').value = id
   if (changed) closePreview()
   const view = viewFor(id, state.sources || LOCAL_ONLY)
+  closeFolderPicker()
   show($('tree'), view === 'tree')
   show($('source-connect'), view !== 'tree')
+  show($('source-folders'), view === 'tree' && id !== 'local')
   if (view === 'tree') loadTree()
   else renderConnect(view)
 }
@@ -3049,6 +3053,169 @@ function stopConnectPoll() {
 }
 
 $('source-picker').addEventListener('change', (e) => useSource(e.target.value, true))
+
+// ---------- choosing which Drive folders show (card #315) ----------
+
+function promptRow() {
+  const btn = h('button', { type: 'button', class: 'small-btn', text: 'Choose folders' })
+  btn.addEventListener('click', () => openFolderPicker())
+  return h('li', { class: 'tree-note' }, h('p', { class: 'source-text', text: PROMPT_TEXT }), btn)
+}
+
+// picker: { account, saved, chosen, crumbs: [{id, name}], gen } while the chooser is open.
+let picker = null
+
+function closeFolderPicker() {
+  picker = null
+  show($('folder-picker'), false)
+  $('folder-picker').replaceChildren()
+}
+
+async function openFolderPicker() {
+  const account = accountOf(state.source)
+  if (!account) return
+  closePreview()
+  const box = $('folder-picker')
+  show($('tree'), false)
+  show(box, true)
+  box.replaceChildren(h('p', { class: 'source-text', text: 'Loading...' }))
+  let saved
+  try {
+    saved = ((await api.get(foldersUrl(account))) || {}).folders || []
+  } catch (err) {
+    box.replaceChildren(h('p', { class: 'picker-error', text: err.code ? errorText(err.code) : friendly(err, 'Could not load your folders.') }), pickerCancel())
+    return
+  }
+  picker = { account, saved, chosen: saved.map((f) => ({ id: f.id, name: f.name })), crumbs: [], gen: 0 }
+  renderChooser(null)
+  browseTo(null)
+}
+
+function pickerCancel() {
+  const btn = h('button', { type: 'button', class: 'small-btn ghost', text: 'Cancel' })
+  btn.addEventListener('click', () => leaveFolderPicker(false))
+  return btn
+}
+
+// Back to the tree, with the new choice showing when it was saved.
+function leaveFolderPicker(changed) {
+  closeFolderPicker()
+  show($('tree'), true)
+  if (changed) loadTree()
+}
+
+function renderChooser(rows, error) {
+  const box = $('folder-picker')
+  const p = picker
+  if (!p) return
+  p.rows = rows
+  const crumbs = h('ul', { class: 'picker-crumbs', 'aria-label': 'Where you are' })
+  const trail = [{ id: null, name: 'Google Drive' }, ...p.crumbs]
+  trail.forEach((c, i) => {
+    const last = i === trail.length - 1
+    const b = h('button', { type: 'button', class: 'small-btn ghost', text: c.name + (last ? '' : ' /'), ...(last ? { 'aria-current': 'location', disabled: true } : {}) })
+    b.addEventListener('click', () => {
+      p.crumbs = p.crumbs.slice(0, i)
+      browseTo(p.crumbs.length ? p.crumbs[p.crumbs.length - 1] : null)
+    })
+    crumbs.append(h('li', {}, b))
+  })
+
+  const chosen = h('ul', { class: 'picker-chosen', 'aria-label': 'Chosen folders' })
+  for (const f of p.chosen) {
+    const rm = h('button', { type: 'button', class: 'small-btn ghost', text: 'Remove', 'aria-label': 'Remove ' + f.name })
+    rm.addEventListener('click', () => {
+      p.chosen = toggleChoice(p.chosen, f)
+      renderChooser(rows, error)
+    })
+    chosen.append(h('li', { class: 'picker-row' }, h('button', { type: 'button', class: 'picker-open', icon: 'folder', disabled: true }, h('span', { text: f.name })), rm))
+  }
+
+  const list = h('ul', { class: 'picker-list', 'aria-label': 'Folders here' })
+  if (rows === null) list.append(h('li', { class: 'tree-note', text: 'Loading...' }))
+  else if (!rows.entries.length) list.append(h('li', { class: 'tree-note', text: p.crumbs.length ? 'No folders here.' : 'Nothing to show.' }))
+  else {
+    for (const e of rows.entries) {
+      const row = h('li', { class: 'picker-row' })
+      if (isChoosable(e.id)) {
+        const box2 = h('input', { type: 'checkbox', 'aria-label': 'Show ' + e.name })
+        box2.checked = p.chosen.some((f) => f.id === e.id)
+        box2.addEventListener('change', () => {
+          const next = toggleChoice(p.chosen, e)
+          // Over the cap: nothing changes, and the note says why.
+          const refused = next === p.chosen && box2.checked
+          p.chosen = next
+          if (refused) return renderChooser(rows, 'You can choose up to ' + MAX_FOLDERS + ' folders.')
+          renderChooser(rows)
+        })
+        row.append(box2)
+      }
+      const open = h('button', { type: 'button', class: 'picker-open', icon: 'folder' }, h('span', { text: e.name }))
+      open.addEventListener('click', () => {
+        p.crumbs = [...p.crumbs, { id: e.id, name: e.name }]
+        browseTo(p.crumbs[p.crumbs.length - 1])
+      })
+      row.append(open)
+      list.append(row)
+    }
+    if (rows.nextPage) {
+      const more = h('button', { type: 'button', class: 'small-btn ghost', text: 'Show more' })
+      more.addEventListener('click', () => browseTo(p.crumbs.length ? p.crumbs[p.crumbs.length - 1] : null, rows))
+      list.append(h('li', {}, more))
+    }
+  }
+
+  const save = h('button', { type: 'button', class: 'small-btn', text: 'Save' })
+  save.disabled = sameChoice(p.chosen, p.saved)
+  save.addEventListener('click', () => saveFolders(save))
+  const msg = h('p', { class: 'picker-error', hidden: !error, text: error || '' })
+  box.replaceChildren(
+    h('h3', { text: 'Folders to show' }),
+    chosen,
+    h('h3', { text: 'Browse' }),
+    crumbs,
+    list,
+    h('div', { class: 'picker-foot' }, h('span', { class: 'picker-count', text: choiceSummary(p.chosen) }), pickerCancel(), save),
+    msg
+  )
+}
+
+// Load one place in the browser: null is the top (My Drive, Shared drives, Shared with me).
+async function browseTo(place, previous) {
+  const p = picker
+  if (!p) return
+  const gen = ++p.gen
+  if (place === null) return renderChooser({ entries: PICKER_ROOTS.map((r) => ({ id: r.id, name: r.name })), nextPage: null })
+  if (!previous) renderChooser(null)
+  try {
+    const r = await api.get(browseUrl(p.account, place.id, previous && previous.nextPage))
+    if (picker !== p || gen !== p.gen) return
+    const entries = [...((previous && previous.entries) || []), ...((r && r.entries) || [])]
+    renderChooser({ entries, nextPage: (r && r.nextPage) || null })
+  } catch (err) {
+    if (picker !== p || gen !== p.gen) return
+    if (err.status === 409) markReconnect(p.account)
+    renderChooser({ entries: [], nextPage: null }, err.code ? errorText(err.code) : friendly(err, 'Could not open this place.'))
+  }
+}
+
+async function saveFolders(btn) {
+  const p = picker
+  if (!p) return
+  btn.disabled = true
+  try {
+    await api.post('/api/web/sources/drive/folders', { account: p.account, folders: p.chosen })
+  } catch (err) {
+    if (picker !== p) return
+    return renderChooser(p.rows, err.code ? errorText(err.code) : friendly(err, 'Could not save your folders.'))
+  }
+  const resp = await fetchSources()
+  state.sources = resp
+  leaveFolderPicker(true)
+}
+
+$('source-folders').addEventListener('click', () => openFolderPicker())
+
 
 // ---------- preview ----------
 
