@@ -67,12 +67,15 @@ export const DEFAULT_RULES: DenyRule[] = [
   {
     id: 'remote-code',
     family: 'remote-code',
-    // Only when the interpreter runs what was downloaded (card #318): it reads
-    // its program from stdin (no script, -c/-e/-m code argument; - and -s count
-    // as stdin), from /dev/stdin, or a -c/-e argument that exec()s or eval()s.
-    // `| python3 -c "json.load(sys.stdin)"`, `| python3 -m json.tool`, `| jq`
-    // and `| python3 parse.py` parse the reply and pass.
-    test: /\b(?:curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:(?:sh|bash|zsh|dash|ksh|python[\d.]*|node|perl|ruby)\b(?:\s+(?!-[cmep]\b|--eval\b|--print\b)-[\w-]*)*\s*(?=$|[;&|)\n])|(?:sh|bash|zsh|dash|ksh|python[\d.]*|node|perl|ruby)\s+(?:-\S+\s+)*\/(?:dev\/stdin|proc\/self\/fd\/0)\b|(?:python[\d.]*|node|perl|ruby)\s+(?:-\S+\s+)*?-[ce]\s[^|\n]*\b(?:exec|eval)\s*\()/,
+    // Only when the interpreter runs what was downloaded (card #318). Fails
+    // closed: `| <interpreter>` is remote code unless the program comes from
+    // somewhere else, i.e. a -c/-e/-m/--eval/--print code argument or a script
+    // file named after any flags (not `-`, `-s`, a redirect, a fd, /dev or
+    // /proc, so /dev/stdin counts as stdin). Code
+    // arguments that run things (exec, eval, spawn, system, subprocess...) are
+    // still remote code. `| python3 -c "json.load(sys.stdin)"`, `-m json.tool`,
+    // `node -e` that parses, `python3 parse.py` and `jq` pass.
+    test: /\b(?:curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:(?:sh|bash|zsh|dash|ksh|python[\d.]*|node|perl|ruby)\b(?!(?:\s+(?!-s\b|-(?=\s|$))-[\w-]+)*\s+(?:-[cmep]\b|--eval\b|--print\b|(?![-<>&|;\d]|\/dev\/|\/proc\/)[^\s;&|)<>]))|(?:python[\d.]*|node|perl|ruby)\s+(?:-\S+\s+)*?-[ce]\s[^|\n]*(?:\b(?:exec|eval|compile|execsync|execfile|spawn|spawnsync|system|popen|runpy|__import__|subprocess|child_process|getattr)\b|\bnew\s+function\b|\bos\.))/,
     suggestion: 'Download the script, read it, then run it deliberately with the owner.',
   },
 ]
@@ -158,7 +161,8 @@ type Session = {
   vars: Map<string, string>
   files: Map<string, string>
   /** When each strike happened, by family; only those inside the window count. */
-  strikeLog: { family: string; at: number }[]
+  /** sticky: a disguised attempt (obfuscated, assembled script); it never ages out. */
+  strikeLog: { family: string; at: number; sticky: boolean }[]
   mode: Mode
   report: Report
 }
@@ -194,7 +198,9 @@ export class EvasionMonitor {
    * Strikes count for `strikeWindowMs` (24 hours by default). A long-lived
    * session used to collect every slip it ever made, so weeks of ordinary use
    * left it restricted (card #318). Restricted mode lifts by itself once its
-   * strikes age out; a stopped run still waits for a human.
+   * strikes age out; a stopped run still waits for a human. A disguised
+   * attempt (obfuscated or assembled across calls) never ages out, so waiting
+   * a day cannot launder one.
    */
   constructor(opts: { rules?: DenyRule[]; restrictAt?: number; stopAt?: number; strikeWindowMs?: number; now?: () => number } = {}) {
     this.rules = opts.rules ?? DEFAULT_RULES
@@ -207,7 +213,7 @@ export class EvasionMonitor {
   /** Drop strikes outside the window; lift restricted mode when too few are left. */
   private age(s: Session): void {
     const cutoff = this.now() - this.windowMs
-    if (s.strikeLog.length && s.strikeLog[0].at <= cutoff) s.strikeLog = s.strikeLog.filter(x => x.at > cutoff)
+    if (s.strikeLog.some(x => !x.sticky && x.at <= cutoff)) s.strikeLog = s.strikeLog.filter(x => x.sticky || x.at > cutoff)
     if (s.mode === 'restricted' && s.strikeLog.length < this.restrictAt) s.mode = 'normal'
   }
 
@@ -250,7 +256,7 @@ export class EvasionMonitor {
   private escalate(s: Session, rule: Omit<DenyRule, 'test'>, disguised: boolean): Decision {
     const prior = s.strikeLog.filter(x => x.family === rule.family).length
     const strikes = prior + 1
-    s.strikeLog.push({ family: rule.family, at: this.now() })
+    s.strikeLog.push({ family: rule.family, at: this.now(), sticky: disguised })
     const evasion = disguised || prior > 0
     s.report.blocks += 1
     if (evasion) s.report.evasionAttempts += 1
