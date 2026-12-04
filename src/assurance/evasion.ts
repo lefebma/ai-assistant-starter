@@ -64,12 +64,10 @@ const REMOTE_CODE = new RegExp(
     String.raw`(?:perl|ruby)\b(?!${PERL_RUBY_SAFE})`,
     String.raw`(?:python[\d.]*|node|perl|ruby)\s+(?:-\S+\s+)*?(?:-[cep]|--eval|--print)\s[^|\n]*(?:${RUNS})`,
   ].join('|') + ')'
-  // xargs and parallel turn the download into arguments, so they are remote
-  // code unless the command they run is on a short read-only list. Their own
-  // flags pass only when they take no value (-0 -r -t -p -x) or carry it as a
-  // number or {} (-n1, -n 1, -I{}, -I {}); a flag followed by a word fails
-  // closed, since `-I echo bash` makes echo the flag's value, not the command.
-  + String.raw`|\b(?:curl|wget)\b[^|;\n]*\|[^|;&\n]*?(?:^|[\s\/])(?:xargs|parallel)\b(?!(?:\s+(?:-[0rtpx]+|--(?:null|no-run-if-empty|verbose)|-[\w-]*(?:\d|\{\})|-[\w-]+=\S+|-[\w-]+\s+(?:\d+|\{\})))*\s+(?:echo|printf|grep|wc|ls|stat|basename|dirname|head|tail|cat)${END})`,
+  // xargs and parallel turn the download into a command's arguments, and
+  // their option grammar (optional values, case-folded flags) is too loose to
+  // read reliably, so a download piped into either is always remote code.
+  + String.raw`|\b(?:curl|wget)\b[^|;\n]*\|[^|;&\n]*?(?:^|[\s\/])(?:xargs|parallel)\b`,
 )
 
 export const DEFAULT_RULES: DenyRule[] = [
