@@ -61,6 +61,8 @@ function validObligation(o: unknown): o is Obligation {
 const MAIL_READ = ['gog gmail search', 'gog gmail read', 'gog gmail thread', 'ms-mail.js inbox', 'ms-mail.js search', 'ms-mail.js read', 'imap-mail.js inbox', 'imap-mail.js search', 'imap-mail.js read']
 const MAIL_DRAFT = ['gog gmail drafts create', 'gog gmail drafts update', 'ms-mail.js draft', 'ms-mail.js reply', 'imap-mail.js draft', 'imap-mail.js reply']
 const CALENDAR_READ = ['gog calendar events', 'gog calendar list', 'ms-calendar.js today', 'ms-calendar.js range']
+// A shared Slack channel holds what other people and their assistants posted (card #319).
+const CHAT_READ = ['slack.py read']
 const WEB_COMMANDS = ['curl', 'wget']
 const WEB_TOOLS = ['WebSearch', 'WebFetch', 'mcp__playwright__browser_navigate', 'mcp__playwright__browser_snapshot']
 
@@ -239,10 +241,10 @@ function noteShell(id: string, touched: boolean): void {
   while (shellTouched.size > SHELL_CAP) shellTouched.delete(shellTouched.keys().next().value as string)
 }
 
-/** "node /x/dist/scripts/ms-mail.js read 12" -> ["ms-mail.js", "read", "12"]. */
+/** "node /x/dist/scripts/ms-mail.js read 12" -> ["ms-mail.js", "read", "12"]; python3 likewise. */
 function words(segment: string): string[] {
   const t = segment.replace(/^(?:\s*[A-Za-z_]\w*=\S*\s+)+/, '').trim().split(/\s+/).filter(Boolean)
-  if ((t[0] === 'node' || t[0] === 'npx') && t[1]) t.shift()
+  if ((t[0] === 'node' || t[0] === 'npx' || t[0] === 'python3' || t[0] === 'python') && t[1]) t.shift()
   if (t[0]) t[0] = t[0].split('/').pop()!
   // `gog --account x gmail read` is the same command as `gog gmail read`.
   if (t[0] === 'gog') {
@@ -349,6 +351,7 @@ export function evidenceTypes(tool: string, input: unknown, output?: unknown, cw
       if (starts(w, MAIL_READ)) out.add('mail.read')
       if (starts(w, MAIL_DRAFT)) out.add('mail.drafted')
       if (starts(w, CALENDAR_READ)) out.add('calendar.read')
+      if (starts(w, CHAT_READ)) out.add('chat.read')
       // curl or wget fetching an address, not `curl --version`.
       if (starts(w, WEB_COMMANDS) && /https?:\/\//i.test(cmd) && w.slice(1).some((x) => !x.startsWith('-'))) out.add('web.read')
     }

@@ -133,6 +133,18 @@ describe('tool calls become evidence', () => {
     expect(evidenceTypes('Bash', { command: 'curl -s "https://example.com/a?b=1&c=2"' })).toContain('web.read')
   })
 
+  it('reading a Slack channel is an outside read (card #319)', () => {
+    // Other people and other assistants post in a shared channel: what the
+    // assistant read there is outside text, like an email.
+    expect(evidenceTypes('Bash', { command: 'python3 skills/slack/scripts/slack.py read --channel general --limit 20' })).toContain('chat.read')
+    expect(evidenceTypes('Bash', { command: '/home/havn/havn/skills/slack/scripts/slack.py read --channel C123' })).toContain('chat.read')
+    expect(evidenceTypes('Bash', { command: 'python skills/slack/scripts/slack.py read --channel general' })).toContain('chat.read')
+    // Posting, listing and whoami read nothing anyone else wrote.
+    expect(evidenceTypes('Bash', { command: 'python3 skills/slack/scripts/slack.py post --channel general --text hi' })).not.toContain('chat.read')
+    expect(evidenceTypes('Bash', { command: 'python3 skills/slack/scripts/slack.py whoami' })).toEqual([])
+    expect(replyOrigin(evidenceTypes('Bash', { command: 'python3 skills/slack/scripts/slack.py read --channel general' }))).toBe('untrusted')
+  })
+
   it('a command that only talks about the inbox proves nothing', () => {
     expect(evidenceTypes('Bash', { command: 'echo "gog gmail search done"' })).toEqual([])
     expect(evidenceTypes('Bash', { command: 'ls inbox' })).toEqual([])

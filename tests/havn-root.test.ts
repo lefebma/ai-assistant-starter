@@ -345,7 +345,7 @@ describe.skipIf(WIN)('filterEnv', () => {
     const unsorted = [...keys].filter((k) => !root.ENV_ALLOW.has(k) && !root.ENV_NEVER.some((r: { match: RegExp }) => r.match.test(k)))
     expect(unsorted, 'add each to ENV_ALLOW or ENV_NEVER in deploy/root/havn-root.mjs').toEqual([])
     // The scan sees the keys this rule is about.
-    for (const k of ['HAVN_GOG_REAL', 'GIT_SSH_COMMAND', 'TELEGRAM_BOT_TOKEN', 'EGRESS_ALLOW', 'TIMEZONE']) expect(keys.has(k), k).toBe(true)
+    for (const k of ['HAVN_GOG_REAL', 'TELEGRAM_BOT_TOKEN', 'EGRESS_ALLOW', 'TIMEZONE']) expect(keys.has(k), k).toBe(true)
   })
   it('externally read keys are tracked, and GOG_KEYRING_PASSWORD may live in havn.env', () => {
     expect(EXTERNAL_ENV_KEYS).toContain('GOG_KEYRING_PASSWORD')

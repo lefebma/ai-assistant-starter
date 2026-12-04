@@ -26,6 +26,24 @@ async function loadBolt(): Promise<void> {
   }
 }
 
+/**
+ * Whether a Slack message is one this assistant acts on. Edits, joins and
+ * other subtypes are not. Neither is anything a bot posted: in a channel
+ * shared with other people's assistants (card #319), a bot's message is
+ * never a request to this one, whatever it says. With an allow-list set,
+ * only people on it count.
+ */
+export function acceptSlackMessage(
+  message: { subtype?: string; user?: string; bot_id?: string; bot_profile?: unknown },
+  allowedUsers: ReadonlySet<string>,
+): boolean {
+  if (message.subtype) return false
+  if (message.bot_id || message.bot_profile) return false
+  const userId = message.user ?? ''
+  if (allowedUsers.size > 0 && !allowedUsers.has(userId)) return false
+  return true
+}
+
 export class SlackAdapter implements PlatformAdapter {
   readonly name = 'slack' as const
   readonly maxMessageLength = 40000 // Slack's actual limit is ~40k for text
@@ -70,14 +88,14 @@ export class SlackAdapter implements PlatformAdapter {
     this.app.message(async ({ message, say }: any) => {
       this.activityHandler?.()
 
-      // Skip bot messages, edits, and thread broadcasts
-      if (message.subtype) return
-
-      const userId = message.user ?? ''
-      if (this.allowedUsers.size > 0 && !this.allowedUsers.has(userId)) {
-        logger.warn({ userId }, 'Unauthorized Slack user')
+      // Skip edits, thread broadcasts and anything a bot posted.
+      if (!acceptSlackMessage(message, this.allowedUsers)) {
+        if (!message.subtype && !message.bot_id && !message.bot_profile) {
+          logger.warn({ userId: message.user ?? '' }, 'Unauthorized Slack user')
+        }
         return
       }
+      const userId = message.user ?? ''
 
       // Use DM channel or thread for reply context
       const chatId = message.channel ?? ''

@@ -7,11 +7,8 @@ store/
 **/vault.key
 **/secrets.json
 /workspace/
-workspaces/*
-# ... but the private-pattern list is config, not workspace content: it is a
-# plain list of strings the guard refuses to push, and losing it on a reinstall
-# silently disables that guard.
-!workspaces/.private-patterns
+# Old shared-workspace clones (feature removed in 1.95.0) stay out of git.
+workspaces/
 docs/.obsidian/
 *.log
 *.pid
