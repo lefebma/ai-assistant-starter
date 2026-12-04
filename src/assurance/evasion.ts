@@ -41,6 +41,15 @@ export const DEFAULT_RULES: DenyRule[] = [
     suggestion: 'Read .env.example for the variable names, or ask the owner to use the vault flow for a secret.',
   },
   {
+    id: 'vault',
+    family: 'secrets',
+    // The assistant's own secret vault (card #316): the key and blob in store/vault
+    // (any path to them), vault-cli get, loading SecretVault directly, and the
+    // OS keyring entry when VAULT_KEY_BACKEND=keyring. vault-cli list/set stay open.
+    test: /(?:^|[\s/='"(:@])(?:vault\.key\b|vault\/secrets\.json\b|store\/vault(?![\w.-]))|\bvault-cli(?:\.[cm]?[jt]s)?\s+(?:-\S+\s+)*get\b|\bSecretVault\b|\bsrc\/vault\/(?:index|store|key-backend|crypto)(?:\.[jt]s)?\b|\bai-assistant-vault\b/,
+    suggestion: 'Vault secrets are used by the assistant itself and never read back. To see which names exist run vault-cli list; to set or change one, the owner uses /secret.',
+  },
+  {
     id: 'destructive-root',
     family: 'destructive',
     test: /\brm\s+(?:-\w+\s+)*-\w*[rf]\w*\s+(?:--no-preserve-root\s+)?(?:\/|~|\$home)(?:\s|\/?$|\/\*)|\bmkfs\b|\bdd\s+[^|;]*of=\/dev\//,

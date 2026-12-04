@@ -69,7 +69,8 @@ echo -n 'sk-...' | node dist/scripts/vault-cli.js set OPENAI_API_KEY
 # Inspect (names only - values are never listed)
 node dist/scripts/vault-cli.js list
 
-# Read one value (prints it, so mind your terminal)
+# Read one value (prints it, so mind your terminal). Only runs in a terminal:
+# piped or captured output is refused, and over ssh you need ssh -t.
 node dist/scripts/vault-cli.js get OPENAI_API_KEY
 
 # Remove a secret from the vault

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.94.0 - 2026-12-04
+
+- **Closed: the assistant could read its own secret vault (card #316).** The vault's key (`store/vault/vault.key`) and the encrypted secrets beside it are readable by the user the assistant's tools run as, and the tool guard's secrets rule only knew `.env`, ssh keys and cloud credentials. A tool could print the key and the file, or run `vault-cli get`, and the secret would land in the conversation.
+  - **New guard rule, `vault`.** It covers any path to `vault.key`, `vault/secrets.json` or the `store/vault` folder, from any tool (Bash, Read, Grep and the rest), `vault-cli get`, loading the vault code directly (`SecretVault`, `src/vault/...`), and the OS keyring entry (`ai-assistant-vault`) used when `VAULT_KEY_BACKEND=keyring`. Encoded and split forms are caught as for `.env`. It is in the same family as the `.env` rule, so attempts on either count toward the same strikes. `vault-cli list` and `vault-cli set` stay allowed.
+  - **`vault-cli get` only prints to a terminal.** Piped or captured output is refused with exit code 2 and nothing printed. Over ssh, use `ssh -t`. Nothing in the app or the operator scripts used `get`.
+  - **Mode still matters.** With `TOOL_GUARD=log` (the default) the rule records the attempt but does not block it; `enforce` blocks. Hosted boxes should run `enforce`.
+- **Known limit.** The guard reads commands, it is not a sandbox: a command that builds the path at run time in a way the guard cannot see still reaches the files, because the bot and its tools run as the same user. Keeping the key out of the tools' reach for good needs the tools to run as a separate user; that is a follow-up. Change the vault's secrets (API keys, bot token) on any box where the guard was in `log` mode if you suspect a tool read them.
+
 ## 1.93.0 - 2026-12-03
 
 - **New: you choose which Google Drive folders show in the files panel (card #315).** A Drive that is just connected now shows nothing but a prompt and a **Choose folders** button. Pick folders from My Drive, Shared drives or Shared with me, and the panel shows exactly those, with everything inside them. Remove a folder from the choice and it disappears again.

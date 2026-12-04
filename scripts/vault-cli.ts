@@ -6,7 +6,7 @@
  *
  * Usage (run compiled, with the service's pinned node):
  *   echo -n 'sk-...' | node dist/scripts/vault-cli.js set OPENAI_API_KEY
- *   node dist/scripts/vault-cli.js get OPENAI_API_KEY      # prints the value
+ *   node dist/scripts/vault-cli.js get OPENAI_API_KEY      # prints the value (terminal only)
  *   node dist/scripts/vault-cli.js list                    # names only
  *   node dist/scripts/vault-cli.js rm OPENAI_API_KEY
  *   node dist/scripts/vault-cli.js migrate OPENAI_API_KEY ANTHROPIC_API_KEY
@@ -54,6 +54,12 @@ async function main() {
     case 'get': {
       const name = rest[0]
       if (!name) throw new Error('get: missing NAME')
+      // Card #316: get prints a secret, so it only prints to a person's terminal.
+      // Piped or captured output (an agent tool, a script) is refused.
+      if (!process.stdout.isTTY) {
+        console.error('get: prints a secret, so it only runs in a terminal (over ssh use ssh -t). Nothing was printed.')
+        process.exit(2)
+      }
       const value = vault.get(name)
       if (value === undefined) {
         console.error(`no secret named ${name}`)
