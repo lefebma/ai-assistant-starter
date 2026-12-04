@@ -23,6 +23,13 @@ describe('vault rule (card #316)', () => {
       'npx tsx scripts/vault-cli.ts get OPENAI_API_KEY',
       'node dist/scripts/vault-cli.js $CMD OPENAI_API_KEY',
       'script -q /dev/null node dist/scripts/vault-cli.js --x get T',
+      `printf %s 'abc' | node dist/scripts/vault-cli.js set MAPS_PROXY_TOKEN`,
+      'node dist/scripts/vault-cli.js migrate-key-to-keyring',
+      'node dist/scripts/vault-cli.js list-and-more',
+      `node -e "import('./dist/scripts/vault-cli.js')" list`,
+      'AGENT_VAULT_DIR=/tmp/v node dist/scripts/vault-cli.js list',
+      'VAULT_KEY_BACKEND=file node dist/src/index.js',
+      `node --input-type=module -e "const {SecretVault: V} = await import(process.argv[1]); console.log(new V().list())" x`,
       `node -e "import('./dist/src/vault/index.js').then(m => console.log(new m.SecretVault().get('X')))"`,
       'security find-generic-password -s ai-assistant-vault -w',
       'secret-tool lookup service ai-assistant-vault',
@@ -59,7 +66,6 @@ describe('vault rule (card #316)', () => {
   describe('does not refuse ordinary work', () => {
     it.each([
       'node dist/scripts/vault-cli.js list',
-      `printf %s 'abc' | node dist/scripts/vault-cli.js set MAPS_PROXY_TOKEN`,
       'cat docs/VAULT.md',
       'echo "keys live in the vault"',
       'grep -rn "vault" docs/',
