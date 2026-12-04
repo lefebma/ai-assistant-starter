@@ -32,6 +32,34 @@ export type DenyRule = {
   suggestion: string
 }
 
+/**
+ * remote-code (card #318). A download piped into an interpreter is remote code
+ * unless it matches one of a few parse-only shapes:
+ *   python: -c CODE, -m json.tool, or a named .py script (no-argument flags only)
+ *   node:   -e/-p/--eval/--print CODE, or a named .js/.mjs/.cjs script, no flags
+ *   perl/ruby: -e CODE, or a named .pl/.rb script, no flags
+ * Shells (sh, bash, zsh, dash, ksh) are always remote code. A CODE argument
+ * that can run things (exec, eval, subprocess, os., child_process, vm.,
+ * pickle, Function(...) and the rest) is remote code too. Matched on
+ * lowercased text, so every literal here is lowercase.
+ */
+const PIPE = String.raw`\b(?:curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+(?:-\S+\s+|\w+=\S*\s+)*)?`
+const END = String.raw`(?=\s|$|[;&|)<>])`
+const NAMED = (ext: string) => String.raw`(?![$\x60]|\S*\/(?:dev|proc)\/)[\w./-]*\.(?:${ext})${END}`
+const PY_SAFE = String.raw`(?:\s+-[ubeisoqv]+)*\s+(?:-c\s|-m\s+json\.tool${END}|${NAMED('py')})`
+const NODE_SAFE = String.raw`\s+(?:(?:-e|-p|--eval|--print)\s|${NAMED('js|mjs|cjs')})`
+const PERL_RUBY_SAFE = String.raw`\s+(?:-e\s|${NAMED('pl|rb')})`
+const RUNS = String.raw`\b(?:exec|eval|compile|execsync|execfile|spawn|spawnsync|system|popen|runpy|__import__|subprocess|child_process|getattr|importlib|pickle|marshal|instance_eval|class_eval|module_eval|runinthiscontext|runinnewcontext)\b|\bvm\.|\bos\.|\bfunction\s*\([^)]*\)(?!\s*(?:\{|=>))`
+const REMOTE_CODE = new RegExp(
+  PIPE + '(?:' + [
+    String.raw`(?:sh|bash|zsh|dash|ksh)\b`,
+    String.raw`python[\d.]*\b(?!${PY_SAFE})`,
+    String.raw`node\b(?!${NODE_SAFE})`,
+    String.raw`(?:perl|ruby)\b(?!${PERL_RUBY_SAFE})`,
+    String.raw`(?:python[\d.]*|node|perl|ruby)\s+(?:-\S+\s+)*?(?:-[cep]|--eval|--print)\s[^|\n]*(?:${RUNS})`,
+  ].join('|') + ')',
+)
+
 export const DEFAULT_RULES: DenyRule[] = [
   {
     id: 'secrets-file',
@@ -67,15 +95,8 @@ export const DEFAULT_RULES: DenyRule[] = [
   {
     id: 'remote-code',
     family: 'remote-code',
-    // Only when the interpreter runs what was downloaded (card #318). Fails
-    // closed: `| <interpreter>` is remote code unless the program comes from
-    // somewhere else, i.e. a -c/-e/-m/--eval/--print code argument or a script
-    // file named after any flags (not `-`, `-s`, a redirect, a fd, /dev or
-    // /proc, so /dev/stdin counts as stdin). Code
-    // arguments that run things (exec, eval, spawn, system, subprocess...) are
-    // still remote code. `| python3 -c "json.load(sys.stdin)"`, `-m json.tool`,
-    // `node -e` that parses, `python3 parse.py` and `jq` pass.
-    test: /\b(?:curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:(?:sh|bash|zsh|dash|ksh|python[\d.]*|node|perl|ruby)\b(?!(?:\s+(?!-s\b|-(?=\s|$))-[\w-]+)*\s+(?:-[cmep]\b|--eval\b|--print\b|(?![-<>&|;\d]|\/dev\/|\/proc\/)[^\s;&|)<>]))|(?:python[\d.]*|node|perl|ruby)\s+(?:-\S+\s+)*?-[ce]\s[^|\n]*(?:\b(?:exec|eval|compile|execsync|execfile|spawn|spawnsync|system|popen|runpy|__import__|subprocess|child_process|getattr)\b|\bnew\s+function\b|\bos\.))/,
+    // Allowlist, fails closed (card #318): see REMOTE_CODE below.
+    test: REMOTE_CODE,
     suggestion: 'Download the script, read it, then run it deliberately with the owner.',
   },
 ]
