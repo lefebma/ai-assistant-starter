@@ -64,9 +64,10 @@ const REMOTE_CODE = new RegExp(
     String.raw`(?:perl|ruby)\b(?!${PERL_RUBY_SAFE})`,
     String.raw`(?:python[\d.]*|node|perl|ruby)\s+(?:-\S+\s+)*?(?:-[cep]|--eval|--print)\s[^|\n]*(?:${RUNS})`,
   ].join('|') + ')'
-  // xargs and parallel turn the download into arguments, so any interpreter
-  // after them runs downloaded code, whatever flags it has.
-  + String.raw`|\b(?:curl|wget)\b[^|;\n]*\|[^|;&\n]*?(?:^|[\s\/])(?:xargs|parallel)\b[^|;&\n]*?[\s\/](?:sh|bash|zsh|dash|ksh|python[\d.]*|node|perl|ruby)\b`,
+  // xargs and parallel turn the download into arguments, so they are remote
+  // code unless the command they run is on a short read-only list. Their own
+  // flags may take a number or {} (-n 1, -I {}); anything else fails closed.
+  + String.raw`|\b(?:curl|wget)\b[^|;\n]*\|[^|;&\n]*?(?:^|[\s\/])(?:xargs|parallel)\b(?!(?:\s+-[\w-]+(?:\s+(?:\d+|\{\}))?)*\s+(?:echo|printf|grep|wc|ls|stat|basename|dirname|head|tail|cat)${END})`,
 )
 
 export const DEFAULT_RULES: DenyRule[] = [
