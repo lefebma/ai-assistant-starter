@@ -197,6 +197,13 @@ export const TIPS: Tip[] = [
     commands: ['/connect'],
   },
   {
+    id: 'drive-folders',
+    since: '1.93.0',
+    text: 'In the files panel you choose which Google Drive folders show. Pick only the ones you want me and the panel to see.',
+    tryIt: 'In the files panel, pick Google Drive and press Choose folders.',
+    commands: ['/connect'],
+  },
+  {
     id: 'more-gmail',
     since: '1.66.0',
     text: 'You can connect more than one Gmail account and name the one you want each time.',

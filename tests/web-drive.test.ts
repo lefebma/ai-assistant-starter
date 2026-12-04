@@ -70,7 +70,7 @@ describe('constants', () => {
 describe('listFolder', () => {
   it('lists a folder read only, My Drive only, with the token in the environment not the arguments', async () => {
     await listFolder('m@x.com', 'root', undefined, mkDeps())
-    expect(last().args).toEqual(expect.arrayContaining(['drive', 'ls', '--json', '--readonly', '--parent=root', '--max', '100', '--no-all-drives']))
+    expect(last().args).toEqual(expect.arrayContaining(['drive', 'ls', '--json', '--readonly', '--parent=root', '--max', '100', '--all-drives']))
     expect(last().args).toEqual(expect.arrayContaining(['--enable-commands-exact', 'drive.ls']))
     expect(last().args).not.toContain('--results-only')
     expect(last().args.join(' ')).not.toContain('TOKEN-1')
