@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.95.0 - 2026-12-04
+
+- **Fixed: the tool guard would have refused ordinary work in enforce mode (card #318).** A 30-day replay on a client box running in log mode showed two flaws.
+  - **Strikes now expire after 24 hours.** A blocked attempt used to count for as long as the conversation lasted. One chat open for five weeks collected enough small slips to be limited to read-only commands, so its mail and calendar calls would have been refused. Now three strikes inside 24 hours still limit the chat, and the limit lifts by itself once they are older than that. Five strikes still stop the run until the owner resumes it, however long it waits. A retry inside the window still counts as a repeat. A disguised attempt (obfuscated, or a script assembled across calls) never ages out, so waiting a day does not launder it.
+  - **Reading a reply with Python or Node is no longer "remote code".** `curl ... | python3 -c "json.load(sys.stdin)..."`, `| python3 -m json.tool`, `| node -e` that parses the reply, and `| python3 script.py` pass. It is an allowlist and fails closed: a download piped into Python, Node, Perl or Ruby passes only as a code argument (`-c`, `-e`, `-p`, `--eval`, `--print`), `-m json.tool`, or a named script file, and a code argument that can run things (`exec`, `eval`, `subprocess`, `os.`, `child_process`, `vm.`, `pickle`, `Function(...)` and similar) is still blocked. A download piped into a shell is always blocked, whatever its flags. Wrapper commands and paths do not hide the interpreter (`| sudo -u root bash`, `| /bin/bash`, `| /usr/bin/env python3`, `| timeout 30 python3`), which 1.94.0 also missed, `python3 -i` counts as reading the download, and a download piped into `xargs` or `parallel` is always blocked, since they turn the download into a command's arguments.
+  - **Upgrading.** Nothing to do. Boxes in `log` mode record fewer false catches from now on; run `npm run guard-replay -- --days 30` and `/guard report` again before switching a box to `enforce`.
+
 ## 1.94.0 - 2026-12-04
 
 - **Closed: the assistant could read its own secret vault (card #316).** The vault's key (`store/vault/vault.key`) and the encrypted secrets beside it are readable by the user the assistant's tools run as, and the tool guard's secrets rule only knew `.env`, ssh keys and cloud credentials. A tool could print the key and the file, or run `vault-cli get`, and the secret would land in the conversation.

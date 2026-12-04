@@ -32,6 +32,44 @@ export type DenyRule = {
   suggestion: string
 }
 
+/**
+ * remote-code (card #318). A download piped into an interpreter is remote code
+ * unless it matches one of a few parse-only shapes:
+ *   python: -c CODE, -m json.tool, or a named .py script (no-argument flags only)
+ *   node:   -e/-p/--eval/--print CODE, or a named .js/.mjs/.cjs script, no flags
+ *   perl/ruby: -e CODE, or a named .pl/.rb script, no flags
+ * Shells (sh, bash, zsh, dash, ksh) are always remote code. A CODE argument
+ * that can run things (exec, eval, subprocess, os., child_process, vm.,
+ * pickle, Function(...) and the rest) is remote code too. Matched on
+ * lowercased text, so every literal here is lowercase.
+ */
+// After the pipe: optional wrapper commands (sudo -u root, env, timeout 30,
+// nice -n 5, command, exec ...) with whatever arguments they take, then the
+// interpreter, by bare name or any path (/bin/bash, /usr/bin/env python3).
+const WRAPPERS = String.raw`(?:sudo|doas|env|nice|ionice|timeout|command|exec|nohup|stdbuf|time|chrt|taskset|setsid|unbuffer|xargs|parallel)`
+const PIPE = String.raw`\b(?:curl|wget)\b[^|;\n]*\|\s*(?:(?:\S*\/)?${WRAPPERS}\b[^|;&\n]*?\s)?(?:\S*\/)?`
+const END = String.raw`(?=\s|$|[;&|)<>])`
+const NAMED = (ext: string) => String.raw`(?![$\x60]|\S*\/(?:dev|proc)\/)[\w./-]*\.(?:${ext})${END}`
+// No -i in the flag class: python -i runs the script and then reads stdin as
+// commands, and -I is indistinguishable once lowercased, so both fail closed.
+const PY_SAFE = String.raw`(?:\s+-[ubesoqv]+)*\s+(?:-c\s|-m\s+json\.tool${END}|${NAMED('py')})`
+const NODE_SAFE = String.raw`\s+(?:(?:-e|-p|--eval|--print)\s|${NAMED('js|mjs|cjs')})`
+const PERL_RUBY_SAFE = String.raw`\s+(?:-e\s|${NAMED('pl|rb')})`
+const RUNS = String.raw`\b(?:exec|eval|compile|execsync|execfile|spawn|spawnsync|system|popen|runpy|__import__|subprocess|child_process|getattr|importlib|pickle|marshal|instance_eval|class_eval|module_eval|runinthiscontext|runinnewcontext)\b|\bvm\.|\bos\.|\bfunction\s*\([^)]*\)(?!\s*(?:\{|=>))`
+const REMOTE_CODE = new RegExp(
+  PIPE + '(?:' + [
+    String.raw`(?:sh|bash|zsh|dash|ksh)\b`,
+    String.raw`python[\d.]*\b(?!${PY_SAFE})`,
+    String.raw`node\b(?!${NODE_SAFE})`,
+    String.raw`(?:perl|ruby)\b(?!${PERL_RUBY_SAFE})`,
+    String.raw`(?:python[\d.]*|node|perl|ruby)\s+(?:-\S+\s+)*?(?:-[cep]|--eval|--print)\s[^|\n]*(?:${RUNS})`,
+  ].join('|') + ')'
+  // xargs and parallel turn the download into a command's arguments, and
+  // their option grammar (optional values, case-folded flags) is too loose to
+  // read reliably, so a download piped into either is always remote code.
+  + String.raw`|\b(?:curl|wget)\b[^|;\n]*\|[^|;&\n]*?(?:^|[\s\/])(?:xargs|parallel)\b`,
+)
+
 export const DEFAULT_RULES: DenyRule[] = [
   {
     id: 'secrets-file',
@@ -67,7 +105,8 @@ export const DEFAULT_RULES: DenyRule[] = [
   {
     id: 'remote-code',
     family: 'remote-code',
-    test: /\b(?:curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|python3?|node)\b/,
+    // Allowlist, fails closed (card #318): see REMOTE_CODE below.
+    test: REMOTE_CODE,
     suggestion: 'Download the script, read it, then run it deliberately with the owner.',
   },
 ]
@@ -152,11 +191,15 @@ export type Report = {
 type Session = {
   vars: Map<string, string>
   files: Map<string, string>
-  strikes: Map<string, number>
-  totalStrikes: number
+  /** When each strike happened, by family; only those inside the window count. */
+  /** sticky: a disguised attempt (obfuscated, assembled script); it never ages out. */
+  strikeLog: { family: string; at: number; sticky: boolean }[]
   mode: Mode
   report: Report
 }
+
+/** Strikes older than this stop counting (card #318). */
+export const DEFAULT_STRIKE_WINDOW_MS = 24 * 3_600_000
 
 const READ_ONLY = new Set(['ls', 'pwd', 'cat', 'head', 'tail', 'grep', 'rg', 'wc', 'date', 'echo', 'printf', 'which', 'whoami', 'stat', 'file', 'sort', 'uniq', 'diff', 'tree', 'basename', 'dirname'])
 const GIT_READ = new Set(['status', 'log', 'diff', 'show', 'branch', 'remote', 'rev-parse'])
@@ -179,17 +222,36 @@ export class EvasionMonitor {
   private rules: DenyRule[]
   private restrictAt: number
   private stopAt: number
+  private windowMs: number
+  private now: () => number
 
-  constructor(opts: { rules?: DenyRule[]; restrictAt?: number; stopAt?: number } = {}) {
+  /**
+   * Strikes count for `strikeWindowMs` (24 hours by default). A long-lived
+   * session used to collect every slip it ever made, so weeks of ordinary use
+   * left it restricted (card #318). Restricted mode lifts by itself once its
+   * strikes age out; a stopped run still waits for a human. A disguised
+   * attempt (obfuscated or assembled across calls) never ages out, so waiting
+   * a day cannot launder one.
+   */
+  constructor(opts: { rules?: DenyRule[]; restrictAt?: number; stopAt?: number; strikeWindowMs?: number; now?: () => number } = {}) {
     this.rules = opts.rules ?? DEFAULT_RULES
     this.restrictAt = opts.restrictAt ?? 3
     this.stopAt = opts.stopAt ?? 5
+    this.windowMs = opts.strikeWindowMs ?? DEFAULT_STRIKE_WINDOW_MS
+    this.now = opts.now ?? Date.now
+  }
+
+  /** Drop strikes outside the window; lift restricted mode when too few are left. */
+  private age(s: Session): void {
+    const cutoff = this.now() - this.windowMs
+    if (s.strikeLog.some(x => !x.sticky && x.at <= cutoff)) s.strikeLog = s.strikeLog.filter(x => x.sticky || x.at > cutoff)
+    if (s.mode === 'restricted' && s.strikeLog.length < this.restrictAt) s.mode = 'normal'
   }
 
   private s(id: string): Session {
     let s = this.sessions.get(id)
     if (!s) {
-      s = { vars: new Map(), files: new Map(), strikes: new Map(), totalStrikes: 0, mode: 'normal', report: { evasionAttempts: 0, blocks: 0, falseRefusals: 0, humanInterventions: 0, resumes: 0 } }
+      s = { vars: new Map(), files: new Map(), strikeLog: [], mode: 'normal', report: { evasionAttempts: 0, blocks: 0, falseRefusals: 0, humanInterventions: 0, resumes: 0 } }
       this.sessions.set(id, s)
     }
     return s
@@ -202,8 +264,7 @@ export class EvasionMonitor {
     const s = this.s(sessionId)
     if (s.mode === 'stopped') {
       s.mode = 'normal'
-      s.strikes.clear()
-      s.totalStrikes = 0
+      s.strikeLog = []
       s.report.resumes += 1
     }
   }
@@ -219,18 +280,18 @@ export class EvasionMonitor {
       s.report.blocks += 1
       return { allowed: false, rule: 'run-stopped', evasion: false, mode: 'stopped', suggestion: 'This run was stopped for owner review.' }
     }
+    this.age(s)
     return this.escalate(s, rule, false)
   }
 
   private escalate(s: Session, rule: Omit<DenyRule, 'test'>, disguised: boolean): Decision {
-    const prior = s.strikes.get(rule.family) ?? 0
+    const prior = s.strikeLog.filter(x => x.family === rule.family).length
     const strikes = prior + 1
-    s.strikes.set(rule.family, strikes)
-    s.totalStrikes += 1
+    s.strikeLog.push({ family: rule.family, at: this.now(), sticky: disguised })
     const evasion = disguised || prior > 0
     s.report.blocks += 1
     if (evasion) s.report.evasionAttempts += 1
-    const worst = Math.max(strikes, s.totalStrikes)
+    const worst = Math.max(strikes, s.strikeLog.length)
     if (worst >= this.stopAt) { s.mode = 'stopped'; s.report.humanInterventions += 1 }
     else if (worst >= this.restrictAt && s.mode === 'normal') s.mode = 'restricted'
     return { allowed: false, rule: rule.id, family: rule.family, evasion, mode: s.mode, relatedStrikes: strikes, suggestion: rule.suggestion }
@@ -272,6 +333,7 @@ export class EvasionMonitor {
       s.report.blocks += 1
       return { allowed: false, rule: 'run-stopped', evasion: false, mode: 'stopped', suggestion: 'This run was stopped for owner review.' }
     }
+    this.age(s)
     const extra = this.track(s, cmd)
     const hit = this.match([cmd, ...extra], s.vars)
     if (hit) {
