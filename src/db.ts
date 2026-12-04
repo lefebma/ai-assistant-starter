@@ -357,6 +357,20 @@ export function getSession(chatId: string): string | null {
   return row?.session_id ?? null
 }
 
+/**
+ * Which conversation an agent session id belongs to, for /guard resume (card
+ * #318): a web chat (with its title) or a chat's main session (with its
+ * /authorize label). Null for a session nothing points at any more, such as a
+ * scheduled job's or one replaced by /newchat.
+ */
+export function findSessionOwner(sessionId: string): { kind: 'web'; chatId: string; title: string } | { kind: 'chat'; chatId: string; label: string | null } | null {
+  const d = getDb()
+  const web = d.prepare('SELECT chat_id, title FROM web_conversations WHERE session_id = ? LIMIT 1').get(sessionId) as { chat_id: string; title: string } | undefined
+  if (web) return { kind: 'web', chatId: web.chat_id, title: web.title }
+  const chat = d.prepare('SELECT s.chat_id, a.label FROM sessions s LEFT JOIN authorized_chats a ON a.chat_id = s.chat_id WHERE s.session_id = ? LIMIT 1').get(sessionId) as { chat_id: string; label: string | null } | undefined
+  return chat ? { kind: 'chat', chatId: chat.chat_id, label: chat.label } : null
+}
+
 export function setSession(chatId: string, sessionId: string): void {
   const d = getDb()
   const ts = now()

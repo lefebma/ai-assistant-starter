@@ -57,7 +57,10 @@ machine you can snapshot, rebuild, and reach without touching their hardware.
   the same user, so `enforce` matters on hosted boxes.
   Blocked attempts count as strikes for 24 hours. Three inside that window
   limit the chat to read-only commands until they age out; five stop the run
-  until the owner resumes it (card #318).
+  until the owner resumes it. `/guard resume` in the owner's chat lists the
+  chats that are held, with what each tried last; `/guard resume <id>` or
+  `/guard resume all` lets them carry on and clears their strikes (card #318).
+  A restart also clears every chat's strikes.
 - **No GitHub credential on the box.** A new box downloads the latest
   release of the public repo, anonymously, and checks its sha256. There is no
   deploy token any more, and no private-fork install: the generator refuses

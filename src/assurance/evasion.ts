@@ -260,13 +260,30 @@ export class EvasionMonitor {
   mode(sessionId: string): Mode { return this.s(sessionId).mode }
   report(sessionId: string): Report { return { ...this.s(sessionId).report } }
 
-  resume(sessionId: string, _by: string): void {
-    const s = this.s(sessionId)
-    if (s.mode === 'stopped') {
-      s.mode = 'normal'
-      s.strikeLog = []
-      s.report.resumes += 1
+  /**
+   * Lift a stopped or restricted session and clear its strikes, disguised ones
+   * included (the owner has looked). True when there was something to lift.
+   */
+  resume(sessionId: string, _by: string): boolean {
+    const s = this.sessions.get(sessionId)
+    if (!s) return false
+    this.age(s)
+    if (s.mode === 'normal') return false
+    s.mode = 'normal'
+    s.strikeLog = []
+    s.report.resumes += 1
+    return true
+  }
+
+  /** Sessions currently restricted or stopped, with their live strike count (card #318). */
+  held(): { session: string; mode: Exclude<Mode, 'normal'>; strikes: number; lastAt?: number }[] {
+    const out: { session: string; mode: Exclude<Mode, 'normal'>; strikes: number; lastAt?: number }[] = []
+    for (const [session, s] of this.sessions) {
+      if (s.mode === 'restricted') this.age(s)
+      if (s.mode === 'normal') continue
+      out.push({ session, mode: s.mode, strikes: s.strikeLog.length, lastAt: s.strikeLog.at(-1)?.at })
     }
+    return out
   }
 
   /**
