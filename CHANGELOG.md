@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.97.1 - 2026-12-04
+
+- **Fixed: tool guard times are shown in your own timezone.** `/guard resume` and `/guard report` showed times in UTC, five hours off for an owner in Toronto. They now use the install's timezone (the same one the assistant's clock uses), with the zone named, for example "Dec 4, 5:41 AM EST". The guard log on disk stays in UTC.
+
 ## 1.97.0 - 2026-12-04
 
 - **New: `/guard resume` lets the owner release a chat the tool guard has held (card #318).** In enforce mode a chat that keeps hitting the guard is limited to read-only commands (three strikes in 24 hours) or stopped (five). Until now a stopped chat had no way out short of starting a new chat or restarting the assistant.

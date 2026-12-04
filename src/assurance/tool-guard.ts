@@ -27,6 +27,7 @@
  */
 import { appendFileSync, mkdirSync, readFileSync, statSync, openSync, readSync, closeSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
+import { installTimezone } from '../env.js'
 import { EvasionMonitor, type Decision } from './evasion.js'
 import type { NetWrite } from './net-intent.js'
 import { redactSensitive } from '../support/redact.js'
@@ -228,7 +229,17 @@ export function readGuardLog(path: string, sinceMs = 0): GuardEntry[] {
 }
 
 /** Plain-language summary for /guard report. */
-export function formatGuardReport(entries: GuardEntry[], mode: GuardMode, days: number): string {
+/** "Dec 4, 5:41 AM EST" in the install's timezone (card #318: owners read local time, not UTC). */
+export function localStamp(at: number | string, timeZone: string = installTimezone()): string {
+  return new Intl.DateTimeFormat('en-US', { timeZone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(new Date(at))
+}
+
+/** "5:41 AM" in the install's timezone. */
+export function localTime(at: number | string, timeZone: string = installTimezone()): string {
+  return new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', minute: '2-digit' }).format(new Date(at))
+}
+
+export function formatGuardReport(entries: GuardEntry[], mode: GuardMode, days: number, timeZone: string = installTimezone()): string {
   const head = `Tool guard is in ${mode} mode. Last ${days} day${days === 1 ? '' : 's'}:`
   const resumed = entries.filter((e) => e.rule === 'owner-resume').length
   entries = entries.filter((e) => e.rule !== 'owner-resume')
@@ -251,7 +262,7 @@ export function formatGuardReport(entries: GuardEntry[], mode: GuardMode, days: 
     ...tail,
     '',
     'Most recent:',
-    ...entries.slice(-8).reverse().map((e) => `  ${e.at.slice(0, 16).replace('T', ' ')} ${e.tool} [${e.rule}] ${e.command.slice(0, 90)}`),
+    ...entries.slice(-8).reverse().map((e) => `  ${localStamp(e.at, timeZone)} ${e.tool} [${e.rule}] ${e.command.slice(0, 90)}`),
   ]
   if (mode === 'log') {
     lines.push('', 'Each one above is either a real catch or a false refusal. If they all look like real catches, set TOOL_GUARD=enforce.')

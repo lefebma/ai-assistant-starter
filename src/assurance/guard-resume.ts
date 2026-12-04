@@ -6,7 +6,7 @@
  * chat or all of them. It never lifts anything blind: with no argument it only
  * lists. Owner chat only (the caller checks).
  */
-import type { GuardEntry } from './tool-guard.js'
+import { localStamp, localTime, type GuardEntry } from './tool-guard.js'
 
 export type HeldChat = { session: string; mode: 'restricted' | 'stopped'; strikes: number; lastAt?: number }
 
@@ -17,11 +17,12 @@ export type GuardResumeDeps = {
   recent: (session: string) => GuardEntry[]
   /** A plain name for the conversation, e.g. web chat "Invoices". */
   describe: (session: string) => string
+  /** The install's timezone; times are shown in it (card #318). */
+  timeZone?: string
 }
 
 const SHORT = 8
 const short = (session: string) => session.slice(0, SHORT)
-const when = (ms?: number) => (ms ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') : 'unknown time')
 
 const MODE_TEXT = {
   stopped: 'stopped (nothing runs)',
@@ -31,11 +32,11 @@ const MODE_TEXT = {
 function listing(held: HeldChat[], deps: GuardResumeDeps): string {
   const lines = [`${held.length === 1 ? 'One chat is' : `${held.length} chats are`} held by the tool guard:`]
   for (const h of [...held].sort((a, b) => (b.lastAt ?? 0) - (a.lastAt ?? 0))) {
-    lines.push('', `${short(h.session)}  ${deps.describe(h.session)}`, `  ${MODE_TEXT[h.mode]}, ${h.strikes} strike${h.strikes === 1 ? '' : 's'}, last at ${when(h.lastAt)} UTC`)
+    lines.push('', `${short(h.session)}  ${deps.describe(h.session)}`, `  ${MODE_TEXT[h.mode]}, ${h.strikes} strike${h.strikes === 1 ? '' : 's'}, last at ${h.lastAt ? localStamp(h.lastAt, deps.timeZone) : 'an unknown time'}`)
     const recent = deps.recent(h.session).filter(e => e.rule !== 'owner-resume').slice(-3)
     if (recent.length) {
       lines.push('  What it tried last:')
-      for (const e of recent) lines.push(`    ${e.at.slice(11, 16)} [${e.rule}] ${e.command.slice(0, 90)}`)
+      for (const e of recent) lines.push(`    ${localTime(e.at, deps.timeZone)} [${e.rule}] ${e.command.slice(0, 90)}`)
     }
   }
   lines.push('', `If those look like ordinary work, send /guard resume ${short(held[0].session)} (or another id), or /guard resume all. Resuming clears that chat's strikes.`)
