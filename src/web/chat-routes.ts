@@ -6,6 +6,7 @@ import { PROJECT_ROOT, liveEgressSettings } from '../config.js'
 import { buttonsFor, markOffered, offerText } from '../egress/approvals.js'
 import { UPLOADS_DIR } from '../media.js'
 import { logger } from '../logger.js'
+import { isShuttingDown } from '../shutdown-state.js'
 import { listModelChoices } from '../models/catalog.js'
 import { effortLevelsFor } from '../models/effort.js'
 import { runtimeIdFor } from '../runtime/index.js'
@@ -113,6 +114,31 @@ async function jsonBody(ctx: WebContext, max?: number): Promise<Record<string, u
 export function interruptedContent(partial: string): string | null {
   const words = partial.replace(/\[\[[a-z]+:[^\]]*(\]\])?/gi, '').replace(/\[\[[^\]]*$/, '').replace(/\[$/, '').trim()
   return words ? `${words}\n\n*Stopped.*` : null
+}
+
+/** Stored when a restart cut a reply off, so the owner knows to send the message again. */
+export const RESTART_NOTE = '*Interrupted: the assistant restarted before this reply finished. Send the message again.*'
+
+/** What a turn cut off by a restart leaves: what it had written, then the note. */
+export function restartContent(partial: string): string {
+  const kept = interruptedContent(partial)
+  return kept ? kept.replace(/\*Stopped\.\*$/, RESTART_NOTE) : RESTART_NOTE
+}
+
+/** A stopped turn's stored text: a restart always leaves a note, the owner's Stop only the words so far. */
+function cutOffContent(partial: string): string | null {
+  return isShuttingDown() ? restartContent(partial) : interruptedContent(partial)
+}
+
+/**
+ * Settle a turn a restart left running. When the conversation ends on the
+ * owner's message (no reply, not even a partial one), say the reply was lost
+ * instead of leaving the message hanging.
+ */
+export function settleCutOff(id: string): void {
+  if (settleStale(id, running.has(id)) === 0) return
+  const last = listMessages(id).at(-1)
+  if (last?.role === 'user') addMessage(id, 'assistant', RESTART_NOTE, [], [])
 }
 
 /** A plain-language reason for the owner; never a stack. */
@@ -332,7 +358,7 @@ async function answer(
             else if (r.kind === 'paused') {
               paused = true
               sse.writeEvent('reply', { message: stored(latestAssistantMessageId(id)!) })
-            } else reply(interruptedContent(r.partial) ?? '*Stopped.*')
+            } else reply(cutOffContent(r.partial) ?? '*Stopped.*')
           } catch (err) {
             logger.error({ err, conversationId: id }, 'web command turn failed')
             reply(ownerMessage(err))
@@ -379,7 +405,7 @@ async function answer(
       sse.writeEvent('paused', { text: r.text })
       paused = true
     } else if (r.kind === 'cancelled') {
-      const kept = interruptedContent(r.partial)
+      const kept = cutOffContent(r.partial)
       if (kept) addMessage(id, 'assistant', kept, [], [])
       sse.writeEvent('done', { cancelled: true })
     }
@@ -578,7 +604,7 @@ registerWebRoutes([
       const id = ctx.params[0]!
       const conv = getConversation(ctx.chatId, id)
       if (!conv) return sendError(ctx.res, 404, 'not_found')
-      settleStale(id, running.has(id))
+      settleCutOff(id)
       sendJson(ctx.res, 200, {
         conversation: convJson(conv),
         messages: listMessages(id).map(msgJson),
@@ -634,7 +660,7 @@ registerWebRoutes([
       const earlier = findByClientId(id, clientId)
       if (earlier) return sendJson(ctx.res, 202, { item: itemJson(earlier) })
 
-      settleStale(id, running.has(id))
+      settleCutOff(id)
       const busy = running.has(id) || hasQueued(id)
       const secretKey = !text.startsWith('/') && webSecretAwaited(ctx.chatId)
       // The answer a pending /support waits for also runs at once: a message
@@ -720,7 +746,7 @@ registerWebRoutes([
     handler(ctx) {
       const id = ctx.params[0]!
       if (!getConversation(ctx.chatId, id)) return sendError(ctx.res, 404, 'not_found')
-      settleStale(id, running.has(id))
+      settleCutOff(id)
       const sse = openSse(ctx.res, { heartbeatMs: 15_000 })
       // A queue a restart left waiting starts once someone is watching.
       if (!running.has(id)) startNext(ctx.chatId, id)
