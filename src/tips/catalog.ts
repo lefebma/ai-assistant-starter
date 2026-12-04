@@ -204,6 +204,13 @@ export const TIPS: Tip[] = [
     commands: ['/connect'],
   },
   {
+    id: 'guard-resume',
+    since: '1.97.0',
+    text: 'If I keep hitting my safety guard, it can pause my commands in a chat. You can see what I tried and let me carry on with /guard resume.',
+    tryIt: 'Send /guard resume to see whether any chat is paused.',
+    commands: ['/guard'],
+  },
+  {
     id: 'more-gmail',
     since: '1.66.0',
     text: 'You can connect more than one Gmail account and name the one you want each time.',

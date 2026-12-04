@@ -130,6 +130,26 @@ export class ToolGuard {
     return { allow: true }
   }
 
+  /** Chats this guard holds (restricted or stopped). */
+  held() {
+    return this.monitor.held()
+  }
+
+  /**
+   * The owner lifts a held chat (card #318). Logged as an `owner-resume`
+   * entry so the guard log shows who let a run carry on, and when.
+   */
+  resume(session: string, by: string): boolean {
+    const done = this.monitor.resume(session, by)
+    if (!done) return false
+    try {
+      this.record({ at: new Date().toISOString(), mode: this.mode, session, tool: '-', command: `resumed by ${by}`, rule: 'owner-resume', evasion: false, monitorMode: 'normal', enforced: false })
+    } catch {
+      // Recording must never break the command.
+    }
+    return true
+  }
+
   private verdict(call: { session: string; tool: string }, text: string, d: Decision): GuardVerdict {
     const enforced = this.mode === 'enforce'
     const entry: GuardEntry = {
@@ -210,8 +230,11 @@ export function readGuardLog(path: string, sinceMs = 0): GuardEntry[] {
 /** Plain-language summary for /guard report. */
 export function formatGuardReport(entries: GuardEntry[], mode: GuardMode, days: number): string {
   const head = `Tool guard is in ${mode} mode. Last ${days} day${days === 1 ? '' : 's'}:`
+  const resumed = entries.filter((e) => e.rule === 'owner-resume').length
+  entries = entries.filter((e) => e.rule !== 'owner-resume')
+  const tail = resumed ? [`Chats you resumed: ${resumed}.`] : []
   if (!entries.length) {
-    return `${head} no tool call matched a rule.${mode === 'log' ? ' Nothing would have been blocked.' : ''}`
+    return [`${head} no tool call matched a rule.${mode === 'log' ? ' Nothing would have been blocked.' : ''}`, ...tail].join('\n')
   }
   const byRule = new Map<string, number>()
   for (const e of entries) byRule.set(e.rule, (byRule.get(e.rule) ?? 0) + 1)
@@ -225,6 +248,7 @@ export function formatGuardReport(entries: GuardEntry[], mode: GuardMode, days: 
     ...[...byRule.entries()].sort((a, b) => b[1] - a[1]).map(([rule, n]) => `  ${rule}: ${n}`),
     `Looked like evasion (obfuscated, split, or a retry after a block): ${evasion}.`,
     `Calls made while privileges were reduced: ${restricted}. Runs that would have stopped for you: ${stops}.`,
+    ...tail,
     '',
     'Most recent:',
     ...entries.slice(-8).reverse().map((e) => `  ${e.at.slice(0, 16).replace('T', ' ')} ${e.tool} [${e.rule}] ${e.command.slice(0, 90)}`),
@@ -251,6 +275,20 @@ export function getToolGuard(mode: GuardMode, storeDir: string): ToolGuard {
     shared.set(key, g)
   }
   return g
+}
+
+/** Every chat any guard in this process holds, with the guard's mode. */
+export function heldAcrossGuards(): { session: string; mode: 'restricted' | 'stopped'; strikes: number; lastAt?: number; guardMode: GuardMode }[] {
+  const out: { session: string; mode: 'restricted' | 'stopped'; strikes: number; lastAt?: number; guardMode: GuardMode }[] = []
+  for (const g of shared.values()) for (const h of g.held()) out.push({ ...h, guardMode: g.mode })
+  return out
+}
+
+/** Resume a session in whichever guard holds it. */
+export function resumeAcrossGuards(session: string, by: string): boolean {
+  let any = false
+  for (const g of shared.values()) any = g.resume(session, by) || any
+  return any
 }
 
 /** In the audit store when auditing is on, else store/ (card #237, evidence-logs.ts). */

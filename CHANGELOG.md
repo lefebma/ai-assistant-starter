@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.97.0 - 2026-12-04
+
+- **New: `/guard resume` lets the owner release a chat the tool guard has held (card #318).** In enforce mode a chat that keeps hitting the guard is limited to read-only commands (three strikes in 24 hours) or stopped (five). Until now a stopped chat had no way out short of starting a new chat or restarting the assistant.
+  - **`/guard resume`** lists every held chat: which one it is (your chat, another chat by its label, or a web chat by its title), whether it is limited or stopped, its strikes, and the last few things it tried. It does not release anything by itself.
+  - **`/guard resume <id>`** releases one (the first eight characters of the id shown in the list), **`/guard resume all`** releases every held chat. Releasing clears that chat's strikes, disguised attempts included.
+  - **Owner's chat only,** like `/guard report`. Each release is written to the guard log as `owner-resume`, and `/guard report` counts them as "Chats you resumed".
+  - Works in the web chat too. `/guard` is now in the command menu, and a tip points to it.
+
 ## 1.96.0 - 2026-12-04
 
 - **Removed: shared workspaces (card #319).** A shared workspace was a git folder two assistants kept in step in the background, and the only thing stopping private material from reaching the other side was a list of banned phrases on each box. Anything not on the list went through, and a box with no list had no protection at all. To work with someone, use a Slack channel you both belong to, with each assistant as its own bot: see `docs/SLACK-COLLABORATION.md`.

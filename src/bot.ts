@@ -11,9 +11,10 @@ import { execFileSync } from 'node:child_process'
 import { homedir, hostname } from 'node:os'
 
 import { PRIMARY_CHAT_ID, TYPING_REFRESH_MS, OPENAI_API_KEY, SUPPORT_EMAIL, REQUEST_EMAIL, PUBLIC_HOSTNAME, HTTP_PORT, SHORTCUT_WAIT_SECONDS, STORE_DIR, TOOL_GUARD, ROLES_FILE, EGRESS, liveEgressSettings } from './config.js'
-import { readGuardLog, formatGuardReport, guardLogPath, parseGuardMode } from './assurance/tool-guard.js'
+import { readGuardLog, formatGuardReport, guardLogPath, parseGuardMode, heldAcrossGuards, resumeAcrossGuards } from './assurance/tool-guard.js'
+import { guardResumeCommand } from './assurance/guard-resume.js'
 import { roleLogPath, formatRoleReport, type RoleLogEntry } from './assurance/scope-gate.js'
-import { getSession, setSession, clearSession, getMemoriesForChat, getSessionMeta, bumpSessionMessageCount } from './db.js'
+import { getSession, setSession, clearSession, getMemoriesForChat, getSessionMeta, bumpSessionMessageCount, findSessionOwner } from './db.js'
 import { sessionToStore } from './runtime/missing-session.js'
 import { createTask, getAllTasks, deleteTask, pauseTask, resumeTask, setTaskRole } from './db.js'
 import { loadRoles } from './assurance/roles.js'
@@ -2278,6 +2279,25 @@ async function routeText(adapter: PlatformAdapter, msg: IncomingMessage, opts: {
       await adapter.sendMessage(chatId, 'The tool guard report is only available in the owner\'s chat.')
       return true
     }
+    const parts = trimmed.split(/\s+/)
+    if ((parts[1] ?? '').toLowerCase() === 'resume') {
+      // Lift a chat the guard restricted or stopped (card #318). Lists first;
+      // only an id or `all` resumes.
+      const log = readGuardLog(guardLogPath(STORE_DIR), Date.now() - 7 * 86_400_000)
+      const text = guardResumeCommand(parts.slice(2).join(' '), {
+        held: heldAcrossGuards,
+        resume: (session) => resumeAcrossGuards(session, `owner (chat ${chatId})`),
+        recent: (session) => log.filter((e) => e.session === session),
+        describe: (session) => {
+          const o = findSessionOwner(session)
+          if (!o) return 'a scheduled job or an earlier conversation'
+          if (o.kind === 'web') return `web chat "${o.title || 'New chat'}"`
+          return isPrimaryChat(o.chatId) ? 'your chat' : `chat ${o.label ?? o.chatId}`
+        },
+      })
+      await adapter.sendMessage(chatId, text)
+      return true
+    }
     const days = Math.min(90, Math.max(1, parseInt(trimmed.split(/\s+/)[2] ?? '7', 10) || 7))
     const since = Date.now() - days * 86_400_000
     const entries = readGuardLog(guardLogPath(STORE_DIR), since)
@@ -2484,6 +2504,7 @@ export const COMMAND_MENU: Array<{ command: string; description: string }> = [
   { command: 'steer', description: 'Inject mid-run steering message' },
   { command: 'tips', description: 'See what you have not tried yet' },
   { command: 'egress', description: 'Sites your assistant can open (list/allow/remove)' },
+  { command: 'guard', description: 'Safety guard report; resume a paused chat' },
   { command: 'skill', description: 'Manage skills (list/enable/disable/reload)' },
   { command: 'secret', description: 'Manage API keys in the encrypted vault' },
   { command: 'connect', description: 'Connect Gmail, Outlook or Google Drive (sign-in link)' },
