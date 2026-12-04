@@ -7,7 +7,7 @@ store/
 **/vault.key
 **/secrets.json
 /workspace/
-# Old shared-workspace clones (feature removed in 1.95.0) stay out of git.
+# Old shared-workspace clones (feature removed in 1.96.0) stay out of git.
 workspaces/
 docs/.obsidian/
 *.log

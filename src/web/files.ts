@@ -30,7 +30,7 @@ export const HIDDEN_DIRS = new Set([
   'public',
   '.claude',
   // Operational data. Logs and support bundles cover every chat on the box,
-  // and an old shared-workspace clone (removed in 1.95.0) may hold a deploy key.
+  // and an old shared-workspace clone (removed in 1.96.0) may hold a deploy key.
   'logs',
   'support-requests',
   'feature-requests',

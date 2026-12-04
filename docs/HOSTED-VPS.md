@@ -55,6 +55,9 @@ machine you can snapshot, rebuild, and reach without touching their hardware.
   (`store/vault`, `vault-cli get`, the keyring entry; card #316). The vault
   key is still a file `havn` can read, because the bot and its tools run as
   the same user, so `enforce` matters on hosted boxes.
+  Blocked attempts count as strikes for 24 hours. Three inside that window
+  limit the chat to read-only commands until they age out; five stop the run
+  until the owner resumes it (card #318).
 - **No GitHub credential on the box.** A new box downloads the latest
   release of the public repo, anonymously, and checks its sha256. There is no
   deploy token any more, and no private-fork install: the generator refuses
@@ -242,7 +245,7 @@ defaults, rather than quietly ignoring them. What is where:
 | `/opt/havn/PROFILE.md`, `PERSONALITY.md`, `CLAUDE.md`, `seed-jobs.json` | root (links) | Root-owned symlinks into `owner/`, so the owner's files stay editable and the links cannot be repointed. |
 | `/opt/havn/.env` | root (link) | A link to `/etc/havn/havn.env`. |
 | `/etc/havn/havn.env` | root:havn 0640 | The settings. `havn` reads it, only root writes it. |
-| `/etc/havn/gitconfig`, `ssh_config`, `roles.json` | root 0644 | Git and ssh settings (used by shared workspaces until 1.95.0), and the roles file. |
+| `/etc/havn/gitconfig`, `ssh_config`, `roles.json` | root 0644 | Git and ssh settings (used by shared workspaces until 1.96.0), and the roles file. |
 | `/etc/havn/setup-imported` | root | Marker: web setup's settings were imported once. |
 | `/usr/local/lib/havn/havn-root.mjs`, `VERSION` | root | The root tool and the release it came from. It is never run from `/opt/havn`. |
 | `/etc/systemd/system/havn-update.path`, `havn-update.service` | root | Start the root update when the bot asks for one. |
@@ -1399,7 +1402,7 @@ access, which connections made through this runbook already have.
 
 ### Known limits of the root-owned layout
 
-- **Workspace `.git` check to exec (R8): gone in 1.95.0.** Shared
+- **Workspace `.git` check to exec (R8): gone in 1.96.0.** Shared
   workspaces were removed, so the bot no longer runs git on a folder the
   assistant can write, and nothing runs git outside the egress fence.
 - **First-boot provisioning runs built code as root once (R23).** The

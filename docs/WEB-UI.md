@@ -194,7 +194,7 @@ every chat on the box, or anything secret. It hides:
   `deploy`, `public`, `dist`, `dist-installer`, `node_modules` and `coverage`.
 - **Stores and operational data:** `store` (the database and saved keys),
   `logs`, `support-requests`, `certification`, and `workspaces` (copies
-  left by shared workspaces before 1.95.0, which may hold access keys).
+  left by shared workspaces before 1.96.0, which may hold access keys).
 - **Saved settings and keys:** anything whose name starts with a dot, such as
   `.env`, `.git` or `.claude`, plus `roles.json` and `key_pair.txt`.
 - **Anything that looks like a credential:** names with `token`, `secret` or

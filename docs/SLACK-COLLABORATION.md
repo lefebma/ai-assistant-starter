@@ -5,7 +5,7 @@ belong to. Each assistant joins the channel as its own bot, with its own name.
 You keep talking to your own assistant, and it posts in the channel or reads
 it when you ask.
 
-This replaces shared workspaces, which were removed in version 1.95.0. A
+This replaces shared workspaces, which were removed in version 1.96.0. A
 shared workspace was a folder two assistants kept in step in the background,
 and the only thing stopping private material from reaching the other side was
 a list of banned phrases. In a channel, everyone sees what is said, in a place

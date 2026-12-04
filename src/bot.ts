@@ -1867,13 +1867,13 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
 }
 
 /**
- * Shared workspaces were removed in 1.95.0 (card #319). The command stays so
+ * Shared workspaces were removed in 1.96.0 (card #319). The command stays so
  * anyone who types it learns where collaboration went instead of getting
  * silence. Nothing on disk is touched: an old clone under workspaces/ stays
  * until the owner deletes it, and nothing syncs or pushes any more.
  */
 export const WORKSPACE_REMOVED_REPLY =
-  'Shared workspaces were removed in version 1.95.0. Nothing syncs any more, and any old workspace folder on this computer was left as it was. ' +
+  'Shared workspaces were removed in version 1.96.0. Nothing syncs any more, and any old workspace folder on this computer was left as it was. ' +
   'To work with someone, add both assistants to a shared Slack channel: see docs/SLACK-COLLABORATION.md.'
 
 async function handleWorkspaceCommand(adapter: PlatformAdapter, chatId: string): Promise<void> {
