@@ -90,9 +90,6 @@ import { interviewNudge, markInterviewOffered, shouldOfferInterview } from './on
 import { NO_RESTART_MESSAGE, noteWelcomeTurn, shouldWelcome, takeRestartAfterReply, welcomeNudge } from './onboarding/welcome.js'
 import { loadSetupAnswers } from './setup/saved.js'
 import { resolveAssistantName, resolveOwnerName } from './request/sender.js'
-import { workspaceCommand, workspaceCommandArgs } from './workspace/commands.js'
-import { defaultSyncOne, scheduleWorkspace, unscheduleWorkspace } from './workspace/service.js'
-import { makeJoinIO } from './workspace/io.js'
 import {
   collectAudit,
   defaultAuditIO,
@@ -1869,19 +1866,18 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
   await adapter.sendMessage(chatId, 'Usage: /authorize [add|remove|list]')
 }
 
-async function handleWorkspaceCommand(adapter: PlatformAdapter, chatId: string, text: string): Promise<void> {
-  if (!isPrimaryChat(chatId)) {
-    await adapter.sendMessage(chatId, 'Only the primary chat can manage workspaces.')
-    return
-  }
-  const notify = async (t: string): Promise<void> => { await adapter.sendMessage(chatId, t) }
-  const reply = await workspaceCommand(workspaceCommandArgs(text), {
-    joinIO: makeJoinIO(),
-    notify,
-    schedule: (entry) => scheduleWorkspace(entry, { syncOne: defaultSyncOne, notify }),
-    unschedule: unscheduleWorkspace,
-  })
-  await adapter.sendMessage(chatId, reply)
+/**
+ * Shared workspaces were removed in 1.96.0 (card #319). The command stays so
+ * anyone who types it learns where collaboration went instead of getting
+ * silence. Nothing on disk is touched: an old clone under workspaces/ stays
+ * until the owner deletes it, and nothing syncs or pushes any more.
+ */
+export const WORKSPACE_REMOVED_REPLY =
+  'Shared workspaces were removed in version 1.96.0. Nothing syncs any more, and any old workspace folder on this computer was left as it was. ' +
+  'To work with someone, add both assistants to a shared Slack channel: see docs/SLACK-COLLABORATION.md.'
+
+async function handleWorkspaceCommand(adapter: PlatformAdapter, chatId: string): Promise<void> {
+  await adapter.sendMessage(chatId, WORKSPACE_REMOVED_REPLY)
 }
 
 // --- Support requests (/support) ---
@@ -2426,7 +2422,7 @@ async function routeText(adapter: PlatformAdapter, msg: IncomingMessage, opts: {
     return true
   }
   if (cmd === '/workspace') {
-    await handleWorkspaceCommand(adapter, chatId, trimmed)
+    await handleWorkspaceCommand(adapter, chatId)
     return true
   }
   if (cmd === '/support') {
@@ -2492,7 +2488,6 @@ export const COMMAND_MENU: Array<{ command: string; description: string }> = [
   { command: 'secret', description: 'Manage API keys in the encrypted vault' },
   { command: 'connect', description: 'Connect Gmail, Outlook or Google Drive (sign-in link)' },
   { command: 'authorize', description: 'Manage multi-chat access (primary only)' },
-  { command: 'workspace', description: 'Shared workspaces (primary only)' },
   { command: 'audit', description: 'Review how you have been using the assistant' },
   { command: 'support', description: 'Draft and send a support request' },
   { command: 'request', description: 'Ask for a feature your assistant does not have' },

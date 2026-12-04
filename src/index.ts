@@ -15,7 +15,6 @@ import { startAiRecovery } from './ai-recovery.js'
 import { reconcileManagedKey } from './managed-ai-cli.js'
 import { getSecret } from './vault/index.js'
 import { sendTextWithFiles } from './outbound-delivery.js'
-import { initWorkspaceService, stopWorkspaceService, defaultSyncOne } from './workspace/service.js'
 import { initUpdateNotice, stopUpdateNotice } from './update/notice-service.js'
 import { checkForUpdate, getChangelog, getCurrentVersion, restartPending, syncReplyConventions } from './updater.js'
 import { startHttpServer, stopHttpServer } from './http-server.js'
@@ -278,13 +277,6 @@ async function main(): Promise<void> {
     logger.info('Scheduler enabled')
   }
 
-  initWorkspaceService({
-    syncOne: defaultSyncOne,
-    notify: async (text) => {
-      if (PRIMARY_CHAT_ID) await adapter.sendMessage(PRIMARY_CHAT_ID, text)
-    },
-  })
-
   // Hourly check of the off-box copy (card #196). Problems go to the owner on
   // whichever platform this box talks on: Telegram, or Teams, where a
   // Telegram-only path never reached anyone (found in the part 4 drill).
@@ -499,7 +491,6 @@ async function main(): Promise<void> {
       cleanup: () => withTimeout(adapter.stop(), 3000, 'adapter.stop'),
     })
     await runBestEffortCleanup({ name: 'scheduler.stop', cleanup: () => stopScheduler() })
-    await runBestEffortCleanup({ name: 'workspace.stop', cleanup: () => stopWorkspaceService() })
     await runBestEffortCleanup({ name: 'updateNotice.stop', cleanup: () => stopUpdateNotice() })
     if (await isCdpAvailable()) {
       await runBestEffortCleanup({ name: 'chrome.stop', cleanup: async () => stopChrome() })

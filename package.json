@@ -25,7 +25,6 @@
     "audit-compare": "tsx scripts/hosted/audit-compare.ts",
     "guard-replay": "node dist/scripts/guard-replay.js",
     "status": "tsx scripts/status.ts",
-    "workspace": "tsx scripts/workspace.ts",
     "schedule": "node dist/src/schedule-cli.js",
     "seed-jobs": "tsx src/seed-jobs.ts",
     "dream": "node dist/src/dreaming/index.js",

@@ -245,7 +245,7 @@ defaults, rather than quietly ignoring them. What is where:
 | `/opt/havn/PROFILE.md`, `PERSONALITY.md`, `CLAUDE.md`, `seed-jobs.json` | root (links) | Root-owned symlinks into `owner/`, so the owner's files stay editable and the links cannot be repointed. |
 | `/opt/havn/.env` | root (link) | A link to `/etc/havn/havn.env`. |
 | `/etc/havn/havn.env` | root:havn 0640 | The settings. `havn` reads it, only root writes it. |
-| `/etc/havn/gitconfig`, `ssh_config`, `roles.json` | root 0644 | Git and ssh settings for workspace syncs, and the roles file. |
+| `/etc/havn/gitconfig`, `ssh_config`, `roles.json` | root 0644 | Git and ssh settings (used by shared workspaces until 1.96.0), and the roles file. |
 | `/etc/havn/setup-imported` | root | Marker: web setup's settings were imported once. |
 | `/usr/local/lib/havn/havn-root.mjs`, `VERSION` | root | The root tool and the release it came from. It is never run from `/opt/havn`. |
 | `/etc/systemd/system/havn-update.path`, `havn-update.service` | root | Start the root update when the bot asks for one. |
@@ -1184,7 +1184,7 @@ as root and follows symlinks. `havn` owns `logs/`, so a tool could replace the
 log with a link to, say, `/etc/sudoers.d/x` and have root write there at the
 next start. `npm run lock-box` moves an older box over.
 
-The app's own logs in that folder (workspace sync, daily sync) are still
+The app's own logs in that folder (daily sync, for example) are still
 files, written by `havn` itself, and rotate every `*.log` weekly, or as soon as one
 passes 20 MB, keeping four compressed copies (`/etc/logrotate.d/havn`).
 
@@ -1402,17 +1402,9 @@ access, which connections made through this runbook already have.
 
 ### Known limits of the root-owned layout
 
-- **Workspace `.git` check to exec (R8).** Before every git call for a
-  shared workspace, the bot checks the repo's config against an allowlist
-  and runs git with root-owned settings. Between that check and the exec,
-  `havn` (and so a tool it runs) can still rewrite `.git/config`, because
-  the workspace folder is the assistant's. A tool that rewrites it in a loop
-  could win that race on a sync, and git would then follow the repo's config
-  (a filter, for example) and run a command the tool chose. That command
-  runs as `havn` but outside the egress fence, because the bot's own git
-  calls are not fenced: it can reach the network the fence would have
-  blocked. Only boxes with a joined workspace are exposed. It is not a path
-  to root.
+- **Workspace `.git` check to exec (R8): gone in 1.96.0.** Shared
+  workspaces were removed, so the bot no longer runs git on a folder the
+  assistant can write, and nothing runs git outside the egress fence.
 - **First-boot provisioning runs built code as root once (R23).** The
   cloud-init run installs the browser libraries and sets up egress with
   code from the release it just built. It trusts that release (sha256 checked)

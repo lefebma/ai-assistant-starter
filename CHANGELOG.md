@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.96.0 - 2026-12-04
+
+- **Removed: shared workspaces (card #319).** A shared workspace was a git folder two assistants kept in step in the background, and the only thing stopping private material from reaching the other side was a list of banned phrases on each box. Anything not on the list went through, and a box with no list had no protection at all. To work with someone, use a Slack channel you both belong to, with each assistant as its own bot: see `docs/SLACK-COLLABORATION.md`.
+  - **What stops.** No more syncing, pulling or pushing, no workspace context in the assistant's prompt, and no workspace warning at start. `npm run workspace` is gone. `/workspace` now just says the feature was removed and where to go instead.
+  - **What stays.** Nothing on disk is touched: an old clone under `workspaces/` stays as it was, so you can copy anything you still need into a project, then delete it. It stays hidden from the files panel. Remove the workspace's deploy key from the repo on GitHub, and archive the repo if nobody else uses it.
+  - **Hosted boxes.** The bot no longer runs git on a folder the assistant can write, so the known limit "workspace `.git` check to exec (R8)" is gone, along with the last git calls outside the egress fence.
+- **Changed: reading a Slack channel now counts as reading outside content.** When the assistant reads a channel with the Slack skill (`slack.py read`), the turn is treated like one that read an email: its reply and anything remembered from it are marked as coming from outside, so what other people or their assistants posted is never taken as the owner's words.
+- **Changed: with Slack as the main chat, the assistant ignores every message a bot posts.** In a channel shared with other people's assistants, another bot can never give it a task. Edits and other message subtypes were already ignored.
+
 ## 1.95.0 - 2026-12-04
 
 - **Fixed: the tool guard would have refused ordinary work in enforce mode (card #318).** A 30-day replay on a client box running in log mode showed two flaws.

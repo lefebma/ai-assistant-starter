@@ -83,6 +83,9 @@ that the assistant never calls.
    SLACK_ALLOWED_USERS=U01234ABCDE
    ```
 
+To work with other people and their assistants in a shared channel, see
+`docs/SLACK-COLLABORATION.md`.
+
 ### Teams Setup
 Teams delivers messages by HTTPS, so the assistant needs a public address.
 On a hosted box this is `sudo node /opt/havn/dist/scripts/hosted/enable-teams.js <hostname>` (Caddy on 443);
@@ -549,7 +552,7 @@ A project keeps one client or topic apart from everything else: its own standing
 - `/project rename New name` renames the project you are in.
 - `/project delete Acme` says what will be removed. `/project delete Acme confirm` removes the project, its chats, memory, pinned decisions and scheduled tasks for good.
 
-A scheduled job set up while you are in a project belongs to it and follows its instructions. Projects belong to one chat, so a group's projects are separate from yours, and anyone in the group can change them. The brain folder and shared workspaces are not divided by project.
+A scheduled job set up while you are in a project belongs to it and follows its instructions. Projects belong to one chat, so a group's projects are separate from yours, and anyone in the group can change them. The brain folder is not divided by project.
 
 In the web app, press the plus next to Projects to add one and the pencil on a project to edit it. A chat started in a project stays in it, and your project in Telegram and your open chat in the web app do not affect each other.
 

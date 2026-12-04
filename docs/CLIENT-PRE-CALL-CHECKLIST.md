@@ -7,7 +7,7 @@ that picked the wrong Google account, an app password nobody had made. None of
 that is setup work, and all of it can be done ahead.
 
 The part between the lines is written for the client. Copy it into an email
-as it is, or send the forwardable copy in the shared workspace. Fill in the
+as it is, or send the forwardable copy. Fill in the
 reply date before sending.
 
 What to do with the answers is under [When it comes back](#when-it-comes-back).
