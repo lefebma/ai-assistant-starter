@@ -1,0 +1,266 @@
+/**
+ * Real-user smoke suite for the web app (/app).
+ *
+ * A real Chromium drives the real page against the real web layer, on a random
+ * loopback port with a temp store and a stub model. See docs/feature-map.md for
+ * the names used below and docs/web-smoke.md for what is and is not stubbed.
+ */
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { prepareEnv, startSmokeServer, expectLoc, type SmokeServer } from './harness.js'
+
+// PRIMARY_CHAT_ID normally comes from .env, which this suite never reads.
+vi.mock('../../src/config.js', async (orig) => ({
+  ...(await orig<typeof import('../../src/config.js')>()),
+  PRIMARY_CHAT_ID: '4242',
+}))
+
+const ARTIFACTS = process.env['SMOKE_ARTIFACTS']
+if (ARTIFACTS) mkdirSync(ARTIFACTS, { recursive: true })
+
+let srv: SmokeServer
+let browser: Browser
+const store = prepareEnv()
+
+beforeAll(async () => {
+  srv = await startSmokeServer(store)
+  browser = await chromium.launch()
+})
+afterAll(async () => {
+  await browser?.close()
+  await srv?.close()
+})
+
+async function shot(page: Page, name: string): Promise<void> {
+  if (ARTIFACTS) await page.waitForTimeout(350) // let fade-ins finish
+  if (ARTIFACTS) await page.screenshot({ path: join(ARTIFACTS, name + '.png'), fullPage: false })
+}
+
+// The link exchange allows a handful of attempts per client address per window
+// (on purpose). Behind the tunnel every browser has its own address through
+// X-Forwarded-For, which a loopback client may set, so each browser profile
+// here gets one and the suite never trips the limiter it is not testing.
+let nextClient = 1
+async function newBrowser(): Promise<BrowserContext> {
+  const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 } })
+  await ctx.setExtraHTTPHeaders({ 'x-forwarded-for': '10.20.30.' + nextClient++ })
+  return ctx
+}
+
+/** A new browser profile signed in through a one-time link, like a real first visit. */
+async function signedIn(): Promise<{ ctx: BrowserContext; page: Page }> {
+  const ctx = await newBrowser()
+  const page = await ctx.newPage()
+  if (process.env['SMOKE_DEBUG']) {
+    page.on('console', (m) => console.log('[console]', m.text()))
+    page.on('response', (r) => r.status() >= 400 && console.log('[http]', r.status(), r.url()))
+  }
+  await page.goto(srv.signInLink())
+  try {
+    await page.locator('#app').waitFor({ state: 'visible', timeout: 10_000 })
+  } catch (err) {
+    throw new Error('page never reached the app: ' + (await page.locator('body').innerText()).slice(0, 300) + ' | ' + String(err))
+  }
+  return { ctx, page }
+}
+
+async function send(page: Page, text: string): Promise<void> {
+  await page.locator('#input').fill(text)
+  await page.locator('#send').click()
+}
+
+describe('web app smoke', () => {
+  it('signs in with the one-time link, and the link cannot be reused', async () => {
+    const link = srv.signInLink()
+    const ctx = await newBrowser()
+    const page = await ctx.newPage()
+    await page.goto(link)
+    await page.locator('#app').waitFor({ state: 'visible' })
+    // The token is scrubbed from the address bar straight away.
+    expect(page.url()).not.toContain('token=')
+    await expectLoc(page.locator('#brand-name')).not.toHaveText('')
+    await shot(page, '01-signed-in')
+    // The session survives a reload with no link.
+    await page.reload()
+    await page.locator('#app').waitFor({ state: 'visible' })
+
+    // The same link in a fresh browser is refused.
+    const ctx2 = await newBrowser()
+    const page2 = await ctx2.newPage()
+    await page2.goto(link)
+    await page2.locator('#signin').waitFor({ state: 'visible' })
+    await expectLoc(page2.locator('#signin-note')).toContainText('expired or was already used')
+    await shot(page2, '02-link-reused')
+    await ctx.close()
+    await ctx2.close()
+  })
+
+  it('shows Sign in with no session', async () => {
+    const ctx = await newBrowser()
+    const page = await ctx.newPage()
+    await page.goto(srv.base + '/app')
+    await page.locator('#signin').waitFor({ state: 'visible' })
+    await expectLoc(page.locator('#app')).toBeHidden()
+    await ctx.close()
+  })
+
+  it('sends a message and shows the reply', async () => {
+    const { ctx, page } = await signedIn()
+    await send(page, 'hello smoke-chat-1')
+    await expectLoc(page.locator('#messages .msg.user').first()).toContainText('smoke-chat-1')
+    await expectLoc(page.locator('#messages .msg.assistant').last()).toContainText('Stub reply for smoke-chat-1')
+    await shot(page, '03-chat-reply')
+    // The chat appears in the sidebar and survives a reload.
+    await page.reload()
+    await page.locator('#app').waitFor({ state: 'visible' })
+    await page.locator('.chat-open').first().click()
+    await expectLoc(page.locator('#messages')).toContainText('Stub reply for smoke-chat-1')
+    await ctx.close()
+  })
+
+  it('queues a message sent mid-reply, then runs it in order', async () => {
+    const { ctx, page } = await signedIn()
+    await send(page, 'HOLD smoke-first')
+    await expectLoc(page.locator('#stop')).toBeVisible()
+    await vi.waitFor(() => expect(srv.runtime.held).toBe(1))
+    await send(page, 'smoke-second')
+    const queued = page.locator('#messages .msg.user.queued')
+    await expectLoc(queued).toHaveCount(1)
+    await expectLoc(queued).toContainText('smoke-second')
+    await expectLoc(queued.getByRole('button', { name: 'Edit' })).toBeVisible()
+    await expectLoc(queued.getByRole('button', { name: /Remove/ })).toBeVisible()
+    await shot(page, '04-queued')
+    srv.runtime.releaseAll()
+    await expectLoc(page.locator('#messages .msg.assistant').last()).toContainText('Stub reply for smoke-second')
+    await expectLoc(page.locator('#messages .msg.user.queued')).toHaveCount(0)
+    await expectLoc(page.locator('#messages .msg.assistant')).toHaveCount(2)
+    await ctx.close()
+  })
+
+  it('removes a waiting message before it starts', async () => {
+    const { ctx, page } = await signedIn()
+    const before = srv.runtime.calls.length
+    await send(page, 'HOLD smoke-keep')
+    await vi.waitFor(() => expect(srv.runtime.held).toBe(1))
+    await send(page, 'smoke-dropme')
+    await page.locator('#messages .msg.user.queued').getByRole('button', { name: /Remove/ }).click()
+    await expectLoc(page.locator('#messages .msg.user.queued')).toHaveCount(0)
+    srv.runtime.releaseAll()
+    await expectLoc(page.locator('#messages .msg.assistant').last()).toContainText('Stub reply for smoke-keep')
+    await page.waitForTimeout(300)
+    expect(srv.runtime.calls.slice(before).some((c) => c.message.includes('smoke-dropme'))).toBe(false)
+    await ctx.close()
+  })
+
+  it('Stop ends the reply in progress', async () => {
+    const { ctx, page } = await signedIn()
+    await send(page, 'HOLD smoke-stopme')
+    await vi.waitFor(() => expect(srv.runtime.held).toBe(1))
+    await page.locator('#stop').click()
+    await expectLoc(page.locator('#stop')).toBeHidden()
+    await expectLoc(page.locator('#messages')).not.toContainText('Stub reply for smoke-stopme')
+    await ctx.close()
+  })
+
+  it('shows the slash menu on "/" and runs a command', async () => {
+    const { ctx, page } = await signedIn()
+    await page.locator('#input').fill('/')
+    const menu = page.locator('#cmd-menu')
+    await expectLoc(menu).toBeVisible()
+    await expectLoc(menu.locator('.cmd-item').first()).toBeVisible()
+    await expectLoc(menu).toContainText('/newchat')
+    await expectLoc(menu).toContainText('/cancel')
+    await shot(page, '05-slash-menu')
+    await page.locator('#input').fill('/decisions')
+    await page.locator('#send').click()
+    // A command answers from the app itself, not the model.
+    await expectLoc(page.locator('#messages .msg.assistant').last()).toContainText(/decision/i)
+    await ctx.close()
+  })
+
+  it('attaches a file in the tray, sends it, and can remove one before sending', async () => {
+    const { ctx, page } = await signedIn()
+    const dir = join(tmpdir(), 'fixture-attach-' + process.pid)
+    mkdirSync(dir, { recursive: true })
+    const keep = join(dir, 'report-smoke.txt')
+    const toss = join(dir, 'discard-smoke.txt')
+    writeFileSync(keep, 'quarterly numbers\n')
+    writeFileSync(toss, 'not this one\n')
+    await page.locator('#attach-input').setInputFiles([keep, toss])
+    const tray = page.locator('#tray')
+    await expectLoc(tray.locator('.tray-item')).toHaveCount(2)
+    await expectLoc(tray.locator('.tray-item.uploading, .tray-item.failed')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Remove discard-smoke.txt' }).click()
+    await expectLoc(tray.locator('.tray-item')).toHaveCount(1)
+    await shot(page, '06-attachment-tray')
+    await send(page, 'see attached smoke-attach')
+    if (process.env['SMOKE_DEBUG']) { await page.waitForTimeout(2000); console.log('DBG', await page.locator('#messages').innerText(), await page.locator('#composer-note').innerText()) }
+    await expectLoc(page.locator('#messages .msg.assistant').last()).toContainText('Stub reply for smoke-attach')
+    await expectLoc(page.locator('#messages .msg.user').last()).toContainText('report-smoke.txt')
+    expect(srv.runtime.calls.at(-1)!.message).toContain('report-smoke.txt')
+    await expectLoc(tray).toBeHidden()
+    await ctx.close()
+  })
+
+  it('files panel lists the folder, previews a file and closes the preview', async () => {
+    const { ctx, page } = await signedIn()
+    // Wide windows open the panel by default; narrow ones need the button.
+    if ((await page.locator('#open-right').getAttribute('aria-pressed')) !== 'true') await page.locator('#open-right').click()
+    const tree = page.locator('#tree')
+    await expectLoc(tree.getByRole('button', { name: 'hello.md' })).toBeVisible()
+    await expectLoc(tree.getByRole('button', { name: 'notes' })).toBeVisible()
+    await tree.getByRole('button', { name: 'notes' }).click()
+    await expectLoc(tree.getByRole('button', { name: 'todo.txt' })).toBeVisible()
+    await tree.getByRole('button', { name: 'hello.md' }).click()
+    await expectLoc(page.locator('#preview')).toBeVisible()
+    await expectLoc(page.locator('#preview-name')).toHaveText(/hello\.md/)
+    await expectLoc(page.locator('#preview-body')).toContainText('Hello from the fixture')
+    await shot(page, '07-files-preview')
+    await page.locator('#preview-close').click()
+    await expectLoc(page.locator('#preview')).toBeHidden()
+    // Nothing from the real checkout leaks in.
+    await expectLoc(tree).not.toContainText('package.json')
+    await ctx.close()
+  })
+
+  it('settings opens, lists connections and signed-in devices, and closes', async () => {
+    const { ctx, page } = await signedIn()
+    await page.locator('#open-settings').click()
+    const dlg = page.locator('#settings')
+    await expectLoc(dlg).toBeVisible()
+    await expectLoc(dlg.locator('#conn-title')).toBeVisible()
+    await expectLoc(dlg.locator('#devices li').first()).toBeVisible()
+    await shot(page, '08-settings')
+    await page.locator('#settings-close').click()
+    await expectLoc(dlg).toBeHidden()
+    await ctx.close()
+  })
+
+  it('signing out from Settings returns to Sign in', async () => {
+    const { ctx, page } = await signedIn()
+    await page.locator('#open-settings').click()
+    await page.locator('#dev-signout').click()
+    await page.locator('#signin').waitFor({ state: 'visible' })
+    await page.reload()
+    await page.locator('#signin').waitFor({ state: 'visible' })
+    await ctx.close()
+  })
+
+  it('creates a project from the sidebar and lists it', async () => {
+    const { ctx, page } = await signedIn()
+    await expectLoc(page.locator('#projects-title')).toBeVisible()
+    await expectLoc(page.locator('#goals-title')).toBeVisible()
+    await page.locator('#project-add').click()
+    await expectLoc(page.locator('#project-dialog')).toBeVisible()
+    await page.locator('#project-name').fill('Smoke Project')
+    await page.locator('#project-instructions').fill('Be brief.')
+    await shot(page, '09-new-project')
+    await page.locator('#project-form').evaluate((f: HTMLFormElement) => f.requestSubmit())
+    await expectLoc(page.locator('#project-dialog')).toBeHidden()
+    await expectLoc(page.locator('#projects .project-name')).toContainText('Smoke Project')
+    await ctx.close()
+  })
+})

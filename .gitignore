@@ -37,3 +37,6 @@ deploy/rendered/
 
 # wrangler local state (deploy/audit-witness)
 .wrangler/
+
+# Web smoke proof bundles (screenshots, JSON, summary)
+/artifacts/
