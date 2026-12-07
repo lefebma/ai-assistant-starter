@@ -4,6 +4,7 @@
 import * as api from './api.js'
 import { renderMarkdown } from './markdown.js'
 import { updateInfo, RESTART_TEXT } from './update.js'
+import { EXPORT_NOTE, exportErrorText, exportFilename } from './export.js'
 import { totalLine, voiceMeter, formatMoney, formatMinutes, USAGE_NOTE, USAGE_EMPTY } from './usage.js'
 import { runsNow, newClientId, queueLabel } from './queue.js'
 import { historyFrom, createRecall, copyLabel } from './history.js'
@@ -3686,6 +3687,43 @@ async function loadUsage() {
   }
 }
 
+function loadExport() {
+  const section = $('export-section')
+  const on = Boolean(state.me && state.me.isPrimary)
+  if (on) $('export-note').textContent = EXPORT_NOTE
+  show(section, on)
+  note($('export-status'), '')
+}
+
+$('export-download').addEventListener('click', async () => {
+  const btn = $('export-download')
+  if (btn.disabled) return
+  btn.disabled = true
+  const label = btn.textContent
+  btn.textContent = 'Preparing...'
+  note($('export-status'), '')
+  $('export-status').classList.remove('warn')
+  try {
+    const { blob, filename } = await api.getFile('/api/web/export')
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = exportFilename(filename)
+    document.body.append(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 10000)
+    note($('export-status'), 'Export downloaded (' + a.download + ').')
+  } catch (err) {
+    const text = err && err.status === 401 ? '' : exportErrorText(err && err.status)
+    note($('export-status'), text)
+    $('export-status').classList.add('warn')
+  } finally {
+    btn.disabled = false
+    btn.textContent = label
+  }
+})
+
 function openSettings() {
   closeDrawers()
   note($('dev-note'), '')
@@ -3695,6 +3733,7 @@ function openSettings() {
   loadConnections(false)
   loadProactive()
   loadUsage()
+  loadExport()
   loadDevices()
 }
 

@@ -40,6 +40,12 @@ export async function get(path) {
   return readBody(res)
 }
 
+/** GET a file as a Blob, with the filename the server suggested (card #287). */
+export async function getFile(path) {
+  const res = await check(await fetch(path, { credentials: 'same-origin' }))
+  return { blob: await res.blob(), filename: res.headers.get('content-disposition') || '' }
+}
+
 export async function post(path, body = {}) {
   const res = await check(
     await fetch(path, {

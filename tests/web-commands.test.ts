@@ -182,6 +182,21 @@ describe('web chat commands', () => {
     expect(conv.getConversation('777', id)!.title).toBe('')
   })
 
+  it('/export points at Settings > Export and sends nothing to the agent (card #287)', async () => {
+    const r = useRuntime()
+    const id = await newConv()
+    const evs = await chat(id, '/export')
+    expect(replies(evs)[0].content).toMatch(/Settings > Export/)
+    expect(r.calls).toHaveLength(0)
+    const db = await import('../src/db.js')
+    db.addAuthorizedChat('777', 'test', '4242')
+    const other = sessionFor('777')
+    const c = await post('/api/web/conversations', { projectId: '' }, other)
+    const oid = ((await c.json()) as any).conversation.id
+    const res = await post(`/api/web/conversations/${oid}/chat`, { text: '/export' }, other)
+    expect(replies(parseSse(await res.text()))[0].content).toMatch(/only available from the main chat/)
+  })
+
   it('/tips answers in the conversation and its buttons never reach the agent (card #273)', async () => {
     const r = useRuntime()
     const { loadState } = await import('../src/tips/state.js')

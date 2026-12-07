@@ -2314,6 +2314,16 @@ async function routeText(adapter: PlatformAdapter, msg: IncomingMessage, opts: {
     await adapter.sendMessage(chatId, await egressCommand(isPrimaryChat(chatId), EGRESS === 'enforce', trimmed.slice(cmd.length).trim(), `chat:${chatId}`, siteApprovalDeps))
     return true
   }
+  if (cmd === '/export') {
+    // The zip is downloaded in the web app (it needs the web session), never sent to a chat.
+    await adapter.sendMessage(
+      chatId,
+      isPrimaryChat(chatId)
+        ? 'To export your chats, memories, goals and pinned decisions, open the web app (send /app for a sign-in link), then Settings > Export > Download export. Nothing is sent here.'
+        : 'Export is only available from the main chat.',
+    )
+    return true
+  }
   if (cmd === '/decide' || cmd === '/decisions') {
     await adapter.sendMessage(chatId, decisionCommand(commandScope(adapter, chatId), cmd, trimmed.slice(cmd.length).trim()))
     return true
@@ -2500,6 +2510,7 @@ export const COMMAND_MENU: Array<{ command: string; description: string }> = [
   { command: 'memory', description: 'Show recent stored memories' },
   { command: 'decisions', description: 'Pinned decisions (list/remove)' },
   { command: 'decide', description: 'Pin a decision for this chat' },
+  { command: 'export', description: 'Download your chats and memory (in the web app)' },
   { command: 'voice', description: 'Toggle voice replies' },
   { command: 'app', description: 'Sign-in link to the web app' },
   { command: 'shortcut', description: 'Use me from Siri and Apple Shortcuts' },
