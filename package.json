@@ -30,6 +30,8 @@
     "dream": "node dist/src/dreaming/index.js",
     "dream:dev": "tsx src/dreaming/index.ts",
     "test": "vitest run",
+    "test:web-smoke": "vitest run -c vitest.web-smoke.config.ts",
+    "web-smoke:proof": "node scripts/web-smoke-proof.mjs",
     "typecheck": "tsc --noEmit",
     "setup:web": "node dist/scripts/setup-web.js"
   },
