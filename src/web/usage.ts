@@ -7,11 +7,13 @@
  */
 
 /**
- * Rough USD per minute of a live voice call (billed per second by the provider,
- * so this is an estimate and the page says so). One constant, not a setting:
- * a new env key would need a place in the root helper's allowlist.
+ * USD per minute of a live voice call: GPT-Live-1 is $0.05/min for the whole
+ * session (input and output together), billed per second. Same rate Umi uses
+ * (developers.openai.com/api/docs/models/gpt-live-1, checked 2026-09-20). It is
+ * an estimate and the page says so. One constant, not a setting: a new env key
+ * would need a place in the root helper's allowlist.
  */
-export const VOICE_USD_PER_MINUTE = 0.3
+export const VOICE_USD_PER_MINUTE = 0.05
 export const RECENT_LIMIT = 20
 
 export interface UsageCall {

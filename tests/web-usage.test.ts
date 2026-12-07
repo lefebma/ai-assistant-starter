@@ -128,9 +128,9 @@ describe('GET /api/web/usage', () => {
     expect(body.currency).toBe('USD')
     expect(body.estimate).toBe(true)
     const voice = body.meters.find((m) => m.id === 'voice')!
-    expect(voice.today).toEqual({ calls: 1, seconds: 120, costUsd: 0.6 })
-    expect(voice.last7Days).toEqual({ calls: 2, seconds: 420, costUsd: 2.1 })
-    expect(voice.month).toEqual({ calls: 2, seconds: 420, costUsd: 2.1 })
+    expect(voice.today).toEqual({ calls: 1, seconds: 120, costUsd: 0.1 })
+    expect(voice.last7Days).toEqual({ calls: 2, seconds: 420, costUsd: 0.35 })
+    expect(voice.month).toEqual({ calls: 2, seconds: 420, costUsd: 0.35 })
     expect(voice.recent).toHaveLength(2)
   })
 
@@ -159,7 +159,7 @@ describe('GET /api/web/usage', () => {
 describe('the page wording', () => {
   it('formats totals, small amounts and unknowns', async () => {
     const u = await import('../public/app/usage.js')
-    expect(u.totalLine({ calls: 1, seconds: 150, costUsd: 0.75 })).toBe('1 call, 2.5 min, $0.75')
+    expect(u.totalLine({ calls: 1, seconds: 180, costUsd: 0.15 })).toBe('1 call, 3 min, $0.15')
     expect(u.totalLine({ calls: 2, seconds: 0, costUsd: null })).toBe('2 calls, 0 min')
     expect(u.formatMoney(0.004)).toBe('$0.004')
     expect(u.formatMoney(null)).toBe('')
