@@ -14,11 +14,15 @@
  * folder is copied to a tmpdir first so the script's project-root .env
  * lookup can never pick up a developer's real keys.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { execFile } from 'node:child_process'
 import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+// Each case starts a node child (wordsmith) or pays a cold import (bot), which
+// blew the 5s default on a loaded machine (card #311).
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 })
 
 let workDir: string
 let script: string

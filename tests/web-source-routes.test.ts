@@ -3,6 +3,7 @@
  * signed-in chat gets the same 404 as a route that does not exist.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest'
+import { startOnFreePort } from './helpers/free-port.js'
 import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
@@ -101,18 +102,7 @@ beforeAll(async () => {
   server = await import('../src/http-server.js')
   routes = await import('../src/web/source-routes.js')
   logger = (await import('../src/logger.js')).logger
-  port = 5700 + Math.floor(Math.random() * 25)
-  server.startHttpServer(port)
-  const deadline = Date.now() + 5000
-  for (;;) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/__ready__`)
-      break
-    } catch (err) {
-      if (Date.now() > deadline) throw err
-      await new Promise((r) => setTimeout(r, 25))
-    }
-  }
+  port = await startOnFreePort(server)
   for (const chat of ['4242', '777']) {
     const { token } = sessions.mintWebLink(chat)
     cookies[chat] = `havn_web=${sessions.exchangeWebLink(token, 'test')!.sessionId}`

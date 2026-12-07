@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
+import { startOnFreePort } from './helpers/free-port.js'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -48,18 +49,7 @@ beforeAll(async () => {
     chatId: () => 'not-the-session-chat',
   })
   // Band 5560-5574.
-  port = 5560 + Math.floor(Math.random() * 15)
-  server.startHttpServer(port)
-  const deadline = Date.now() + 5000
-  for (;;) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/__ready__`)
-      break
-    } catch (err) {
-      if (Date.now() > deadline) throw err
-      await new Promise((r) => setTimeout(r, 25))
-    }
-  }
+  port = await startOnFreePort(server)
   const { token } = sessions.mintWebLink('4242')
   cookie = `havn_web=${sessions.exchangeWebLink(token, 'test')!.sessionId}`
 })

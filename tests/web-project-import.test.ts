@@ -1,5 +1,6 @@
 /** Card #280: project import routes. */
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest'
+import { startOnFreePort } from './helpers/free-port.js'
 
 vi.hoisted(() => {
   process.env.AGENT_STORE_DIR = `${process.env.AGENT_STORE_DIR ?? '/tmp/assistant-vitest-store'}-web-project-import-${process.pid}`
@@ -30,18 +31,7 @@ beforeAll(async () => {
   setFileRootsForTest({ root: tmp, uploadsDir: join(tmp, 'uploads') })
   const sessions = await import('../src/web/sessions.js')
   server = await import('../src/http-server.js')
-  port = 5700 + Math.floor(Math.random() * 20)
-  server.startHttpServer(port)
-  const deadline = Date.now() + 5000
-  for (;;) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/__ready__`)
-      break
-    } catch (err) {
-      if (Date.now() > deadline) throw err
-      await new Promise((r) => setTimeout(r, 25))
-    }
-  }
+  port = await startOnFreePort(server)
   const { token } = sessions.mintWebLink('4243')
   cookie = `havn_web=${sessions.exchangeWebLink(token, 'test')!.sessionId}`
 })

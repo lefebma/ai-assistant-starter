@@ -5,6 +5,10 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+// Each case starts a node child (wordsmith) or pays a cold import (bot), which
+// blew the 5s default on a loaded machine (card #311).
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 })
+
 const h = vi.hoisted(() => {
   const store = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'bot-followup-'))
   process.env['AGENT_STORE_DIR'] = store

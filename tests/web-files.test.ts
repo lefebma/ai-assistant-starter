@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
+import { startOnFreePort } from './helpers/free-port.js'
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, readdirSync, existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -61,18 +62,7 @@ beforeAll(async () => {
   files.setFileRootsForTest({ root, uploadsDir: uploads })
   server = await import('../src/http-server.js')
   // Band 5490-5519.
-  port = 5490 + Math.floor(Math.random() * 30)
-  server.startHttpServer(port)
-  const deadline = Date.now() + 5000
-  for (;;) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/__ready__`)
-      break
-    } catch (err) {
-      if (Date.now() > deadline) throw err
-      await new Promise((r) => setTimeout(r, 25))
-    }
-  }
+  port = await startOnFreePort(server)
   const { token } = sessions.mintWebLink('4242')
   cookie = `havn_web=${sessions.exchangeWebLink(token, 'test')!.sessionId}`
 })

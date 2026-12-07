@@ -8,6 +8,7 @@
  * input validation, and at the "no key" answer.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { startOnFreePort } from './helpers/free-port.js'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -42,28 +43,10 @@ afterAll(async () => {
   }
 })
 
-// 6100-6290. Not 5900: voice-link-grace.test.ts draws from that band and said
-// the same thing this comment used to, so the two collided roughly one run in
-// ten and whichever lost the race timed out waiting for a server that never
-// bound. Vitest runs these files in parallel workers, so a band is only yours
-// if no other file claims it. 6100 up is clear of fetch's blocked 6000 and of
-// the 6665-6669 IRC block.
-let nextPort = 6100 + Math.floor(Math.random() * 10) * 10
-
 async function withServer(fn: (port: number) => Promise<void>): Promise<void> {
-  const { startHttpServer, stopHttpServer } = await import('../src/http-server.js')
-  const port = nextPort++
-  startHttpServer(port)
-  const deadline = Date.now() + 5000
-  for (;;) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/__ready__`)
-      break
-    } catch (err) {
-      if (Date.now() > deadline) throw err
-      await new Promise((r) => setTimeout(r, 25))
-    }
-  }
+  const server = await import('../src/http-server.js')
+  const { stopHttpServer } = server
+  const port = await startOnFreePort(server)
   try {
     await fn(port)
   } finally {

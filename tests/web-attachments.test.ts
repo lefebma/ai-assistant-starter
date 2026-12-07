@@ -4,6 +4,7 @@
  * the file route all work on a fixture.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest'
+import { startOnFreePort } from './helpers/free-port.js'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -58,18 +59,7 @@ beforeAll(async () => {
   runtimeMod = await import('../src/runtime/index.js')
   bot = await import('../src/bot.js')
   server = await import('../src/http-server.js')
-  port = 5570 + Math.floor(Math.random() * 25)
-  server.startHttpServer(port)
-  const deadline = Date.now() + 5000
-  for (;;) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/__ready__`)
-      break
-    } catch (err) {
-      if (Date.now() > deadline) throw err
-      await new Promise((r) => setTimeout(r, 25))
-    }
-  }
+  port = await startOnFreePort(server)
   // UPLOADS_DIR is fixed at import from env.js; point the file routes at the fixture.
   ;(await import('../src/web/files.js')).setFileRootsForTest({ root: h.root, uploadsDir: UPLOADS })
   const { token } = sessions.mintWebLink('4242')

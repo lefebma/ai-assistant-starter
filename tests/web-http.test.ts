@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
+import { startOnFreePort } from './helpers/free-port.js'
 import { mkdtempSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -28,18 +29,7 @@ beforeAll(async () => {
   web = await import('../src/web/http.js')
   server = await import('../src/http-server.js')
   // Band 5450-5489: each HTTP test file draws from its own slice of 5400-5600.
-  port = 5450 + Math.floor(Math.random() * 40)
-  server.startHttpServer(port)
-  const deadline = Date.now() + 5000
-  for (;;) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/__ready__`)
-      break
-    } catch (err) {
-      if (Date.now() > deadline) throw err
-      await new Promise((r) => setTimeout(r, 25))
-    }
-  }
+  port = await startOnFreePort(server)
 })
 
 afterAll(async () => {
