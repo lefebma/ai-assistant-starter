@@ -58,6 +58,7 @@ import { watchRootUpdate } from './update/root-request.js'
 import { clearRestartNotice, pendingRestartNotice, restartNoticeMessage, shutdownExitCode } from './infra/restart.js'
 import { RESTART_EXIT_CODE } from './service/supervisor.js'
 import { logger } from './logger.js'
+import { markShuttingDown } from './shutdown-state.js'
 import { installEpipeGuard } from './infra/epipe-guard.js'
 
 const PID_FILE = resolve(STORE_DIR, 'assistant.pid')
@@ -453,6 +454,7 @@ async function main(): Promise<void> {
   const shutdown = async (): Promise<void> => {
     if (shuttingDown) return
     shuttingDown = true
+    markShuttingDown()
     logger.info('Shutting down...')
 
     const hardExit = setTimeout(() => {

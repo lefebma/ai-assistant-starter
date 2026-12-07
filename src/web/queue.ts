@@ -192,11 +192,12 @@ export function finishItem(id: number): void {
 
 /**
  * A 'running' row with no turn behind it was cut off by a restart. It is
- * finished as it stands; the messages queued behind it still run.
+ * finished as it stands; the messages queued behind it still run. Returns how
+ * many rows it settled, so the caller can tell the owner the reply was lost.
  */
-export function settleStale(conversationId: string, isRunning: boolean): void {
-  if (isRunning) return
-  db().prepare(`UPDATE web_queue SET state = 'done', ${BLANK} WHERE conversation_id = ? AND state = 'running'`).run(conversationId)
+export function settleStale(conversationId: string, isRunning: boolean): number {
+  if (isRunning) return 0
+  return db().prepare(`UPDATE web_queue SET state = 'done', ${BLANK} WHERE conversation_id = ? AND state = 'running'`).run(conversationId).changes
 }
 
 export type ChangeResult = 'ok' | 'missing' | 'started'
