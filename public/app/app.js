@@ -5,6 +5,7 @@ import * as api from './api.js'
 import { renderMarkdown } from './markdown.js'
 import { updateInfo, RESTART_TEXT } from './update.js'
 import { runsNow, newClientId, queueLabel } from './queue.js'
+import { historyFrom, createRecall, copyLabel } from './history.js'
 import { dictationMode, createDictation, insertAtCursor, formatElapsed, micProblem } from './dictation.js'
 import { kindFromName } from './filekind.js'
 import { STORAGE_KEY, pickerOptions, showPicker, resolveSource, viewFor, accountOf, needsMore, driveListUrl, driveRawUrl, driveOpenUrl, downloadName, errorText, drivePreviewPlan, safeSignInUrl, previewBlobType, foldersUrl, browseUrl, isChoosable, toggleChoice, sameChoice, choiceSummary, PICKER_ROOTS, PROMPT_TEXT, MAX_FOLDERS } from './sources.js'
@@ -24,6 +25,7 @@ const ICON = {
   file: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></svg>',
   clip: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></svg>',
   wave: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4M7 7v10M11 4v16M15 8v8M19 6v12"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h10v11H9zM5 15V4h10"/></svg>',
 }
 
 /** Build an element. attrs never include style or on* (CSP and the static test forbid them). */
@@ -67,6 +69,9 @@ const state = {
   previewBlob: '', // the object URL a Drive image or PDF preview shows, revoked when replaced
   attachments: [], // the tray: files and pasted text waiting to go with the next message
 }
+
+// Up/Down recall of this chat's sent messages (card #309).
+const recall = createRecall()
 
 // The models this box offers, from the same list /model shows (card #270).
 // The tiers stand in until the list loads.
@@ -1176,6 +1181,7 @@ function setCurrent(conv, messages, queue = []) {
   // A call belongs to its chat: showing another one ends it (it bills by the second).
   if (vc.call && (!conv || conv.id !== vc.convId)) endCall()
   state.gen++
+  recall.reset()
   state.current = conv
   state.messages = messages
   state.queue = queue
@@ -1303,7 +1309,56 @@ function messageEl(m) {
     }
     el.append(row)
   }
+  if (content.trim() && !content.startsWith(CLICK_PREFIX)) el.append(copyButton(content))
   return el
+}
+
+/** Copy text to the clipboard. The async API needs https or localhost; the plain-http LAN address falls back. */
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // fall through to the old way
+  }
+  const back = document.activeElement
+  const ta = h('textarea', { 'aria-hidden': 'true', tabindex: '-1', readonly: '' })
+  ta.value = text
+  ta.className = 'copy-scratch'
+  document.body.append(ta)
+  ta.select()
+  ta.setSelectionRange(0, text.length) // iOS copies nothing without it
+  let ok = false
+  try {
+    ok = document.execCommand('copy')
+  } catch {
+    ok = false
+  }
+  ta.remove()
+  if (back && typeof back.focus === 'function') back.focus() // a keyboard user keeps their place
+  return ok
+}
+
+/** The button under a past message: hover, focus or touch shows it; one click copies the whole text (card #309). */
+function copyButton(text) {
+  const label = h('span', { class: 'msg-copy-label', text: copyLabel(false) })
+  let timer = 0
+  const btn = h('button', { type: 'button', class: 'msg-copy', icon: 'copy', 'aria-label': 'Copy this message' }, label)
+  btn.addEventListener('click', async () => {
+    const ok = await copyText(text)
+    label.textContent = ok ? copyLabel(true) : 'Could not copy'
+    btn.setAttribute('aria-label', ok ? 'Copied' : 'Could not copy')
+    btn.classList.toggle('copied', ok)
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      label.textContent = copyLabel(false)
+      btn.setAttribute('aria-label', 'Copy this message')
+      btn.classList.remove('copied')
+    }, 1500)
+  })
+  return h('div', { class: 'msg-actions' }, btn)
 }
 
 const lines = (t) => t.split('\n').length
@@ -1966,6 +2021,7 @@ $('composer').addEventListener('submit', (e) => {
   state.attachments = []
   renderTray()
   input.value = ''
+  recall.reset()
   send(text, { tray })
 })
 
@@ -2386,6 +2442,8 @@ function paintMenu() {
   }
 }
 
+$('input').addEventListener('input', () => recall.edited($('input').value))
+
 $('input').addEventListener('input', async () => {
   // Only while the message is a bare command word, as in Telegram's menu.
   const m = $('input').value.match(/^\/(\S*)$/)
@@ -2424,6 +2482,20 @@ $('input').addEventListener('keydown', (e) => {
     closeMenu()
     e.preventDefault()
     $('composer').requestSubmit()
+    return
+  }
+  // Up and Down recall what was sent in this chat (card #309). They only act
+  // on an empty box or the first/last line, so the cursor still moves in text.
+  if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.isComposing && e.keyCode !== 229 && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+    const box = $('input')
+    const history = historyFrom(state.messages, state.queue)
+    const next = e.key === 'ArrowUp'
+      ? recall.up(box.value, box.selectionStart, box.selectionEnd, history)
+      : recall.down(box.value, box.selectionStart, box.selectionEnd, history)
+    if (next === null) return
+    e.preventDefault()
+    box.value = next
+    box.setSelectionRange(next.length, next.length)
   }
 })
 
