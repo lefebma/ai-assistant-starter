@@ -25,10 +25,11 @@
  * proven anywhere.
  */
 import { describe, it, expect, afterEach } from 'vitest'
+import { startOnFreePort } from './helpers/free-port.js'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { startHttpServer, stopHttpServer } from '../src/http-server.js'
+import { stopHttpServer } from '../src/http-server.js'
 import {
   MAX_TTS_CHARS, truncateForSpeech,
   effectiveVoice, setEffectiveVoice, isOpenAIVoice, OPENAI_VOICES, VOICE_STATE_KEY,
@@ -41,26 +42,8 @@ const PAGE = readFileSync(join(REPO, 'public', 'voice.html'), 'utf-8')
 /** The page's script, without the comments that explain what it used to do. */
 const PAGE_CODE = PAGE.replace(/^\s*\/\/.*$/gm, '')
 
-// 5100-5300. Two constraints, both learned from this file failing CI: stay off
-// the band tests/http-routes.test.ts draws from (3900-4890) so parallel workers
-// cannot collide, and stay off fetch's blocked-port list, which includes 4045
-// and 4190. A blocked port fails as "bad port" from fetch rather than as
-// anything resembling a bind error, and only when the random draw lands on it.
-let nextPort = 5100 + Math.floor(Math.random() * 20) * 10
-
 async function startServer(): Promise<number> {
-  const port = nextPort++
-  startHttpServer(port)
-  const deadline = Date.now() + 5000
-  for (;;) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/__ready__`)
-      return port
-    } catch (err) {
-      if (Date.now() > deadline) throw err
-      await new Promise((r) => setTimeout(r, 25))
-    }
-  }
+  return startOnFreePort(await import('../src/http-server.js'))
 }
 
 describe('POST /api/speak', () => {

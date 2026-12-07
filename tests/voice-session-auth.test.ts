@@ -1,4 +1,9 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
+
+// The first HTTP test pays for the cold import of the whole server module,
+// which blew the 5s default on a loaded machine (card #311).
+vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 })
+import { startOnFreePort } from './helpers/free-port.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -124,24 +129,9 @@ describe('revocation reaches the session, not just the link', () => {
 })
 
 describe('the session cookie, over HTTP', () => {
-  // 5700-5890: clear of the 5100 and 5400 bands the other HTTP suites draw
-  // from, and clear of fetch's blocked-port list (4045, 4190, 6000, 6665-6669).
-  let nextPort = 5700 + Math.floor(Math.random() * 20) * 10
 
   async function startServer(): Promise<number> {
-    const { startHttpServer } = await import('../src/http-server.js')
-    const port = nextPort++
-    startHttpServer(port)
-    const deadline = Date.now() + 5000
-    for (;;) {
-      try {
-        await fetch(`http://127.0.0.1:${port}/__ready__`)
-        return port
-      } catch (err) {
-        if (Date.now() > deadline) throw err
-        await new Promise((r) => setTimeout(r, 25))
-      }
-    }
+    return startOnFreePort(await import('../src/http-server.js'))
   }
 
   async function withServer(fn: (port: number) => Promise<void>): Promise<void> {

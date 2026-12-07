@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { startOnFreePort } from './helpers/free-port.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -121,21 +122,8 @@ describe('the /voice page gate, end to end', () => {
   // contains 4045 and 4190: both are on fetch's blocked-port list, so a draw
   // that landed on either hung the readiness loop for five seconds and then
   // threw "fetch failed", which reads exactly like a hung server and is not one.
-  let nextPort = 3800 + Math.floor(Math.random() * 20) * 10
   async function startServer(): Promise<number> {
-    const { startHttpServer } = await import('../src/http-server.js')
-    const port = nextPort++
-    startHttpServer(port)
-    const deadline = Date.now() + 5000
-    for (;;) {
-      try {
-        await fetch(`http://127.0.0.1:${port}/__ready__`)
-        return port
-      } catch (err) {
-        if (Date.now() > deadline) throw err
-        await new Promise((r) => setTimeout(r, 25))
-      }
-    }
+    return startOnFreePort(await import('../src/http-server.js'))
   }
 
   it('serves the page to a minted link and stops once it is revoked', async () => {

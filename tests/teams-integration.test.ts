@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
+import { startOnFreePort } from './helpers/free-port.js'
 import { createServer, type Server } from 'node:http'
 import { rmSync } from 'node:fs'
 import { SignJWT, exportJWK, generateKeyPair } from 'jose'
@@ -13,14 +14,14 @@ rmSync(STORE, { recursive: true, force: true })
 
 type PrivateKey = Awaited<ReturnType<typeof generateKeyPair>>['privateKey']
 
-import { startHttpServer, stopHttpServer } from '../src/http-server.js'
+import { startHttpServer, stopHttpServer, listeningPort } from '../src/http-server.js'
 import { TeamsAdapter } from '../src/platform/teams/adapter.js'
 import { InboundTokenValidator, OutboundTokenProvider, BOT_FRAMEWORK_ISSUER } from '../src/platform/teams/auth.js'
 import { BotConnector } from '../src/platform/teams/connector.js'
 import type { IncomingMessage } from '../src/platform/types.js'
 
 const APP_ID = '11111111-2222-3333-4444-555555555555'
-const APP_PORT = 3800 + Math.floor(Math.random() * 100)
+let APP_PORT = 0
 
 let privateKey: PrivateKey
 let jwks: { keys: Record<string, unknown>[] }
@@ -101,7 +102,7 @@ describe('Teams end to end (HTTP in, connector out)', () => {
       await adapter.sendMessage(m.chatId, `echo: ${m.text}`)
     })
     await adapter.start()
-    startHttpServer(APP_PORT)
+    APP_PORT = await startOnFreePort({ startHttpServer, listeningPort })
 
     const activity = {
       type: 'message',

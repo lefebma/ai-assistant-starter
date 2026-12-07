@@ -1,5 +1,6 @@
 /** Card #280: project file routes. */
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest'
+import { startOnFreePort } from './helpers/free-port.js'
 
 vi.hoisted(() => {
   process.env.AGENT_STORE_DIR = `${process.env.AGENT_STORE_DIR ?? '/tmp/assistant-vitest-store'}-web-project-files-${process.pid}`
@@ -35,18 +36,7 @@ beforeAll(async () => {
   if ('error' in mine || 'error' in theirs) throw new Error('setup')
   pid = mine.project.id
   otherPid = theirs.project.id
-  port = 5700 + Math.floor(Math.random() * 20)
-  server.startHttpServer(port)
-  const deadline = Date.now() + 5000
-  for (;;) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/__ready__`)
-      break
-    } catch (err) {
-      if (Date.now() > deadline) throw err
-      await new Promise((r) => setTimeout(r, 25))
-    }
-  }
+  port = await startOnFreePort(server)
   const { token } = sessions.mintWebLink('4243')
   cookie = `havn_web=${sessions.exchangeWebLink(token, 'test')!.sessionId}`
 })

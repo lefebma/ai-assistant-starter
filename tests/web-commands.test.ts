@@ -4,6 +4,7 @@
  * the agent unless the command itself starts a turn.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest'
+import { startOnFreePort } from './helpers/free-port.js'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -55,19 +56,7 @@ beforeAll(async () => {
   runtimeMod = await import('../src/runtime/index.js')
   bot = await import('../src/bot.js')
   server = await import('../src/http-server.js')
-  // Band 5585-5594.
-  port = 5585 + Math.floor(Math.random() * 10)
-  server.startHttpServer(port)
-  const deadline = Date.now() + 5000
-  for (;;) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/__ready__`)
-      break
-    } catch (err) {
-      if (Date.now() > deadline) throw err
-      await new Promise((r) => setTimeout(r, 25))
-    }
-  }
+  port = await startOnFreePort(server)
   cookie = sessionFor('4242')
 })
 

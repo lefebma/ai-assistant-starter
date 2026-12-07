@@ -5,6 +5,7 @@
  * session is stubbed, so no paid call is made.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest'
+import { startOnFreePort } from './helpers/free-port.js'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -111,19 +112,7 @@ beforeAll(async () => {
   bot = await import('../src/bot.js')
   server = await import('../src/http-server.js')
   voice.setVoiceChatDepsForTest(stub)
-  // Band 5720-5739.
-  port = 5720 + Math.floor(Math.random() * 20)
-  server.startHttpServer(port)
-  const deadline = Date.now() + 5000
-  for (;;) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/__ready__`)
-      break
-    } catch (err) {
-      if (Date.now() > deadline) throw err
-      await new Promise((r) => setTimeout(r, 25))
-    }
-  }
+  port = await startOnFreePort(server)
   cookie = sessionFor('4242')
   otherCookie = sessionFor('5555')
 })

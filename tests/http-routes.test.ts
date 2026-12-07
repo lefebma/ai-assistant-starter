@@ -1,34 +1,13 @@
 import { describe, it, expect, afterEach } from 'vitest'
+import { startOnFreePort } from './helpers/free-port.js'
 import { registerHttpRoute, startHttpServer, stopHttpServer, audioExtension } from '../src/http-server.js'
 import { PROJECT_ROOT } from '../src/config.js'
 import { existsSync, writeFileSync, rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-// A fresh port per test. Reusing one port across start/stop cycles raced on
-// Windows CI: rebinding a just-closed port intermittently reset the next
-// connection (ECONNRESET), which looked like a route bug and was not one.
-// The band matters as much as the freshness. 3900-4890, where this used to
-// draw from, contains 4045 and 4190, both on fetch's blocked-port list: a draw
-// that landed on either failed the readiness loop for five seconds and then
-// threw "fetch failed", which reads exactly like a hung server and is not one.
-// 5400-5600 is clear of that list and of the band tests/voice-tts.test.ts uses.
-// This file keeps 5400-5449; the web tests each take their own slice above it.
-let nextPort = 5400 + Math.floor(Math.random() * 5) * 10
-
 /** Start the server and wait until it actually answers, rather than guessing at a sleep. */
 async function startServer(): Promise<number> {
-  const port = nextPort++
-  startHttpServer(port)
-  const deadline = Date.now() + 5000
-  for (;;) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/__ready__`)
-      return port
-    } catch (err) {
-      if (Date.now() > deadline) throw err
-      await new Promise((r) => setTimeout(r, 25))
-    }
-  }
+  return startOnFreePort(await import('../src/http-server.js'))
 }
 
 describe('registerHttpRoute', () => {

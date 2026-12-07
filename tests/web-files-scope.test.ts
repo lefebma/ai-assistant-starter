@@ -5,6 +5,7 @@
  * same 404 as a missing file for the rest.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest'
+import { startOnFreePort } from './helpers/free-port.js'
 import { existsSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -63,18 +64,7 @@ beforeAll(async () => {
   runtimeMod = await import('../src/runtime/index.js')
   bot = await import('../src/bot.js')
   server = await import('../src/http-server.js')
-  port = 5600 + Math.floor(Math.random() * 25)
-  server.startHttpServer(port)
-  const deadline = Date.now() + 5000
-  for (;;) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/__ready__`)
-      break
-    } catch (err) {
-      if (Date.now() > deadline) throw err
-      await new Promise((r) => setTimeout(r, 25))
-    }
-  }
+  port = await startOnFreePort(server)
   ;(await import('../src/web/files.js')).setFileRootsForTest({ root: h.root, uploadsDir: UPLOADS })
   for (const chat of ['4242', '777']) {
     const { token } = sessions.mintWebLink(chat)

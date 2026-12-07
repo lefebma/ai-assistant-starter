@@ -10,9 +10,10 @@
  * The run-level abort contract is in tests/ai-sdk-cancel.test.ts.
  */
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { readPidWhenWritten, waitUntilGone } from './helpers/wait.js'
 
 vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 })
 
@@ -125,24 +126,21 @@ describe.skipIf(process.platform === 'win32')('bash under cancellation', () => {
     const ctrl = new AbortController()
     const started = Date.now()
     const pending = bash.execute!({ command: `sleep 30 & echo $! > ${pidFile}; wait` }, { abortSignal: ctrl.signal, toolCallId: 't', messages: [] })
-    for (let i = 0; i < 100 && !existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 20))
-    const pid = Number(readFileSync(pidFile, 'utf-8').trim())
+    const pid = await readPidWhenWritten(pidFile)
     expect(pid).toBeGreaterThan(0)
     ctrl.abort()
     await expect(pending).resolves.toBe('cancelled: the run was stopped')
     expect(Date.now() - started).toBeLessThan(10_000)
-    await new Promise((r) => setTimeout(r, 100))
-    expect(() => process.kill(pid, 0)).toThrow()
+    await waitUntilGone(pid)
   })
 
   it('a timeout also takes the whole group down, and says it timed out', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bash-timeout-'))
     const pidFile = join(dir, 'pid')
-    const out = await createTools(dir).bash.execute!({ command: `sleep 30 & echo $! > ${pidFile}; wait`, timeout_ms: 500 }, { toolCallId: 't', messages: [] })
+    const out = await createTools(dir).bash.execute!({ command: `sleep 30 & echo $! > ${pidFile}; wait`, timeout_ms: 2000 }, { toolCallId: 't', messages: [] })
     expect(out).toMatch(/^exit code: \d+ \(timed out\)/)
-    const pid = Number(readFileSync(pidFile, 'utf-8').trim())
-    await new Promise((r) => setTimeout(r, 100))
-    expect(() => process.kill(pid, 0)).toThrow()
+    const pid = await readPidWhenWritten(pidFile)
+    await waitUntilGone(pid)
   })
 
   it('a command after the cancel does not start', async () => {
