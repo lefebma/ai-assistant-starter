@@ -75,7 +75,7 @@ describe('viewer page wiring', () => {
 
   it('never puts file content in innerHTML except through renderMarkdown', () => {
     const body = js.slice(js.indexOf('async function preview('), js.indexOf('function closePreview'))
-    const uses = body.match(/innerHTML\s*=\s*[^\n]+/g) ?? []
+    const uses = (body.match(/innerHTML\s*=\s*[^\r\n]+/g) ?? []).map((u) => u.trim())
     expect(uses).toEqual(['innerHTML = renderMarkdown(text)'])
   })
 })
