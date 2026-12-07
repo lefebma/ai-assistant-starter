@@ -99,3 +99,25 @@ describe('email-alerts skill triggers', () => {
     }
   })
 })
+
+describe('useInheritedGogShim (#294)', () => {
+  it('uses the service wrapper only when the shell handed over the relay tokens', async () => {
+    const { useInheritedGogShim } = await import('../src/email-alerts/cli.js')
+    const { resolveGogBin, setGogShim } = await import('../src/infra/gog-bin.js')
+    const { join: j } = await import('node:path')
+    const store = j('store')
+    const wrapper = j(store, 'connect-bin', 'gog')
+    const exists = (p: string) => p === wrapper || p === '/real/gog'
+    try {
+      expect(useInheritedGogShim({ GOG_BIN: '/real/gog' }, { locked: false, exists, storeDir: store })).toBe(false)
+      expect(resolveGogBin({ GOG_BIN: '/real/gog' })).toBe('/real/gog')
+      const env = { GOG_BIN: '/real/gog', GOG_RELAY_TOKENS: '{"r@gmail.com":"x"}' }
+      expect(useInheritedGogShim(env, { locked: false, exists, storeDir: store })).toBe(true)
+      expect(resolveGogBin(env)).toBe(wrapper)
+      setGogShim(undefined)
+      expect(useInheritedGogShim(env, { locked: false, exists: () => false, storeDir: store })).toBe(false)
+    } finally {
+      setGogShim(undefined)
+    }
+  })
+})

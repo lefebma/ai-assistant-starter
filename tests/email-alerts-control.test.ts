@@ -437,6 +437,22 @@ describe('runControl', () => {
     expect(peak).toBe(4)
   })
 
+  it('replay names a mailbox it could not read and never claims nothing would have alerted (#294)', async () => {
+    const broken = [{ id: 'relay@gmail.com', why: 'Gmail relay@gmail.com is connected through the sign-in relay but could not be read from here.' }]
+    const none = await run('replay 1', deps({ boxes: [box([])], broken }))
+    expect(none).not.toContain('Nothing would have alerted')
+    expect(none).toContain('relay@gmail.com')
+    expect(none).toContain('partial')
+    const noBoxes = await run('replay 1', deps({ boxes: [], broken }))
+    expect(noBoxes).not.toContain('Nothing would have alerted')
+    expect(noBoxes).toContain('relay@gmail.com')
+    const vipMail = [mail('v1', 'Boss <boss@x.com>', 'Urgent', 3_600_000)]
+    const withHit = await run('replay 1', deps({ boxes: [box(vipMail)], broken, triage: async () => ({ kind: 'verdict', verdict: { critical: true, reason: 'r' } }) as TriageOutcome }))
+    expect(withHit).toContain('Urgent')
+    expect(withHit).toContain('relay@gmail.com')
+    expect(withHit).toContain('partial')
+  })
+
   it('replay over 14 days is refused in plain words', async () => {
     const b = box([])
     const out = await run('replay 15', deps({ boxes: [b] }))

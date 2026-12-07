@@ -208,7 +208,7 @@ async function replay(args: string[], deps: ControlDeps): Promise<string> {
   const sinceMs = deps.now().getTime() - days * DAY
   const vip = listAll('vip')
   const mute = listAll('mute')
-  const { boxes } = await deps.boxes()
+  const { boxes, broken } = await deps.boxes()
 
   // Everything in range, newest first, each email once.
   const seen = new Set<string>()
@@ -293,11 +293,21 @@ async function replay(args: string[], deps: ControlDeps): Promise<string> {
       : stoppedAt === null
         ? [`Could not check ${unchecked} ${unchecked === 1 ? 'email' : 'emails'}, so this replay is incomplete.`]
         : [`Could not check ${unchecked} of them, so this replay is incomplete.`]
-  const tail = [...stopped, ...missed]
+  // A mailbox that is connected but could not be read was not checked at all:
+  // name it, and never let the verdict read as a full "nothing would have alerted".
+  const skipped = broken.length === 0 ? [] : [...broken.map((b) => b.why), 'These mailboxes were not checked, so this replay is partial.']
+  const tail = [...stopped, ...missed, ...skipped]
   if (hits.length === 0) {
+    if (broken.length > 0 && unchecked === 0) {
+      const checked = boxes.length === 0 ? 'No mailbox could be checked.' : 'No alert found in the mailboxes that could be checked.'
+      return [checked, ...tail].join('\n')
+    }
     // Every read failed: there is no result to report, only the failure.
     if (unchecked > 0 && judged === 0) {
-      return `Could not check any of the ${unchecked} ${unchecked === 1 ? 'email' : 'emails'} that needed a read, so this replay has no result.`
+      return [
+        `Could not check any of the ${unchecked} ${unchecked === 1 ? 'email' : 'emails'} that needed a read, so this replay has no result.`,
+        ...skipped,
+      ].join('\n')
     }
     if (tail.length > 0) return ['Nothing would have alerted.', ...tail].join('\n')
     return `Nothing would have alerted in the last ${days} ${days === 1 ? 'day' : 'days'}.`

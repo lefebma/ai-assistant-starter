@@ -293,6 +293,25 @@ describe('discoverMailboxes', () => {
     expect(broken.find((b) => b.id === 'o@y.com')!.why).toBe('Outlook needs reconnecting for o@y.com.')
   })
 
+  it('a relay-connected Gmail account whose token is not held here is reported as unreadable, by name (#294)', async () => {
+    const exec: Exec = async (_b, args) => {
+      if (args[0] === 'auth') return { ok: true, stdout: authList }
+      return { ok: true, stdout: SEARCH_HEADER + '\n' }
+    }
+    const { boxes, broken } = await discoverMailboxes({
+      exec,
+      msAccounts: () => ['o@y.com'],
+      client: () => okClient,
+      relayAccounts: () => [{ account: 'Relay@Gmail.com' }, { account: 'ME@gmail.com' }, { account: 'gone@gmail.com', revoked: true }],
+    })
+    expect(boxes.map((b) => b.id)).toEqual(['me@gmail.com', 'o@y.com'])
+    const r = broken.find((b) => b.id === 'Relay@Gmail.com')!
+    expect(r.why).toContain('Relay@Gmail.com')
+    expect(r.why).toContain('not checked')
+    expect(broken.find((b) => b.id === 'gone@gmail.com')!.why).toContain('/connect gmail')
+    expect(broken.some((b) => b.id === 'ME@gmail.com')).toBe(false)
+  })
+
   it('discovery probes without any per-message fetch', async () => {
     const calls: string[][] = []
     const exec: Exec = async (_b, args) => {
