@@ -7,6 +7,7 @@ import { join } from 'node:path'
  * a dash, so /opt/havn is -opt-havn (the leading dash stays) and
  * /home/havn/havn is -home-havn-havn. Automemory, dreaming and the cockpit
  * usage view all build the path through here, so none of them can drift.
+ * (deploy/root/havn-root.mjs keeps its own copy of the rule; change both.)
  */
 export function claudeProjectDirName(cwd: string): string {
   return cwd.replace(/[^a-zA-Z0-9]/g, '-')

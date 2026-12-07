@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync, existsSync, mkdirSync, appendFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { claudeProjectDir } from '../infra/claude-project-dir.js'
 import { getAgentRuntime } from '../runtime/index.js'
 import { withActor } from '../assurance/audit-trail.js'

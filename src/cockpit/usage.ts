@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { resolve, join } from 'node:path'
+import { join } from 'node:path'
 import { claudeProjectDir } from '../infra/claude-project-dir.js'
 import { logger } from '../logger.js'
 
