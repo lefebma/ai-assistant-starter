@@ -16,16 +16,12 @@ import { privacyOnFor } from '../privacy/index.js'
 import { getCurrentVersion } from '../updater.js'
 import { listConversations, listMessages } from './conversations.js'
 import { readGoals } from './goals.js'
-import { buildZipBuffer, type ZipFile } from './zip.js'
+import { ExportTooLarge, ZipBuilder } from './zip.js'
+
+export { ExportTooLarge }
 
 export const EXPORT_FORMAT = 'havn-export'
 export const EXPORT_FORMAT_VERSION = 1
-
-export class ExportTooLarge extends Error {
-  constructor() {
-    super('export_too_large')
-  }
-}
 
 const SCOPE_SEP = '::project::'
 
@@ -84,17 +80,10 @@ function oneLine(s: string): string {
 
 const scopeProject = (scope: string, chatId: string): string => (scope === chatId ? '' : scope.slice(chatId.length + SCOPE_SEP.length))
 
-const tick = () => new Promise<void>((r) => setImmediate(r))
-
 export async function buildExport(chatId: string, opts: ExportOptions): Promise<ExportResult> {
   const now = opts.now ?? new Date()
-  const files: ZipFile[] = []
-  let bytes = 0
-  const add = (name: string, data: string): void => {
-    bytes += Buffer.byteLength(data)
-    if (bytes > opts.maxBytes) throw new ExportTooLarge()
-    files.push({ name, data })
-  }
+  const zipper = new ZipBuilder(now, opts.maxBytes)
+  const add = (name: string, data: string): Promise<void> => zipper.add({ name, data })
 
   // Conversations, oldest first.
   const convs = listConversations(chatId).sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1))
@@ -127,10 +116,9 @@ export async function buildExport(chatId: string, opts: ExportOptions): Promise<
       md.push(`**${m.role === 'user' ? 'You' : 'Assistant'}** (${iso(m.createdAt)})${m.voice ? ' (Voice call)' : ''}`, '', m.content, '')
       if (m.files.length) md.push('Attachments: ' + m.files.map((f) => oneLine(f.name)).join(', '), '')
     }
-    add(`conversations/${base}.md`, md.join('\n'))
-    await tick()
+    await add(`conversations/${base}.md`, md.join('\n'))
   }
-  add('conversations.json', JSON.stringify({ format_version: EXPORT_FORMAT_VERSION, conversations: convJson }, null, 2))
+  await add('conversations.json', JSON.stringify({ format_version: EXPORT_FORMAT_VERSION, conversations: convJson }, null, 2))
 
   // Memories: the chat's own and its projects'.
   const d = getDb()
@@ -164,10 +152,10 @@ export async function buildExport(chatId: string, opts: ExportOptions): Promise<
       retired_at: m.retired_at !== null ? isoSec(m.retired_at) : null,
       retired_reason: m.retired_reason,
     }))
-  add('memories.json', JSON.stringify({ format_version: EXPORT_FORMAT_VERSION, memories }, null, 2))
+  await add('memories.json', JSON.stringify({ format_version: EXPORT_FORMAT_VERSION, memories }, null, 2))
 
   const goals = readGoals().goals.map((g) => ({ text: g.text, done: g.done }))
-  add('goals.json', JSON.stringify({ format_version: EXPORT_FORMAT_VERSION, goals }, null, 2))
+  await add('goals.json', JSON.stringify({ format_version: EXPORT_FORMAT_VERSION, goals }, null, 2))
 
   const decRows = d
     .prepare("SELECT chat_id, topic, text, created_at FROM decisions WHERE (chat_id = ? OR chat_id LIKE ? ESCAPE '\\') AND retired_at IS NULL ORDER BY created_at, id")
@@ -175,7 +163,7 @@ export async function buildExport(chatId: string, opts: ExportOptions): Promise<
   const decisions = decRows
     .filter((r) => chatOfScope(r.chat_id) === chatId)
     .map((r) => ({ topic: r.topic, text: r.text, created_at: isoSec(r.created_at), scope: scopeProject(r.chat_id, chatId) }))
-  add('decisions.json', JSON.stringify({ format_version: EXPORT_FORMAT_VERSION, decisions }, null, 2))
+  await add('decisions.json', JSON.stringify({ format_version: EXPORT_FORMAT_VERSION, decisions }, null, 2))
 
   const counts = { conversations: convs.length, messages: messageCount, memories: memories.length, goals: goals.length, decisions: decisions.length }
   const privacyOn = privacyOnFor(chatId)
@@ -185,7 +173,7 @@ export async function buildExport(chatId: string, opts: ExportOptions): Promise<
   } catch {
     // an export does not need a version
   }
-  add(
+  await add(
     'manifest.json',
     JSON.stringify(
       {
@@ -214,9 +202,9 @@ export async function buildExport(chatId: string, opts: ExportOptions): Promise<
       2,
     ),
   )
-  add('README.md', README)
+  await add('README.md', README)
 
-  const zip = buildZipBuffer(files, now)
+  const zip = zipper.finish()
   if (zip.length > opts.maxBytes) throw new ExportTooLarge()
   return { zip, counts }
 }

@@ -7,7 +7,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { startOnFreePort } from './helpers/free-port.js'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { crc32, inflateRawSync } from 'node:zlib'
+import { inflateRawSync } from 'node:zlib'
 import { join } from 'node:path'
 
 const h = vi.hoisted(() => {
@@ -26,6 +26,16 @@ vi.mock('../src/config.js', async (orig) => ({
   PRIMARY_CHAT_ID: '4242',
   PROJECT_ROOT: h.root,
 }))
+
+/** Bit-by-bit CRC-32, independent of the writer's table and of node:zlib (Node 20 has no crc32). */
+function slowCrc32(data: Buffer): number {
+  let c = 0xffffffff
+  for (const b of data) {
+    c ^= b
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+  }
+  return (c ^ 0xffffffff) >>> 0
+}
 
 interface ZipEntry {
   name: string
@@ -63,7 +73,7 @@ function readZip(buf: Buffer): ZipEntry[] {
     const body = buf.subarray(start, start + csize)
     const data = method === 8 ? inflateRawSync(body) : Buffer.from(body)
     expect(data.length, name + ' size').toBe(size)
-    expect(crc32(data) >>> 0, name + ' crc').toBe(crc)
+    expect(slowCrc32(data), name + ' crc').toBe(crc)
     out.push({ name, data, flags })
     p += 46 + nameLen + extraLen + commentLen
   }
@@ -80,7 +90,7 @@ describe('zip writer', () => {
   it('writes a zip the reader and the system tools accept, names with UTF-8 included', async () => {
     const { buildZipBuffer } = await import('../src/web/zip.js')
     const big = 'abc'.repeat(50_000)
-    const zip = buildZipBuffer([
+    const zip = await buildZipBuffer([
       { name: 'a.txt', data: 'hello' },
       { name: 'dir/é ü.md', data: big },
       { name: 'empty.txt', data: '' },
@@ -101,9 +111,28 @@ describe('zip writer', () => {
 
   it('refuses a name that could escape the folder', async () => {
     const { buildZipBuffer } = await import('../src/web/zip.js')
-    expect(() => buildZipBuffer([{ name: '../x', data: '' }])).toThrow()
-    expect(() => buildZipBuffer([{ name: '/x', data: '' }])).toThrow()
-    expect(() => buildZipBuffer([{ name: 'a\\b', data: '' }])).toThrow()
+    await expect(buildZipBuffer([{ name: '../x', data: '' }])).rejects.toThrow()
+    await expect(buildZipBuffer([{ name: '/x', data: '' }])).rejects.toThrow()
+    await expect(buildZipBuffer([{ name: 'a\\b', data: '' }])).rejects.toThrow()
+  })
+
+  it('aborts with ExportTooLarge as soon as an entry passes the cap, before the rest is built', async () => {
+    const { ZipBuilder, ExportTooLarge } = await import('../src/web/zip.js')
+    const z = new ZipBuilder(new Date(), 1000)
+    await z.add({ name: 'ok.txt', data: 'x'.repeat(600) })
+    await expect(z.add({ name: 'big.txt', data: 'y'.repeat(600) })).rejects.toBeInstanceOf(ExportTooLarge)
+  })
+
+  it('throws ExportTooLarge, not a generic error, past the entry limit', async () => {
+    const { ZipBuilder, ExportTooLarge } = await import('../src/web/zip.js')
+    const z = new ZipBuilder()
+    ;(z as unknown as { count: number }).count = 65_000
+    await expect(z.add({ name: 'one-more.txt', data: '' })).rejects.toBeInstanceOf(ExportTooLarge)
+  })
+
+  it('matches the known CRC-32 check value', async () => {
+    const { crc32 } = await import('../src/web/zip.js')
+    expect(crc32(Buffer.from('123456789'))).toBe(0xcbf43926)
   })
 })
 
@@ -336,6 +365,57 @@ describe('GET /api/web/export', () => {
     expect(logged).not.toContain('late fee')
     expect(logged).not.toContain('Invoice chat')
     expect(logged).not.toContain('Fridays')
+  })
+})
+
+describe('export edge cases', () => {
+  it('gives two chats with the same title and id prefix distinct entry names', async () => {
+    const db = await import('../src/db.js')
+    db.initDatabase()
+    const conv = await import('../src/web/conversations.js')
+    const a = conv.createConversation('5150', '', Date.parse('2026-12-03T10:00:00Z'))
+    const b = conv.createConversation('5150', '', Date.parse('2026-12-03T11:00:00Z'))
+    for (const c of [a, b]) conv.updateConversation('5150', c.id, { title: 'Same title' })
+    const real = db.getDb()
+    // Force the same 8-character id prefix on both rows.
+    const sameId = (x: string, y: string) => real.prepare('UPDATE web_conversations SET id = ? WHERE id = ?').run(x, y)
+    sameId('abcdefgh-1', a.id)
+    sameId('abcdefgh-2', b.id)
+    const { buildExport } = await import('../src/web/export.js')
+    const { zip } = await buildExport('5150', { maxBytes: 10_000_000 })
+    const names = readZip(zip).map((e) => e.name).filter((n) => n.startsWith('conversations/'))
+    expect(names).toHaveLength(2)
+    expect(new Set(names).size).toBe(2)
+  })
+
+  it('exports an empty account as a valid zip', async () => {
+    const { buildExport } = await import('../src/web/export.js')
+    const { zip, counts } = await buildExport('6000', { maxBytes: 10_000_000 })
+    expect(counts.conversations).toBe(0)
+    expect(counts.memories).toBe(0)
+    const z = readZip(zip)
+    expect(JSON.parse(text(z, 'conversations.json')).conversations).toEqual([])
+    expect(JSON.parse(text(z, 'memories.json')).memories).toEqual([])
+    expect(z.map((e) => e.name)).toEqual(expect.arrayContaining(['manifest.json', 'README.md', 'goals.json', 'decisions.json']))
+  })
+
+  it('does not leak a chat whose id is a string prefix of the primary id', async () => {
+    const db = await import('../src/db.js')
+    db.initDatabase()
+    const d = db.getDb()
+    const ins = d.prepare('INSERT INTO memories (chat_id, topic_key, content, sector, salience, created_at, accessed_at, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    ins.run('42', null, 'PREFIXCHAT memory', 'semantic', 1, 1_764_000_000, 1_764_000_000, 'owner')
+    ins.run('42::project::p9', null, 'PREFIXCHAT project memory', 'semantic', 1, 1_764_000_000, 1_764_000_000, 'owner')
+    ins.run('424299', null, 'LONGERCHAT memory', 'semantic', 1, 1_764_000_000, 1_764_000_000, 'owner')
+    const { buildExport } = await import('../src/web/export.js')
+    const { zip } = await buildExport('4242', { maxBytes: 10_000_000 })
+    const all = readZip(zip).map((e) => e.data.toString('utf8')).join('\n')
+    expect(all).not.toContain('PREFIXCHAT')
+    expect(all).not.toContain('LONGERCHAT')
+    const { zip: zip2 } = await buildExport('42', { maxBytes: 10_000_000 })
+    const mem = JSON.parse(text(readZip(zip2), 'memories.json')).memories.map((m: any) => m.content)
+    expect(mem).toEqual(expect.arrayContaining(['PREFIXCHAT memory', 'PREFIXCHAT project memory']))
+    expect(mem).not.toContain('LONGERCHAT memory')
   })
 })
 
