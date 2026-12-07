@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.97.2 - 2026-12-06
+
+- **Fixed: tool guard times are shown in your own timezone.** `/guard resume` and `/guard report` showed times in UTC, five hours off for an owner in Toronto. They now use the install's timezone (the same one the assistant's clock uses), with the zone named, for example "Dec 4, 5:41 AM EST". The guard log on disk stays in UTC.
+
 ## 1.97.1 - 2026-12-04
 
 - **Fixed: a web chat reply cut off by a restart no longer disappears without a word.** When the assistant restarted in the middle of a reply (an update, a crash, the box rebooting), the message stayed in the chat with no answer under it and nothing saying why, so it looked ignored. Now the reply ends with "Interrupted: the assistant restarted before this reply finished. Send the message again.", keeping whatever it had written so far. If the restart was too abrupt to write anything, the note appears the next time the chat is opened. Stopping a reply yourself still shows "Stopped." as before.
