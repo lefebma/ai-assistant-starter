@@ -9,6 +9,7 @@ import { runsNow, newClientId, queueLabel } from './queue.js'
 import { historyFrom, createRecall, copyLabel } from './history.js'
 import { dictationMode, createDictation, insertAtCursor, formatElapsed, micProblem } from './dictation.js'
 import { kindFromName } from './filekind.js'
+import { viewerPlan, detailLines } from './viewer.js'
 import { STORAGE_KEY, pickerOptions, showPicker, resolveSource, viewFor, accountOf, needsMore, driveListUrl, driveRawUrl, driveOpenUrl, downloadName, errorText, drivePreviewPlan, safeSignInUrl, previewBlobType, foldersUrl, browseUrl, isChoosable, toggleChoice, sameChoice, choiceSummary, PICKER_ROOTS, PROMPT_TEXT, MAX_FOLDERS } from './sources.js'
 import { DEFAULT_WIDTH, STEP, clampWidth, widthFromPointer, loadWidth, saveWidth, clearWidth } from './panelwidth.js'
 import { voiceCallSupport, createVoiceCall, callProblem } from './voicecall.js'
@@ -66,6 +67,8 @@ const state = {
   source: 'local', // the files panel's source: 'local', 'drive:<account>' or 'drive:' (not connected)
   connectPoll: null, // the check for a finished Google sign-in
   previewUrl: '',
+  viewerOpener: null, // the tree button a file was opened from, focused again on Back
+  viewerDrawer: false, // the Files drawer was open when the viewer opened (narrow window)
   previewGen: 0, // bumped by each preview, so a slow Drive fetch never lands on a newer one
   previewBlob: '', // the object URL a Drive image or PDF preview shows, revoked when replaced
   attachments: [], // the tray: files and pasted text waiting to go with the next message
@@ -2879,7 +2882,7 @@ function treeItems(entries, src = localTree) {
       frag.append(li)
     } else {
       const btn = h('button', { type: 'button', class: 'tree-btn', icon: 'file', title: e.name, ...src.fileAttrs(e) }, h('span', { text: e.name }))
-      btn.addEventListener('click', () => preview(src.entry(e)))
+      btn.addEventListener('click', () => preview(src.entry(e), btn))
       frag.append(h('li', { role: 'treeitem' }, btn))
     }
   }
@@ -3294,7 +3297,7 @@ $('source-folders').addEventListener('click', () => openFolderPicker())
 
 // A local file's preview entry; the kind comes from its name.
 function localEntry(e) {
-  return { name: e.name, path: e.path, url: '/api/web/files/raw?path=' + encodeURIComponent(e.path), kind: kindFromName(e.name) }
+  return { name: e.name, path: e.path, url: '/api/web/files/raw?path=' + encodeURIComponent(e.path), kind: kindFromName(e.name), size: e.size }
 }
 
 // A Drive file's preview entry; the server has already decided its kind from the mime type.
@@ -3365,17 +3368,33 @@ async function driveMediaPreview(entry, gen) {
   }
 }
 
-// entry: { name, url, kind, openUrl?, download? } (local entries also carry path, Drive entries id).
-async function preview(entry) {
+// The viewer covers the chat area (card #285). The chat underneath is only made inert, never
+// rebuilt, so its draft, scroll and conversation are exactly as they were when Back is pressed.
+function setChatInert(on) {
+  for (const el of $('preview').parentElement.children) {
+    if (el !== $('preview')) el.toggleAttribute('inert', on)
+  }
+}
+
+function openViewerShell() {
+  // A narrow window shows the Files panel as a drawer over the chat: put it away while reading.
+  state.viewerDrawer = narrow.matches && $('right').classList.contains('open')
+  if (state.viewerDrawer) closeDrawers()
+  setChatInert(true)
+  show($('preview'))
+}
+
+// entry: { name, url, kind, size?, openUrl?, download? } (local entries also carry path, Drive entries id).
+// opener: the tree button that was clicked, so Back puts focus there again.
+async function preview(entry, opener) {
   const url = entry.url
   const bodyEl = $('preview-body')
+  if (opener) state.viewerOpener = { path: entry.path, id: entry.id, el: opener }
   state.previewUrl = url
   const gen = ++state.previewGen
   dropPreviewBlob()
   for (const b of $('tree').querySelectorAll('.tree-btn.current')) b.classList.remove('current')
-  const btn = [...$('tree').querySelectorAll('.tree-btn[data-path], .tree-btn[data-id]')].find((b) =>
-    entry.id ? b.getAttribute('data-id') === entry.id : b.getAttribute('data-path') === entry.path
-  )
+  const btn = treeButtonFor(entry)
   if (btn) btn.classList.add('current')
   $('preview-name').textContent = entry.name
   $('preview-download').href = url
@@ -3385,25 +3404,28 @@ async function preview(entry) {
   if (entry.openUrl) open.href = entry.openUrl
   else open.removeAttribute('href')
   show(open, Boolean(entry.openUrl))
-  open.parentElement.classList.toggle('has-open', Boolean(entry.openUrl))
-  show($('preview'))
+  if ($('preview').hidden) openViewerShell()
   bodyEl.replaceChildren(h('p', { class: 'preview-note', text: 'Loading...' }))
+  bodyEl.scrollTop = 0
+  $('preview-close').focus()
 
-  if (entry.openUrl) {
-    const plan = drivePreviewPlan(entry)
-    if (plan.mode === 'too_large' || plan.mode === 'no_file') {
-      // Nothing to download here either: Google Drive is the way to open it.
-      show($('preview-download'), false)
-      const text = plan.mode === 'too_large' ? errorText('too_large') : 'This kind of Google file opens in Google Drive.'
-      return bodyEl.replaceChildren(h('p', { class: 'preview-note', text }))
-    }
-    if (plan.mode === 'fetch' && (entry.kind === 'image' || entry.kind === 'pdf')) return driveMediaPreview(entry, gen)
-  }
-  if (entry.kind === 'image') return bodyEl.replaceChildren(h('img', { src: url, alt: entry.name }))
-  if (entry.kind === 'pdf') return bodyEl.replaceChildren(h('iframe', { src: url, title: entry.name }))
-  if (entry.kind !== 'markdown' && entry.kind !== 'text') {
-    const text = entry.openUrl ? 'No preview for this kind of file.' : 'No preview for this kind of file. Use Download to open it.'
+  const plan = viewerPlan(entry)
+  if (plan.mode === 'too_large' || plan.mode === 'no_file') {
+    const drive = Boolean(entry.openUrl)
+    // Drive offers nothing to download for these; Google Drive is the way to open it.
+    if (drive) show($('preview-download'), false)
+    const text = plan.mode === 'no_file'
+      ? 'This kind of Google file opens in Google Drive.'
+      : drive ? errorText('too_large') : 'This file is too large to preview. Use Download to open it.'
     return bodyEl.replaceChildren(h('p', { class: 'preview-note', text }))
+  }
+  if (plan.mode === 'media') return driveMediaPreview(entry, gen)
+  if (plan.mode === 'embed') {
+    return bodyEl.replaceChildren(entry.kind === 'image' ? h('img', { src: url, alt: entry.name }) : h('iframe', { src: url, title: entry.name }))
+  }
+  if (plan.mode === 'details') {
+    const note = entry.openUrl ? 'No preview for this kind of file.' : 'No preview for this kind of file. Use Download to open it.'
+    return bodyEl.replaceChildren(...detailLines(entry).map((t, i) => h('p', { class: i ? 'preview-note' : 'preview-detail-name', text: t })), h('p', { class: 'preview-note', text: note }))
   }
   try {
     const res = await fetch(url, { credentials: 'same-origin' })
@@ -3428,14 +3450,36 @@ async function preview(entry) {
   }
 }
 
+function treeButtonFor(entry) {
+  return [...$('tree').querySelectorAll('.tree-btn[data-path], .tree-btn[data-id]')].find((b) =>
+    entry.id ? b.getAttribute('data-id') === entry.id : b.getAttribute('data-path') === entry.path
+  )
+}
+
 function closePreview() {
+  const wasOpen = !$('preview').hidden
   show($('preview'), false)
   $('preview-body').replaceChildren()
   state.previewUrl = ''
   state.previewGen++
   dropPreviewBlob()
   for (const b of $('tree').querySelectorAll('.tree-btn.current')) b.classList.remove('current')
+  setChatInert(false)
+  if (!wasOpen) return
+  if (state.viewerDrawer) openDrawer('right')
+  state.viewerDrawer = false
+  // Focus goes back to the file that was clicked (its row may have been rebuilt since).
+  const o = state.viewerOpener
+  state.viewerOpener = null
+  const back = o && (o.el.isConnected ? o.el : treeButtonFor(o))
+  if (back) back.focus()
 }
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || $('preview').hidden || e.defaultPrevented) return
+  if (document.querySelector('dialog[open]')) return
+  closePreview()
+})
 
 $('preview-close').addEventListener('click', closePreview)
 $('tree-refresh').addEventListener('click', loadFiles)

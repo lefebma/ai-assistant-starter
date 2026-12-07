@@ -89,6 +89,11 @@ export async function startSmokeServer(store: string): Promise<SmokeServer> {
   mkdirSync(join(root, 'notes'), { recursive: true })
   writeFileSync(join(root, 'hello.md'), '# Hello from the fixture\n\nSmoke test file.\n')
   writeFileSync(join(root, 'notes', 'todo.txt'), 'buy milk\n')
+  // File viewer fixtures (card #285): a 1x1 PNG, a one-page PDF, an unknown type, text over the 1 MB inline cap.
+  writeFileSync(join(root, 'pic.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'))
+  writeFileSync(join(root, 'doc.pdf'), '%PDF-1.1\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n')
+  writeFileSync(join(root, 'blob.bin'), Buffer.from([1, 2, 3, 4]))
+  writeFileSync(join(root, 'huge.txt'), 'x'.repeat(1024 * 1024 + 10))
   mkdirSync(join(root, 'workspace', 'uploads'), { recursive: true })
   files.setFileRootsForTest({ root, uploadsDir: join(root, 'workspace', 'uploads') })
 

@@ -170,6 +170,18 @@
       <audio id="call-audio" autoplay playsinline></audio>
       <p class="composer-hint">Enter to send, Shift+Enter for a new line. Type / for commands. Paste or drop images and files.</p>
     </form>
+    <section id="preview" class="preview" role="region" aria-label="File viewer" hidden>
+      <div class="preview-head">
+        <button type="button" id="preview-close" class="small-btn ghost preview-back">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+          Back
+        </button>
+        <span id="preview-name" class="preview-name"></span>
+        <a id="preview-open" class="small-btn ghost" target="_blank" rel="noopener" hidden>Open in Google Drive</a>
+        <a id="preview-download" class="small-btn ghost" download>Download</a>
+      </div>
+      <div id="preview-body" class="preview-body"></div>
+    </section>
   </main>
 
   <aside id="right" class="panel panel-right" aria-label="Files">
@@ -189,17 +201,6 @@
       <ul id="tree" class="tree" role="tree" aria-label="Project files"></ul>
       <div id="source-connect" class="source-connect" hidden></div>
       <div id="folder-picker" class="folder-picker" hidden></div>
-      <div id="preview" class="preview" hidden>
-        <div class="preview-head">
-          <span id="preview-name" class="preview-name"></span>
-          <a id="preview-open" class="small-btn ghost" target="_blank" rel="noopener" hidden>Open in Google Drive</a>
-          <a id="preview-download" class="small-btn ghost" download>Download</a>
-          <button type="button" id="preview-close" class="icon-btn" aria-label="Close preview">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
-          </button>
-        </div>
-        <div id="preview-body" class="preview-body"></div>
-      </div>
     </div>
   </aside>
 

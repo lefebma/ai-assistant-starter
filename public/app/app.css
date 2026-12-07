@@ -470,7 +470,7 @@ code { font-family: var(--mono); font-size: 0.9em; }
 
 /* ---------- centre ---------- */
 
-.centre { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
+.centre { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
 
 .banner {
   display: flex; align-items: center; gap: 12px;
@@ -846,20 +846,20 @@ code { font-family: var(--mono); font-size: 0.9em; }
   font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
 }
 
-.preview { flex: 1.4; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
-.preview-head { display: flex; align-items: center; gap: 4px; padding: 8px 8px 8px 14px; }
-.preview-name { flex: 1; min-width: 0; font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A Drive file has two links: its name keeps the first row, the links go under it. */
-.preview-head.has-open { display: grid; grid-template-columns: auto auto 1fr auto; row-gap: 2px; }
-.preview-head.has-open .preview-name { grid-column: 1 / 4; grid-row: 1; }
-.preview-head.has-open #preview-close { grid-column: 4; grid-row: 1; }
-.preview-head.has-open #preview-open { grid-column: 1; grid-row: 2; margin-left: -11px; }
-.preview-head.has-open #preview-download { grid-column: 2; grid-row: 2; }
-.preview-body { flex: 1; min-height: 0; overflow: auto; padding: 0 14px 14px; }
+/* The file viewer (card #285): covers the whole chat area; the chat stays underneath, untouched. */
+.preview { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: var(--bg); }
+.preview[hidden] { display: none; }
+.preview-head { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.preview-back { display: inline-flex; align-items: center; gap: 4px; }
+.preview-back svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.preview-name { flex: 1; min-width: 0; font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-body { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
+.preview-body > pre, .preview-body > .msg-body { max-width: 860px; margin-inline: auto; }
 .preview-body pre { margin: 0; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .preview-body img { display: block; max-width: 100%; border-radius: var(--radius-sm); }
-.preview-body iframe { width: 100%; height: 100%; min-height: 420px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: #fff; }
+.preview-body iframe { width: 100%; height: 100%; min-height: 420px; display: block; border: 1px solid var(--line); border-radius: var(--radius-sm); background: #fff; }
 .preview-body .msg-body { border: 0; padding: 0; font-size: 14px; }
+.preview-detail-name { font-weight: 600; font-size: 16px; overflow-wrap: anywhere; }
 .preview-note { color: var(--ink-faint); font-size: 14px; }
 
 /* ---------- settings ---------- */

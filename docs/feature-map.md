@@ -68,7 +68,7 @@ Hover over (or tab to, or on a touch screen just look under) any past message, y
 
 - **Source picker** at the top: your assistant's files (named after the install), and Google Drive when it is connected.
 - **Tree.** Folders (click to open) and files. **Refresh** reloads it. A file you just attached shows up after its upload.
-- **Preview.** Clicking a file opens a preview below the tree (text, markdown, images, PDFs) with **Download** and a close button.
+- **File viewer.** Clicking a file (in Havn files or Google Drive) opens it full page over the chat: text and markdown, images, PDFs. Anything else shows its name, type and size, and a file too large to preview says so; both keep **Download** (Drive adds **Open in Google Drive**). **Back** or Escape returns to the chat and the panel as they were (draft, scroll, open folders, source), with focus back on the file you clicked. Read only.
 - Hidden on purpose: dot files, secrets, the database and code folders. The panel is for the main chat only.
 - The left edge drags to resize; double-click resets it.
 
@@ -105,7 +105,8 @@ even mid-reply, other commands wait their turn like any message.
 | Stop | ends the reply in progress |
 | Slash | `/` menu lists commands, `/decisions` runs |
 | Attachments | tray shows files, one is removed, the rest are sent and reach the model |
-| Files panel | lists the folder, opens a folder, previews a file, closes the preview |
+| Files panel | lists the folder, opens a folder, opens a file in the viewer, Back closes it |
+| File viewer | markdown, text, image, PDF, too-large and other-type files open full page; Escape and Back restore the chat draft and the panel; focus returns to the clicked file |
 | Settings | opens, shows Connections and Signed-in devices, closes |
 | Usage | Settings > Usage shows a seeded call in Today, Last 7 days, This month and the recent list, with the estimate note and no transcript text |
 | Sign out | Settings sign out returns to Sign in, a reload stays signed out |
