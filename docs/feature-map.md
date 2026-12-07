@@ -77,6 +77,7 @@ Hover over (or tab to, or on a touch screen just look under) any past message, y
 Opened from **Settings** in the side panel. Sections, top to bottom:
 
 - **Update** (only when behind): what version is waiting.
+- **Usage** (main chat only): what voice calls cost. Totals for **Today**, **Last 7 days** and **This month** (calls, minutes, dollars), then the most recent calls with their length and cost, or "No voice calls yet." Dollars are estimates (billed seconds times one fixed rate, `VOICE_USD_PER_MINUTE` in `src/web/usage.ts`) and the note under the list says so. Never shows what was said. More metered use can be added as further meters.
 - **Appearance:** light, dark or follow the system.
 - **Connections:** what is connected (AI provider, messaging, mail and calendar, voice), with **Check now**.
 - **Proactive messages:** when the assistant may message you first (lead time, quiet hours, travel origin). Shown when enabled.
@@ -106,6 +107,7 @@ even mid-reply, other commands wait their turn like any message.
 | Attachments | tray shows files, one is removed, the rest are sent and reach the model |
 | Files panel | lists the folder, opens a folder, previews a file, closes the preview |
 | Settings | opens, shows Connections and Signed-in devices, closes |
+| Usage | Settings > Usage shows a seeded call in Today, Last 7 days, This month and the recent list, with the estimate note and no transcript text |
 | Sign out | Settings sign out returns to Sign in, a reload stays signed out |
 | Projects | a project can be created from the side panel and is listed |
 

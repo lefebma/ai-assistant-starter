@@ -25,7 +25,18 @@ let srv: SmokeServer
 let browser: Browser
 const store = prepareEnv()
 
+// One finished voice call today (150 s = 2.5 min = $0.75), the way a call leaves it behind.
+function seedVoiceCall(): void {
+  const dir = join(store, 'voice-transcripts', '4242')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(
+    join(dir, 'smoke-call.md'),
+    `# Voice call\n\n- Started: ${new Date().toISOString()}\n- Seconds: 150\n- 0 backend lookups\n- Session: smoke\n\n**User:** hello there from the smoke test\n\n**Assistant:** hi\n`,
+  )
+}
+
 beforeAll(async () => {
+  seedVoiceCall()
   srv = await startSmokeServer(store)
   browser = await chromium.launch()
 })
@@ -280,6 +291,23 @@ describe('web app smoke', () => {
     await shot(page, '08-settings')
     await page.locator('#settings-close').click()
     await expectLoc(dlg).toBeHidden()
+    await ctx.close()
+  })
+
+  it('settings shows what voice calls cost, as an estimate', async () => {
+    const { ctx, page } = await signedIn()
+    await page.locator('#open-settings').click()
+    const usage = page.locator('#usage-section')
+    await expectLoc(usage).toBeVisible()
+    await expectLoc(usage.locator('#usage-today')).toContainText('1 call')
+    await expectLoc(usage.locator('#usage-today')).toContainText('$0.75')
+    await expectLoc(usage.locator('#usage-today')).toContainText('2.5 min')
+    await expectLoc(usage.locator('#usage-week')).toContainText('$0.75')
+    await expectLoc(usage.locator('#usage-month')).toContainText('$0.75')
+    await expectLoc(usage.locator('#usage-recent li')).toHaveCount(1)
+    await expectLoc(usage).toContainText(/estimate/i)
+    await expectLoc(usage).not.toContainText('smoke test')
+    await shot(page, '08b-settings-usage')
     await ctx.close()
   })
 
