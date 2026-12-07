@@ -41,6 +41,7 @@ opened from the top bar buttons.
 |---|---|
 | **Paperclip** (Attach a file) | Pick files. You can also paste a screenshot or drop files on the chat. |
 | **Message box** | Type here. Enter sends, Shift+Enter is a new line. Long pastes (over about 4,000 characters) become a "Pasted text" chip instead of filling the box. |
+| **Up / Down in the message box** | Up in an empty box (or with the cursor on the first line) recalls the message you sent before, Up again goes further back, Down comes forward and finally gives back what you were typing. Slash commands and queued messages count; replies, button answers, voice-call transcripts and `/secret` do not. Kept for the last 50 messages of the chat and survives a reload. Editing a recalled message makes it a new draft. |
 | **Microphone** (Dictate a message) | Speech to text into the box. Only appears where the browser or the box can transcribe. |
 | **Waveform** (Start a voice chat) | Starts a live voice call in this chat. Only in the main chat, only with a voice key set. |
 | **Send** (arrow) | Sends. Stays available while a reply is being written. |
@@ -50,6 +51,10 @@ opened from the top bar buttons.
 
 - **Tray.** Files and pasted text waiting to go with your next message, each with an **x** to remove it. Shows "Uploading" until the file is safely on the box, and a red note if one fails. Up to 10 per message, 25 MB each.
 - **Voice bar.** While a voice call is on: a clock, **Mute**, **End call**.
+
+### Copy button on messages
+
+Hover over (or tab to, or on a touch screen just look under) any past message, yours or the assistant's, to get a **Copy** button. One click copies the full text and the button says **Copied** for a moment.
 
 ## Sending while a reply is still being written
 
@@ -93,6 +98,7 @@ even mid-reply, other commands wait their turn like any message.
 | Sign-in link | signs in, token leaves the address bar, session survives reload, link cannot be reused |
 | Signed out | Sign in screen with no session |
 | Chat | send, reply shows, chat listed and reopens after reload |
+| Message history | Up/Down recall, multi-line cursor left alone, copy button copies and confirms, history survives reload |
 | Queue | message sent mid-reply shows Queued with Edit and Remove, runs in order after the first |
 | Queue | Remove drops a waiting message and the model never sees it |
 | Stop | ends the reply in progress |

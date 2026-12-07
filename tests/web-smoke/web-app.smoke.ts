@@ -121,6 +121,50 @@ describe('web app smoke', () => {
     await ctx.close()
   })
 
+  it('recalls sent messages with Up and Down, and copies a past message', async () => {
+    const { ctx, page } = await signedIn()
+    await ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
+    // Words here are not reused by other scenarios: memory is shared, and a recalled
+    // earlier message would change which smoke tag the stub model answers with.
+    await send(page, 'alpha smoke-recall-1')
+    await expectLoc(page.locator('#messages .msg.assistant').last()).toContainText('Stub reply for smoke-recall-1')
+    await send(page, 'bravo smoke-recall-2')
+    await expectLoc(page.locator('#messages .msg.assistant').last()).toContainText('Stub reply for smoke-recall-2')
+    const input = page.locator('#input')
+    await input.focus()
+    await page.keyboard.press('ArrowUp')
+    await expectLoc(input).toHaveValue('bravo smoke-recall-2')
+    await page.keyboard.press('ArrowUp')
+    await expectLoc(input).toHaveValue('alpha smoke-recall-1')
+    await page.keyboard.press('ArrowDown')
+    await expectLoc(input).toHaveValue('bravo smoke-recall-2')
+    await page.keyboard.press('ArrowDown')
+    await expectLoc(input).toHaveValue('')
+    // Up inside multi-line text moves the cursor and does not recall.
+    await input.fill('line one\nline two')
+    await page.keyboard.press('ArrowUp')
+    await expectLoc(input).toHaveValue('line one\nline two')
+    await input.fill('')
+    // Copy button: shown on hover, copies the full text, confirms.
+    const mine = page.locator('#messages .msg.user').first()
+    await mine.hover()
+    const copy = mine.locator('.msg-copy')
+    await expectLoc(copy).toBeVisible()
+    await shot(page, '03b-copy-button')
+    await copy.click()
+    await expectLoc(copy).toContainText('Copied')
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('alpha smoke-recall-1')
+    // The history survives a reload.
+    await page.reload()
+    await page.locator('#app').waitFor({ state: 'visible' })
+    await page.locator('.chat-open').first().click()
+    await expectLoc(page.locator('#messages')).toContainText('smoke-recall-2')
+    await input.focus()
+    await page.keyboard.press('ArrowUp')
+    await expectLoc(input).toHaveValue('bravo smoke-recall-2')
+    await ctx.close()
+  })
+
   it('queues a message sent mid-reply, then runs it in order', async () => {
     const { ctx, page } = await signedIn()
     await send(page, 'HOLD smoke-first')

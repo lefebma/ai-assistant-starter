@@ -168,6 +168,7 @@ export function expectLoc(l: Locator) {
   return {
     toBeVisible: () => poll(`${l} visible`, () => l.first().isVisible()),
     toBeHidden: () => poll(`${l} hidden`, async () => !(await l.first().isVisible())),
+    toHaveValue: (want: string) => poll(`${l} to have value ${want}`, async () => (await l.inputValue()) === want),
     toHaveCount: (n: number) => poll(`${l} count ${n}`, async () => (await l.count()) === n),
     toContainText: (want: string | RegExp) => poll(`${l} to contain ${want}`, async () => matches(await allText(l), want)),
     toHaveText: (want: string | RegExp) =>

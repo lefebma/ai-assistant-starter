@@ -994,3 +994,24 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .search-hit mark { background: var(--accent-soft); color: var(--accent-text); border-radius: 2px; }
 .msg.found { animation: found-flash 2s ease-out; }
 @keyframes found-flash { 0%, 40% { background: var(--accent-soft); } 100% { background: transparent; } }
+
+/* Copy button under a past message (card #309). Hidden until hover, keyboard focus or touch. */
+.msg-actions { margin-top: 4px; min-height: 24px; display: flex; }
+.msg.user .msg-actions { justify-content: flex-end; }
+.msg-copy {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 8px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--ink-soft);
+  font: inherit; font-size: 12.5px; cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease-out;
+}
+.msg-copy svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.msg:hover .msg-copy, .msg-copy:focus-visible, .msg-copy.copied { opacity: 1; }
+.msg-copy:hover { background: var(--user-bubble); color: var(--ink); }
+.msg-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.msg-copy.copied { color: var(--accent-text); }
+@media (hover: none) {
+  .msg-copy { opacity: 0.75; }
+}
+.copy-scratch { position: fixed; left: -9999px; top: 0; opacity: 0; }
