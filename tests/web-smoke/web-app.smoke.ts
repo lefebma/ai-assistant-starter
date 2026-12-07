@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { prepareEnv, startSmokeServer, expectLoc, type SmokeServer } from './harness.js'
@@ -436,6 +436,24 @@ describe('web app smoke', () => {
     await expectLoc(usage).toContainText(/estimate/i)
     await expectLoc(usage).not.toContainText('smoke test')
     await shot(page, '08b-settings-usage')
+    await ctx.close()
+  })
+
+  it('settings exports the account as a zip download', async () => {
+    const { ctx, page } = await signedIn()
+    await page.locator('#open-settings').click()
+    const section = page.locator('#export-section')
+    await expectLoc(section).toBeVisible()
+    await expectLoc(section).toContainText(/not included/i)
+    await shot(page, '08c-settings-export')
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: 15_000 }), page.locator('#export-download').click()])
+    expect(download.suggestedFilename()).toMatch(/^havn-export-\d{4}-\d{2}-\d{2}\.zip$/)
+    const path = await download.path()
+    const bytes = readFileSync(path)
+    expect(bytes.subarray(0, 4).toString('hex')).toBe('504b0304')
+    expect(bytes.toString('latin1')).toContain('manifest.json')
+    await expectLoc(section.locator('#export-status')).toContainText(/downloaded/i)
+    expect(await section.locator('#export-download').isDisabled()).toBe(false)
     await ctx.close()
   })
 
