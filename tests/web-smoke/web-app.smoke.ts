@@ -274,10 +274,138 @@ describe('web app smoke', () => {
     await expectLoc(page.locator('#preview-name')).toHaveText(/hello\.md/)
     await expectLoc(page.locator('#preview-body')).toContainText('Hello from the fixture')
     await shot(page, '07-files-preview')
-    await page.locator('#preview-close').click()
+    await page.getByRole('button', { name: 'Back' }).click()
     await expectLoc(page.locator('#preview')).toBeHidden()
     // Nothing from the real checkout leaks in.
     await expectLoc(tree).not.toContainText('package.json')
+    await ctx.close()
+  })
+
+  it('file viewer opens full page over the chat, renders each kind, and Back or Escape restores everything', async () => {
+    const { ctx, page } = await signedIn()
+    if ((await page.locator('#open-right').getAttribute('aria-pressed')) !== 'true') await page.locator('#open-right').click()
+    const tree = page.locator('#tree')
+    const viewer = page.locator('#preview')
+    const refused: string[] = []
+    page.on('console', (m) => { if (/Refused to|frame-src|X-Frame-Options/i.test(m.text())) refused.push(m.text()) })
+    const box = page.locator('#input')
+    await box.fill('half typed draft')
+    await tree.getByRole('button', { name: 'notes' }).click()
+    await expectLoc(tree.getByRole('button', { name: 'todo.txt' })).toBeVisible()
+
+    // Markdown, full page: it covers the chat area and the chat box is out of reach.
+    const hello = tree.getByRole('button', { name: 'hello.md' })
+    await hello.click()
+    await expectLoc(viewer).toBeVisible()
+    await expectLoc(viewer.locator('#preview-body h1')).toContainText('Hello from the fixture')
+    const main = await page.locator('main.centre').boundingBox()
+    const vb = await viewer.boundingBox()
+    expect(vb!.width).toBeGreaterThan(main!.width - 4)
+    expect(vb!.height).toBeGreaterThan(main!.height - 4)
+    await shot(page, '09-file-viewer-markdown')
+    // Escape closes, focus returns to the clicked file, panel and draft untouched.
+    await page.keyboard.press('Escape')
+    await expectLoc(viewer).toBeHidden()
+    expect(await page.evaluate(() => document.activeElement?.getAttribute('data-path'))).toBe('hello.md')
+    await expectLoc(box).toHaveValue('half typed draft')
+    await expectLoc(tree.getByRole('button', { name: 'todo.txt' })).toBeVisible()
+
+    // Text.
+    await tree.getByRole('button', { name: 'todo.txt' }).click()
+    await expectLoc(viewer.locator('#preview-body pre')).toContainText('buy milk')
+    await page.getByRole('button', { name: 'Back' }).click()
+    await expectLoc(viewer).toBeHidden()
+
+    // Image: loads from the raw URL and has real size.
+    await tree.getByRole('button', { name: 'pic.png' }).click()
+    const img = viewer.locator('#preview-body img')
+    await expectLoc(img).toBeVisible()
+    await page.waitForFunction(() => (document.querySelector('#preview-body img') as HTMLImageElement | null)?.naturalWidth === 1)
+    await shot(page, '10-file-viewer-image')
+    await page.keyboard.press('Escape')
+    await expectLoc(viewer).toBeHidden()
+
+    // PDF: framed from the raw URL, which the page is allowed to frame.
+    await tree.getByRole('button', { name: 'doc.pdf' }).click()
+    await expectLoc(viewer.locator('#preview-body iframe')).toBeVisible()
+    const pdfHeaders = await page.evaluate(async () => {
+      const r = await fetch('/api/web/files/raw?path=doc.pdf', { credentials: 'same-origin' })
+      return { type: r.headers.get('content-type'), frame: r.headers.get('x-frame-options') }
+    })
+    expect(pdfHeaders).toEqual({ type: 'application/pdf', frame: 'SAMEORIGIN' })
+    // The frame points at the raw URL and neither the page's CSP nor the file's headers refused it.
+    await expectLoc(viewer.locator('#preview-body iframe[src*="/api/web/files/raw?path=doc.pdf"]')).toBeVisible()
+    await page.waitForTimeout(300)
+    expect(refused).toEqual([])
+    await page.keyboard.press('Escape')
+
+    // Too large: a clear state with a download link, no fetch of the body.
+    await tree.getByRole('button', { name: 'huge.txt' }).click()
+    await expectLoc(viewer.locator('#preview-body')).toContainText('too large to preview')
+    await expectLoc(page.locator('#preview-download')).toBeVisible()
+    await page.keyboard.press('Escape')
+
+    // Other type: details plus a download link.
+    await tree.getByRole('button', { name: 'blob.bin' }).click()
+    await expectLoc(viewer.locator('#preview-body')).toContainText('Size: 4 B')
+    await expectLoc(page.locator('#preview-download')).toBeVisible()
+    await shot(page, '11-file-viewer-details')
+    await page.getByRole('button', { name: 'Back' }).click()
+    await expectLoc(viewer).toBeHidden()
+    await expectLoc(box).toHaveValue('half typed draft')
+    await ctx.close()
+  })
+
+  it('file viewer keeps Stop reachable, closes when another chat opens, and closes on sign-out', async () => {
+    const { ctx, page } = await signedIn()
+    if ((await page.locator('#open-right').getAttribute('aria-pressed')) !== 'true') await page.locator('#open-right').click()
+    const viewer = page.locator('#preview')
+    srv.runtime.releaseAll()
+    // Two chats, so the left panel has somewhere to switch to.
+    await send(page, 'hello smoke-vchat-a')
+    await expectLoc(page.locator('#messages .msg.assistant')).toHaveCount(1)
+    await page.reload()
+    await page.locator('#app').waitFor({ state: 'visible' })
+    if ((await page.locator('#open-right').getAttribute('aria-pressed')) !== 'true') await page.locator('#open-right').click()
+    await send(page, 'hello smoke-vchat-b')
+    await expectLoc(page.locator('#messages .msg.assistant')).toHaveCount(1)
+
+    // A reply in progress: Stop must stay clickable while the viewer is open; the chat box must not.
+    await send(page, 'HOLD smoke-vhold')
+    await vi.waitFor(() => expect(srv.runtime.held).toBe(1))
+    await expectLoc(page.locator('#stop')).toBeVisible()
+    await page.locator('#tree').getByRole('button', { name: 'hello.md' }).click()
+    await expectLoc(viewer).toBeVisible()
+    expect(await page.locator('#input').evaluate((el) => !!el.closest('[inert]'))).toBe(true)
+    expect(await page.locator('#stop').evaluate((el) => !!el.closest('[inert]'))).toBe(false)
+    expect(await page.locator('#stop').evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('#stop') !== null
+    })).toBe(true)
+    await page.locator('#stop').click()
+    await expectLoc(page.locator('#stop')).toBeHidden()
+    srv.runtime.releaseAll()
+    // The call bar sits outside the inert part too.
+    expect(await page.locator('#call-bar').evaluate((el) => !!el.closest('[inert]'))).toBe(false)
+
+    // Opening the same file again does not pull focus off where it is.
+    await page.locator('#preview-download').focus()
+    await page.locator('#tree').getByRole('button', { name: 'hello.md' }).click()
+    await expectLoc(page.locator('#preview-body')).toContainText('Hello from the fixture')
+    expect(await page.evaluate(() => document.activeElement?.id)).not.toBe('preview-close')
+
+    // Opening another chat from the left panel closes the viewer.
+    await page.locator('.chat-open').nth(1).click()
+    await expectLoc(viewer).toBeHidden()
+    expect(await page.locator('#input').evaluate((el) => !!el.closest('[inert]'))).toBe(false)
+
+    // Sign-out closes it too.
+    await page.locator('#tree').getByRole('button', { name: 'hello.md' }).click()
+    await expectLoc(viewer).toBeVisible()
+    await page.locator('#open-settings').click()
+    await page.locator('#dev-signout').click()
+    await page.locator('#signin').waitFor({ state: 'visible' })
+    expect(await page.evaluate(() => (document.getElementById('preview') as HTMLElement).hidden)).toBe(true)
     await ctx.close()
   })
 
