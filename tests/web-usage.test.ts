@@ -76,6 +76,12 @@ describe('buildUsage windows', () => {
   })
 })
 
+describe('buildUsage with a bad timezone', () => {
+  it('falls back to UTC instead of throwing', () => {
+    expect(() => buildUsage([], { now: NOW, timeZone: 'Not/AZone', usdPerMinute: 0.05 })).not.toThrow()
+  })
+})
+
 describe('GET /api/web/usage', () => {
   let port = 0
   let server: typeof import('../src/http-server.js')
@@ -119,6 +125,14 @@ describe('GET /api/web/usage', () => {
 
   it('refuses a request without a session', async () => {
     expect((await get()).status).toBe(401)
+  })
+
+  it('skips an unreadable transcript entry instead of failing the whole panel', async () => {
+    mkdirSync(join(h.store, 'voice-transcripts', '4242', 'broken.md'), { recursive: true })
+    const r = await get(cookies['4242'])
+    expect(r.status).toBe(200)
+    const body = (await r.json()) as { meters: Array<Record<string, any>> }
+    expect(body.meters[0].recent.length).toBeGreaterThan(0)
   })
 
   it('gives the main chat its totals in dollars, flagged as an estimate', async () => {

@@ -1,7 +1,7 @@
 // What Settings > Usage says, from /api/web/usage. Pure, no DOM, so tests can
 // import it. Figures are estimates: seconds billed times one rate.
 
-export const USAGE_NOTE = 'Estimates: billed call time at an approximate rate. Your provider’s invoice is the real figure.'
+export const USAGE_NOTE = 'Estimates: billed call time at an approximate rate. Calls you delete, or that are pruned, drop out of the totals. Your provider’s invoice is the real figure.'
 export const USAGE_EMPTY = 'No voice calls yet.'
 
 export function formatMoney(usd) {

@@ -121,10 +121,15 @@ export function listVoiceCalls(chatId: string, opts: { root?: string; limit?: nu
     return []
   }
   return files
-    .map((f) => {
-      const path = resolve(dir, f)
-      const { turns: _t, heading: _h, ...summary } = parseTranscript(basename(f, '.md'), readFileSync(path, 'utf-8'), statSync(path).mtimeMs, opts.timeZone)
-      return summary
+    .flatMap((f) => {
+      // One unreadable entry (a directory named x.md, a broken symlink) must not hide every other call.
+      try {
+        const path = resolve(dir, f)
+        const { turns: _t, heading: _h, ...summary } = parseTranscript(basename(f, '.md'), readFileSync(path, 'utf-8'), statSync(path).mtimeMs, opts.timeZone)
+        return [summary]
+      } catch {
+        return []
+      }
     })
     .sort((a, b) => b.startedAt - a.startedAt)
     .slice(0, opts.limit ?? 100)

@@ -51,7 +51,13 @@ const money = (n: number) => Math.round(n * 1e6) / 1e6
 
 /** `YYYY-MM-DD` of an instant on the wall clock of `timeZone`. */
 function dayKey(ms: number, timeZone: string): string {
-  const p = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(ms))
+  let p: Intl.DateTimeFormatPart[]
+  try {
+    p = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(ms))
+  } catch {
+    // An invalid TIMEZONE setting falls back to UTC rather than failing the panel.
+    p = new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(ms))
+  }
   const get = (t: string) => p.find((x) => x.type === t)!.value
   return `${get('year')}-${get('month')}-${get('day')}`
 }
