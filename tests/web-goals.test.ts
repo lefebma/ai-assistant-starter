@@ -162,7 +162,6 @@ describe('routes', () => {
     db.initDatabase()
     const sessions = await import('../src/web/sessions.js')
     server = await import('../src/http-server.js')
-    // Band 5545-5559.
     port = await startOnFreePort(server)
     const { token } = sessions.mintWebLink('4242')
     cookie = `havn_web=${sessions.exchangeWebLink(token, 'test')!.sessionId}`

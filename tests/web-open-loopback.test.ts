@@ -25,7 +25,6 @@ beforeAll(async () => {
   const db = await import('../src/db.js')
   db.initDatabase()
   server = await import('../src/http-server.js')
-  // Band 5575-5584.
   port = await startOnFreePort(server)
 })
 

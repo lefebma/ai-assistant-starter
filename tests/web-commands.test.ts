@@ -56,7 +56,6 @@ beforeAll(async () => {
   runtimeMod = await import('../src/runtime/index.js')
   bot = await import('../src/bot.js')
   server = await import('../src/http-server.js')
-  // Band 5585-5594.
   port = await startOnFreePort(server)
   cookie = sessionFor('4242')
 })

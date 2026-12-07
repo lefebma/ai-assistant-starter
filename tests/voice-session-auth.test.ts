@@ -129,8 +129,6 @@ describe('revocation reaches the session, not just the link', () => {
 })
 
 describe('the session cookie, over HTTP', () => {
-  // 5700-5890: clear of the 5100 and 5400 bands the other HTTP suites draw
-  // from, and clear of fetch's blocked-port list (4045, 4190, 6000, 6665-6669).
 
   async function startServer(): Promise<number> {
     return startOnFreePort(await import('../src/http-server.js'))

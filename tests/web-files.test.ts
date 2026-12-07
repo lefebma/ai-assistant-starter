@@ -61,7 +61,6 @@ beforeAll(async () => {
   files = await import('../src/web/files.js')
   files.setFileRootsForTest({ root, uploadsDir: uploads })
   server = await import('../src/http-server.js')
-  // Band 5490-5519.
   port = await startOnFreePort(server)
   const { token } = sessions.mintWebLink('4242')
   cookie = `havn_web=${sessions.exchangeWebLink(token, 'test')!.sessionId}`

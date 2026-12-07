@@ -48,7 +48,6 @@ beforeAll(async () => {
     brokenMailboxes: async () => [],
     chatId: () => 'not-the-session-chat',
   })
-  // Band 5560-5574.
   port = await startOnFreePort(server)
   const { token } = sessions.mintWebLink('4242')
   cookie = `havn_web=${sessions.exchangeWebLink(token, 'test')!.sessionId}`

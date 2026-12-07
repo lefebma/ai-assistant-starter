@@ -78,7 +78,6 @@ beforeAll(async () => {
   runtimeMod = await import('../src/runtime/index.js')
   bot = await import('../src/bot.js')
   server = await import('../src/http-server.js')
-  // Band 5600-5639.
   port = await startOnFreePort(server)
   const { token } = sessions.mintWebLink('4242')
   cookie = `havn_web=${sessions.exchangeWebLink(token, 'test')!.sessionId}`

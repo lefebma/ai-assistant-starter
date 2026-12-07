@@ -112,7 +112,6 @@ beforeAll(async () => {
   bot = await import('../src/bot.js')
   server = await import('../src/http-server.js')
   voice.setVoiceChatDepsForTest(stub)
-  // Band 5720-5739.
   port = await startOnFreePort(server)
   cookie = sessionFor('4242')
   otherCookie = sessionFor('5555')
