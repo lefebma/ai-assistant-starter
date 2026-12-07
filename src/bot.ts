@@ -2331,10 +2331,16 @@ async function routeText(adapter: PlatformAdapter, msg: IncomingMessage, opts: {
     if (memories.length === 0) {
       await adapter.sendMessage(chatId, 'No memories stored yet.')
     } else {
-      const lines = memories.map(
-        (m) => `[${m.sector}] (${m.salience.toFixed(2)}) ${m.content.slice(0, 100)}`
-      )
-      await adapter.sendMessage(chatId, `Recent memories:\n\n${lines.join('\n')}`)
+      // One bullet per memory. A bare newline is a soft break in Teams, so the
+      // old one-line-per-row layout ran every row into the next. Content is
+      // flattened to one line (a newline or stray backtick inside it would
+      // otherwise split the bullet or open a code span) and cut on a word.
+      const lines = memories.map((m) => {
+        const flat = m.content.replace(/`/g, "'").replace(/\s+/g, ' ').trim()
+        const text = flat.length > 100 ? `${flat.slice(0, 100).replace(/\s+\S*$/, '')}...` : flat
+        return `- **${m.sector}** (${m.salience.toFixed(2)}): ${text}`
+      })
+      await adapter.sendMessage(chatId, `**Recent memories**\n\n${lines.join('\n')}`)
     }
     return true
   }
