@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.97.3 - 2026-12-07
+
+- **Fixed: `/memory` is readable in Teams.** The list of recent memories arrived as one run-on block, because Teams treats a single line break as a space, and a memory with a stray quote mark could swallow the text after it. Each memory is now its own bullet with its type and score in bold, shown on one line and shortened at a whole word.
+
 ## 1.97.2 - 2026-12-06
 
 - **Fixed: tool guard times are shown in your own timezone.** `/guard resume` and `/guard report` showed times in UTC, five hours off for an owner in Toronto. They now use the install's timezone (the same one the assistant's clock uses), with the zone named, for example "Dec 4, 5:41 AM EST". The guard log on disk stays in UTC.
