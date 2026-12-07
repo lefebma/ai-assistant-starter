@@ -1021,3 +1021,7 @@ code { font-family: var(--mono); font-size: 0.9em; }
   .msg-copy { opacity: 0.75; }
 }
 .copy-scratch { position: fixed; left: -9999px; top: 0; opacity: 0; }
+
+/* The viewer covers the chat, but Stop and the voice call bar stay above it. */
+.viewer-open #stop, .viewer-open #call-bar { position: relative; z-index: 30; }
+.viewer-open #call-bar { background: linear-gradient(var(--danger-soft), var(--danger-soft)), var(--bg); }

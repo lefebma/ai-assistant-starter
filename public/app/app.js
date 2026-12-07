@@ -137,6 +137,7 @@ function showSignedOut(message) {
   leaveCall()
   show($('boot'), false)
   show($('app'), false)
+  closePreview()
   if ($('settings').open) $('settings').close()
   note($('signin-note'), message)
   show($('signin'))
@@ -1184,6 +1185,8 @@ async function loadDefaults() {
 function setCurrent(conv, messages, queue = []) {
   // A call belongs to its chat: showing another one ends it (it bills by the second).
   if (vc.call && (!conv || conv.id !== vc.convId)) endCall()
+  // The viewer belongs to the chat it was opened from; a refresh of the same chat keeps it.
+  if (!(conv && state.current && conv.id === state.current.id)) closePreview()
   state.gen++
   recall.reset()
   state.current = conv
@@ -3371,9 +3374,20 @@ async function driveMediaPreview(entry, gen) {
 // The viewer covers the chat area (card #285). The chat underneath is only made inert, never
 // rebuilt, so its draft, scroll and conversation are exactly as they were when Back is pressed.
 function setChatInert(on) {
-  for (const el of $('preview').parentElement.children) {
-    if (el !== $('preview')) el.toggleAttribute('inert', on)
+  const centre = $('preview').parentElement
+  centre.classList.toggle('viewer-open', on)
+  // Stop (in the header) and the voice call bar (in the composer) stay reachable: they end
+  // something that is running and bills or blocks the chat. Everything else, the chat box included, is inert.
+  const keep = new Set([$('stop'), $('call-bar')])
+  const mark = (el) => {
+    if (el === $('preview')) return
+    if (!keep.has(el) && [...keep].some((k) => el.contains(k))) {
+      for (const child of el.children) mark(child)
+      return
+    }
+    if (!keep.has(el)) el.toggleAttribute('inert', on)
   }
+  for (const el of centre.children) mark(el)
 }
 
 function openViewerShell() {
@@ -3390,6 +3404,7 @@ async function preview(entry, opener) {
   const url = entry.url
   const bodyEl = $('preview-body')
   if (opener) state.viewerOpener = { path: entry.path, id: entry.id, el: opener }
+  const prevUrl = state.previewUrl
   state.previewUrl = url
   const gen = ++state.previewGen
   dropPreviewBlob()
@@ -3404,10 +3419,12 @@ async function preview(entry, opener) {
   if (entry.openUrl) open.href = entry.openUrl
   else open.removeAttribute('href')
   show(open, Boolean(entry.openUrl))
-  if ($('preview').hidden) openViewerShell()
+  const wasHidden = $('preview').hidden
+  const same = !wasHidden && prevUrl === url
+  if (wasHidden) openViewerShell()
   bodyEl.replaceChildren(h('p', { class: 'preview-note', text: 'Loading...' }))
   bodyEl.scrollTop = 0
-  $('preview-close').focus()
+  if (!same) $('preview-close').focus()
 
   const plan = viewerPlan(entry)
   if (plan.mode === 'too_large' || plan.mode === 'no_file') {
@@ -3421,7 +3438,12 @@ async function preview(entry, opener) {
   }
   if (plan.mode === 'media') return driveMediaPreview(entry, gen)
   if (plan.mode === 'embed') {
-    return bodyEl.replaceChildren(entry.kind === 'image' ? h('img', { src: url, alt: entry.name }) : h('iframe', { src: url, title: entry.name }))
+    if (entry.kind !== 'image') return bodyEl.replaceChildren(h('iframe', { src: url, title: entry.name }))
+    const img = h('img', { src: url, alt: entry.name })
+    img.addEventListener('error', () => {
+      if (gen === state.previewGen) bodyEl.replaceChildren(h('p', { class: 'preview-note', text: 'Could not open this file.' }))
+    })
+    return bodyEl.replaceChildren(img)
   }
   if (plan.mode === 'details') {
     const note = entry.openUrl ? 'No preview for this kind of file.' : 'No preview for this kind of file. Use Download to open it.'

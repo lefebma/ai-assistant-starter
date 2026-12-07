@@ -356,6 +356,59 @@ describe('web app smoke', () => {
     await ctx.close()
   })
 
+  it('file viewer keeps Stop reachable, closes when another chat opens, and closes on sign-out', async () => {
+    const { ctx, page } = await signedIn()
+    if ((await page.locator('#open-right').getAttribute('aria-pressed')) !== 'true') await page.locator('#open-right').click()
+    const viewer = page.locator('#preview')
+    srv.runtime.releaseAll()
+    // Two chats, so the left panel has somewhere to switch to.
+    await send(page, 'hello smoke-vchat-a')
+    await expectLoc(page.locator('#messages .msg.assistant')).toHaveCount(1)
+    await page.reload()
+    await page.locator('#app').waitFor({ state: 'visible' })
+    if ((await page.locator('#open-right').getAttribute('aria-pressed')) !== 'true') await page.locator('#open-right').click()
+    await send(page, 'hello smoke-vchat-b')
+    await expectLoc(page.locator('#messages .msg.assistant')).toHaveCount(1)
+
+    // A reply in progress: Stop must stay clickable while the viewer is open; the chat box must not.
+    await send(page, 'HOLD smoke-vhold')
+    await vi.waitFor(() => expect(srv.runtime.held).toBe(1))
+    await expectLoc(page.locator('#stop')).toBeVisible()
+    await page.locator('#tree').getByRole('button', { name: 'hello.md' }).click()
+    await expectLoc(viewer).toBeVisible()
+    expect(await page.locator('#input').evaluate((el) => !!el.closest('[inert]'))).toBe(true)
+    expect(await page.locator('#stop').evaluate((el) => !!el.closest('[inert]'))).toBe(false)
+    expect(await page.locator('#stop').evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('#stop') !== null
+    })).toBe(true)
+    await page.locator('#stop').click()
+    await expectLoc(page.locator('#stop')).toBeHidden()
+    srv.runtime.releaseAll()
+    // The call bar sits outside the inert part too.
+    expect(await page.locator('#call-bar').evaluate((el) => !!el.closest('[inert]'))).toBe(false)
+
+    // Opening the same file again does not pull focus off where it is.
+    await page.locator('#preview-download').focus()
+    await page.locator('#tree').getByRole('button', { name: 'hello.md' }).click()
+    await expectLoc(page.locator('#preview-body')).toContainText('Hello from the fixture')
+    expect(await page.evaluate(() => document.activeElement?.id)).not.toBe('preview-close')
+
+    // Opening another chat from the left panel closes the viewer.
+    await page.locator('.chat-open').nth(1).click()
+    await expectLoc(viewer).toBeHidden()
+    expect(await page.locator('#input').evaluate((el) => !!el.closest('[inert]'))).toBe(false)
+
+    // Sign-out closes it too.
+    await page.locator('#tree').getByRole('button', { name: 'hello.md' }).click()
+    await expectLoc(viewer).toBeVisible()
+    await page.locator('#open-settings').click()
+    await page.locator('#dev-signout').click()
+    await page.locator('#signin').waitFor({ state: 'visible' })
+    expect(await page.evaluate(() => (document.getElementById('preview') as HTMLElement).hidden)).toBe(true)
+    await ctx.close()
+  })
+
   it('settings opens, lists connections and signed-in devices, and closes', async () => {
     const { ctx, page } = await signedIn()
     await page.locator('#open-settings').click()
