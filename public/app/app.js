@@ -4,6 +4,7 @@
 import * as api from './api.js'
 import { renderMarkdown } from './markdown.js'
 import { updateInfo, RESTART_TEXT } from './update.js'
+import { totalLine, voiceMeter, formatMoney, formatMinutes, USAGE_NOTE, USAGE_EMPTY } from './usage.js'
 import { runsNow, newClientId, queueLabel } from './queue.js'
 import { historyFrom, createRecall, copyLabel } from './history.js'
 import { dictationMode, createDictation, insertAtCursor, formatElapsed, micProblem } from './dictation.js'
@@ -3593,6 +3594,32 @@ $('pro-form').addEventListener('submit', async (e) => {
   }
 })
 
+async function loadUsage() {
+  const section = $('usage-section')
+  if (!state.me || !state.me.isPrimary) return show(section, false)
+  try {
+    const meter = voiceMeter(await api.get('/api/web/usage'))
+    if (!meter) return show(section, false)
+    $('usage-today').textContent = totalLine(meter.today)
+    $('usage-week').textContent = totalLine(meter.last7Days)
+    $('usage-month').textContent = totalLine(meter.month)
+    const none = meter.recent.length === 0
+    $('usage-empty').textContent = none ? USAGE_EMPTY : ''
+    show($('usage-empty'), none)
+    $('usage-recent').replaceChildren(
+      ...meter.recent.map((c) => {
+        const when = new Date(c.startedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+        const money = formatMoney(c.costUsd)
+        return h('li', { text: when + ', ' + formatMinutes(c.seconds) + (money ? ', ' + money : '') })
+      }),
+    )
+    $('usage-note').textContent = USAGE_NOTE
+    show(section, true)
+  } catch {
+    show(section, false)
+  }
+}
+
 function openSettings() {
   closeDrawers()
   note($('dev-note'), '')
@@ -3601,6 +3628,7 @@ function openSettings() {
   $('settings').showModal()
   loadConnections(false)
   loadProactive()
+  loadUsage()
   loadDevices()
 }
 
