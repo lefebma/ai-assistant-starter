@@ -1,14 +1,10 @@
 import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs'
-import { join, resolve } from 'node:path'
-import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { claudeProjectDir } from '../../infra/claude-project-dir.js'
 import type { ContextProvider, ContextFragment } from './base.js'
 import { logger } from '../../logger.js'
 
-const projectKey = process.cwd().replace(/\//g, '-').replace(/^-/, '')
-const AUTO_MEMORY_DIR = resolve(
-  homedir(),
-  `.claude/projects/${projectKey}/memory`
-)
+const AUTO_MEMORY_DIR = join(claudeProjectDir(process.cwd()), 'memory')
 const INDEX_FILE = 'MEMORY.md'
 const SKIP_FILES = new Set(['MEMORY.md', 'DREAMS.md'])
 const MAX_FILE_MATCHES = 3

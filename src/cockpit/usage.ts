@@ -1,11 +1,10 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { resolve, join } from 'node:path'
-import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { claudeProjectDir } from '../infra/claude-project-dir.js'
 import { logger } from '../logger.js'
 
 // Auto-detect from cwd (same pattern as dreaming/index.ts)
-const projectKey = process.cwd().replace(/\//g, '-').replace(/^-/, '')
-const PROJECT_DIR = resolve(homedir(), `.claude/projects/${projectKey}`)
+const PROJECT_DIR = claudeProjectDir(process.cwd())
 
 const env = process.env
 const FIVE_HOUR_CAP = parseInt(env['COCKPIT_5H_TOKEN_CAP'] ?? '8000000', 10)   // tune to your plan

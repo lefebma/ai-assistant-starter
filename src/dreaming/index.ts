@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, statSync, existsSync, mkdirSync, appendFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
-import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { claudeProjectDir } from '../infra/claude-project-dir.js'
 import { getAgentRuntime } from '../runtime/index.js'
 import { withActor } from '../assurance/audit-trail.js'
 import { PROJECT_ROOT } from '../config.js'
@@ -8,9 +8,8 @@ import { logger } from '../logger.js'
 import { AiPausedError, aiPausedForBackground } from '../ai-limit.js'
 
 // Auto-detect the Claude Code project directory from PROJECT_ROOT
-const projectKey = PROJECT_ROOT.replace(/\//g, '-').replace(/^-/, '')
-const MEMORY_DIR = resolve(homedir(), `.claude/projects/${projectKey}/memory`)
-const SESSIONS_DIR = resolve(homedir(), `.claude/projects/${projectKey}`)
+const SESSIONS_DIR = claudeProjectDir(PROJECT_ROOT)
+const MEMORY_DIR = join(SESSIONS_DIR, 'memory')
 const DREAMS_FILE = join(MEMORY_DIR, 'DREAMS.md')
 const LOOKBACK_DAYS = 7
 const MAX_USER_CHARS = 120_000
