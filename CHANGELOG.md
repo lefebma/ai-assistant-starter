@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.99.0 - 2026-12-07
+
+- **Changed: Settings in the web app is laid out like the macOS Settings app.** The pages are listed on the left with coloured icons, and the one you pick shows on the right. Pages that do not apply to your chat stay out of the list, the update icon opens the Update page, and the arrow keys move through the list. On a phone the list becomes a row of buttons above the page.
+- **Changed: the copy button under each message shows only its icon.** It turns into a tick for a moment when it copies, and screen readers still hear "Copied".
+
 ## 1.98.0 - 2026-12-07
 
 - **Fixed: the email alerts check no longer says "nothing would have alerted" when it could not read a Gmail account (card #294).** A Gmail account connected through the sign-in relay was invisible to `status` and `replay` run from the assistant's shell, so a replay could report a clean result for a mailbox it never looked at. They now read relay-connected Gmail through the same sign-in the assistant uses, and when an account still cannot be read they name it and say why (the access token may have expired or been refused, or the list of connected accounts could not be read), instead of leaving it out. Only access tokens are involved; refresh tokens are never read or shown.
