@@ -9,6 +9,7 @@
  *   - installs nftables if it is missing
  *   - writes /etc/havn/egress.env (root-owned: the assistant cannot widen its
  *     own allowlist) with EGRESS=enforce, the cgroup and the host lists
+ *     (cloud-init writes EGRESS=off instead: installed, switched off)
  *   - writes /usr/local/sbin/havn-egress-rules, which makes the tools cgroup
  *     (/sys/fs/cgroup/havn-tools, root-owned), clears out anything left in it
  *     and loads the nftables rule; a systemd drop-in runs it before every start
@@ -38,13 +39,22 @@ export function safeArg(v: string | null): string | null {
   return v
 }
 
-export type SetupExtras = { approver?: string | null; addRead?: string | null }
+/**
+ * mode: what EGRESS says in /etc/havn/egress.env. 'enforce' (the default, and
+ * what `npm run enable-egress` always writes) turns the fence on. 'off' is for
+ * cloud-init: every new box gets the whole fence installed (cgroup, rule,
+ * havn-egressd, drop-in) but switched off, so turning it on later is one line
+ * in egress.env and a restart. The owner turns it on at setup by answering yes
+ * to the website question (deploy/root/havn-root.mjs importEnv).
+ */
+export type SetupExtras = { approver?: string | null; addRead?: string | null; mode?: 'off' | 'enforce' }
 
 export function setupScript(allow: string | null, read: string | null, extras: SetupExtras = {}): string {
   allow = safeArg(allow)
   read = safeArg(read)
   const approver = extras.approver == null ? null : extras.approver === 'owner' ? 'owner' : 'operator'
   const addRead = safeArg(extras.addRead ?? null)
+  const mode = extras.mode === 'off' ? 'off' : 'enforce'
   const keep = (k: string, v: string | null) => v === null
     ? `$(grep -E '^${k}=' /etc/havn/egress.env 2>/dev/null | cut -d= -f2- || true)`
     : v
@@ -57,7 +67,7 @@ READ="${keep('EGRESS_READ', read)}"
 APPROVER="${keep('EGRESS_APPROVER', approver)}"
 ${addRead ? `for h in ${addRead.split(',').filter(Boolean).join(' ')}; do case ",$READ," in *",$h,"*) ;; *) READ="\${READ:+$READ,}$h" ;; esac; done
 ` : ''}cat > /etc/havn/egress.env.new <<EOF
-EGRESS=enforce
+EGRESS=${mode}
 EGRESS_CGROUP=${CGROUP}
 EGRESS_JOIN=${JOIN_PATH}
 EGRESS_PORTS=${PORTS[0]}-${PORTS[1]}
@@ -143,7 +153,7 @@ systemctl enable havn-egressd.service >/dev/null 2>&1
 systemctl restart havn-egressd.service
 for i in 1 2 3 4 5 6 7 8 9 10; do [ -S ${SOCKET_PATH} ] && break; sleep 0.5; done
 [ -S ${SOCKET_PATH} ] || { echo "havn-egressd did not start"; exit 1; }
-echo "egress set up; restart havn to apply"
+echo "egress set up (${mode}); restart havn to apply"
 `
 }
 
@@ -321,7 +331,7 @@ sleep 1
 if inside timeout 6 bash -c "</dev/tcp/127.0.0.1/$LP" 2>/dev/null; then echo "inside, a port the tools opened: connected"; else echo "inside, a port the tools opened: BLOCKED (browser tasks will hang)"; kill $LPID 2>/dev/null; exit 1; fi
 if timeout 6 bash -c "</dev/tcp/127.0.0.1/$LP" 2>/dev/null; then echo "outside, a port the tools opened: CONNECTED (tools listeners are NOT fenced)"; kill $LPID 2>/dev/null; exit 1; else echo "outside, a port the tools opened: blocked"; fi
 kill $LPID 2>/dev/null
-if grep -q '^EGRESS=enforce' /etc/havn/egress.env; then echo "settings: enforce"; else exit 1; fi
+if grep -q '^EGRESS=enforce' /etc/havn/egress.env; then echo "settings: enforce"; else echo "settings: EGRESS is not enforce in /etc/havn/egress.env (the fence is installed but switched off)"; exit 1; fi
 ${LAYOUT_PROVE}`
 
 function ssh(user: string, host: string, command: string, stdin?: string): { ok: boolean; out: string } {

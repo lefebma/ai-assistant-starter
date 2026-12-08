@@ -47,6 +47,13 @@ export interface Answers {
   tempUnit: 'celsius' | 'fahrenheit'
   /** Schedule the monthly usage audit (card #123). */
   monthlyAudit: boolean
+  /**
+   * The website question: limit which sites the assistant's tools may reach
+   * (the egress fence, card #231). Off unless the owner says yes. Writes
+   * EGRESS=enforce; on a hosted box the root import moves it into root-owned
+   * /etc/havn/egress.env instead of havn.env.
+   */
+  restrictSites?: boolean
   skills: {
     webResearch: boolean
     apollo: boolean
@@ -122,6 +129,18 @@ export function buildEnvContent(a: Answers): string {
     '# whatever this says; this only controls the scheduled one.',
     `MONTHLY_AUDIT=${a.monthlyAudit ? 'on' : 'off'}`,
   ]
+
+  // Nothing at all unless the owner said yes: off is the default everywhere.
+  if (a.restrictSites) {
+    lines.push(
+      '',
+      '# Website restriction (you said yes at setup): the assistant\'s tools may reach',
+      '# only the AI, your mail and calendar, and the sites you allow. Allow more with',
+      '# EGRESS_ALLOW (any use) or EGRESS_READ (reading only), comma separated, then',
+      '# restart. On your own computer this is best effort. Delete the line to turn it off.',
+      'EGRESS=enforce'
+    )
+  }
 
   // Every key name already written, so an answer reused across two questions
   // (a Google key for both Wordsmith and the model provider) does not produce

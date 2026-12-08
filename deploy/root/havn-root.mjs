@@ -102,6 +102,8 @@ export const DEFAULT_PATHS = {
   setupEnv: `${LOCKED_ROOT}/store/setup-env`,
   envFile: HAVN_ENV_FILE,
   setupImported: '/etc/havn/setup-imported',
+  /** The fence's settings, root-owned (enable-egress, cloud-init); importEnv may only tighten it. */
+  egressEnv: '/etc/havn/egress.env',
   lock: '/run/havn-update/lock',
   // Written by provision, and refreshed from each installed release.
   tool: '/usr/local/lib/havn/havn-root.mjs',
@@ -1795,7 +1797,10 @@ export const ALREADY_IMPORTED_NOTE = 'Setup settings were already imported; igno
  * store/setup-env. Runs once: a successful import leaves
  * /etc/havn/setup-imported (root, 0644, epoch ms), and after that a
  * setup-env is removed unread ('already'), so the file cannot become a
- * standing way for havn to change settings. Returns true when it imported,
+ * standing way for havn to change settings. One line is handled apart:
+ * `EGRESS=enforce` (setup's website question) sets EGRESS=enforce in
+ * root-owned /etc/havn/egress.env and never reaches havn.env; it can only
+ * tighten the fence (wantsEgressEnforce). Returns true when it imported,
  * false when there was nothing to import. A link, a non-regular file, a hard
  * link, a file havn does not own or an oversize file throws, writes nothing,
  * and the bad entry is still removed (unlink removes a link itself, never
@@ -1838,6 +1843,11 @@ export function importEnv(depsIn) {
   const merged = mergeEnv(existing, incoming, dropped)
   if (dropped.length) deps.log(`dropped from ${envFile}: ${dropped.join(', ')}`)
 
+  // The website question: a yes reaches the fence here, never havn.env
+  // (filterSetupEnv drops every EGRESS key). Before havn.env, so a failure
+  // leaves setup-env in place and nothing half done.
+  if (wantsEgressEnforce(text)) tightenEgress(deps)
+
   installEnvFile(envFile, merged, havn.gid, deps)
   writeImportedMarker(deps)
   unlinkSync(setupEnv)
@@ -1857,6 +1867,59 @@ function installEnvFile(envFile, content, gid, deps) {
     unlinkQuiet(tmp)
     throw err
   }
+}
+
+/**
+ * True when setup-env carries exactly `EGRESS=enforce`: the owner answered
+ * yes to "restrict which websites your assistant can reach". Nothing else
+ * counts. Any other EGRESS value and every EGRESS_* key stay refused, so a
+ * setup-env written by something else running as havn can only ever turn the
+ * fence on, never loosen it or widen its lists.
+ */
+export function wantsEgressEnforce(text) {
+  return String(text).split('\n').some((raw) => stripCr(raw) === 'EGRESS=enforce')
+}
+
+/**
+ * Set EGRESS=enforce in root-owned /etc/havn/egress.env, keeping every other
+ * line (the cgroup, ports and host lists) as it is. Written whole: temp file,
+ * root:root with the file's own mode less any group or other write, rename.
+ * No file means the fence was never installed on this box: logged, and left
+ * to the operator (npm run enable-egress), since an EGRESS line alone would
+ * give the assistant a proxy with no kernel rule behind it.
+ */
+function tightenEgress(deps) {
+  const file = deps.paths.egressEnv
+  const reason = `${file} is not a plain file of root's`
+  const text = readNoFollow(file, 64 * 1024, reason, deps.rootUid ?? 0, true)
+  if (text === null) {
+    deps.log(`setup asked to restrict websites, but ${file} does not exist (the fence is not installed here): run npm run enable-egress for this box`)
+    return
+  }
+  const lines = text.split('\n')
+  if (lines.length && lines[lines.length - 1] === '') lines.pop()
+  const out = []
+  let set = false
+  for (const raw of lines) {
+    if (/^\s*EGRESS\s*=/.test(stripCr(raw))) {
+      if (!set) out.push('EGRESS=enforce')
+      set = true
+    } else out.push(raw)
+  }
+  if (!set) out.unshift('EGRESS=enforce')
+  const next = `${out.join('\n')}\n`
+  if (next === text) return
+  const mode = lstatSync(file).mode & 0o755
+  const tmp = join(dirname(file), `.egress.env.${process.pid}.tmp`)
+  unlinkQuiet(tmp)
+  try {
+    writeNoFollow(tmp, next, mode, { uid: 0, gid: 0 }, deps.fchown)
+    renameSync(tmp, file)
+  } catch (err) {
+    unlinkQuiet(tmp)
+    throw err
+  }
+  deps.log(`setup: the owner asked to restrict websites; EGRESS=enforce set in ${file}`)
 }
 
 /** /etc/havn/setup-imported (root 0644, epoch ms): setup's settings are in, never again. */

@@ -133,8 +133,16 @@ export async function lookUpCity(f: Fetch, city: string): Promise<Place | null> 
   }
 }
 
+/**
+ * The website question's answer from the page: only a literal true is a yes,
+ * so anything missing or malformed leaves the fence off (the default).
+ */
+export function parseRestrictSites(raw: unknown): boolean {
+  return raw === true
+}
+
 /** The wizard's Answers for a web setup. Secrets are deliberately absent: they go to the vault. */
-export function answersFromWeb(profile: WebProfile, engine: WebEngine, place: Place | null, projectPath: string): Answers {
+export function answersFromWeb(profile: WebProfile, engine: WebEngine, place: Place | null, projectPath: string, restrictSites = false): Answers {
   return {
     ownerName: profile.ownerName,
     assistantName: profile.assistantName,
@@ -157,6 +165,7 @@ export function answersFromWeb(profile: WebProfile, engine: WebEngine, place: Pl
     longitude: place?.longitude ?? PROVISIONAL.longitude,
     tempUnit: place?.tempUnit ?? PROVISIONAL.tempUnit,
     monthlyAudit: false,
+    restrictSites,
     skills: { webResearch: false, apollo: false, antilibrary: false, notion: false, kanbanzone: false, wordpress: false },
     keys: {},
     projectPath,

@@ -21,8 +21,9 @@ You can change your name, the assistant's name, your city, its tone or your
 bio at any time by saying so in chat. A new city moves the time zone and
 restarts the assistant after it replies; a box that cannot restart itself
 says so. A fresh terminal install (`npm run setup`) asks the same way: the
-messaging platform, then AI access, then two optional questions that default
-to no ("Connect email now?" and "Set up optional skills now?"), and only then
+messaging platform, then AI access, then three questions that default
+to no ("Connect email now?", "Set up optional skills now?" and "Do you need to
+restrict which websites your assistant can reach?"), and only then
 your bot credentials (the Telegram bot token and chat ID, or Teams
 credentials). The profile is asked in the first chat, as with web setup. It never
 asks for a time zone or coordinates, because both come from your city. An
@@ -30,7 +31,17 @@ install set up before this release (it has a `.env` but no saved answers)
 still gets the profile questions when you re-run setup, minus time zone and
 coordinates. A re-run on an install with saved answers reuses them without
 asking, and keeps its email accounts and skills unless you answer yes to
-"Change email setup?" or "Change optional skills?".
+"Change email setup?" or "Change optional skills?". The website answer is kept
+as it was (setup never rewrites `.env`; change `EGRESS` there). The web setup
+page asks the same website question, with No already picked.
+
+**Restricting websites.** Most people leave this off. A yes writes
+`EGRESS=enforce` to `.env`: the assistant's tools then reach only the AI, your
+mail and calendar, and the sites you list in `EGRESS_ALLOW` (any use) or
+`EGRESS_READ` (reading only), comma separated, after a restart. On your own
+computer this is best effort: a command that ignores proxy settings can still
+go out directly. On a hosted box the answer goes to the box's root-owned fence
+instead, where it holds (`docs/HOSTED-VPS.md` > Egress allowlist).
 The page only answers on this computer. The rest of this guide covers the
 terminal wizard and everything you can set up by hand.
 
@@ -654,7 +665,8 @@ time. From then on the role refuses every call, and a job using it does not
 start. A value that is not a date counts as already expired.
 
 A role can also say where its tools may connect, used when the egress
-allowlist is on (hosted boxes, see `docs/HOSTED-VPS.md` > Egress allowlist):
+allowlist is on (`EGRESS=enforce`, set by the website question at setup; see
+`docs/HOSTED-VPS.md` > Egress allowlist):
 `"egress": { "write": [...], "read": [...] }`, with hosts, `host:port`,
 `*.domain` or groups (`@google`, `@microsoft`, `@imap`, `@slack`, `@approved`
 for `EGRESS_ALLOW`, `@read` for `EGRESS_READ`). A role without it reaches only

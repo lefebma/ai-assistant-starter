@@ -21,7 +21,7 @@ import { resolve } from 'node:path'
 import { setupEnvExists, writeConfiguration } from '../finalize.js'
 import { isManagedAi } from '../../ai-limit.js'
 import type { AiProvider } from '../plan.js'
-import { answersFromWeb, InputError, parseEngine, type WebEngine, parseTimezone, provisionalProfile } from './answers.js'
+import { answersFromWeb, InputError, parseEngine, parseRestrictSites, type WebEngine, parseTimezone, provisionalProfile } from './answers.js'
 import { checkLink, completeLink, FailureLimiter, type LinkStore } from './link.js'
 import { checkBotToken, Pairing, sendMessage, TelegramError, type BotInfo, type Fetch } from './telegram.js'
 
@@ -225,7 +225,9 @@ export function createSetupServer(deps: SetupDeps): Server {
       // The owner is not asked who they are here; the first chat does that.
       const profile = provisionalProfile(pairing.state.candidate.name, owner.info.firstName, parseTimezone(body['timezone']))
       // No city is asked here, so there is nothing to look up.
-      const answers = answersFromWeb(profile, engine, null, deps.projectRoot)
+      // The website question is asked on every box, managed ones included:
+      // whether the assistant may reach any site is the owner's call.
+      const answers = answersFromWeb(profile, engine, null, deps.projectRoot, parseRestrictSites(body['restrictSites']))
       // Vault first: if it cannot be written, nothing else is, and the page
       // can simply be submitted again.
       deps.vault.set('TELEGRAM_BOT_TOKEN', owner.token)

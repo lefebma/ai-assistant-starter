@@ -293,7 +293,10 @@ write_files:
       # or with npm run enable-egress. Same steps as scripts/hosted/enable-egress.ts,
       # including havn-egressd, the root service that moves tools into the
       # root-owned cgroup so they cannot leave it (card #307).
-      node --input-type=module -e "import('{{INSTALL_DIR}}/dist/scripts/hosted/enable-egress.js').then((m) => process.stdout.write(m.setupScript('', '')))" | bash
+      # Installed but switched off (EGRESS=off): most owners do not need it.
+      # Setup asks; a yes sets EGRESS=enforce here through the one-time
+      # import (havn-root.mjs importEnv). npm run enable-egress turns it on too.
+      node --input-type=module -e "import('{{INSTALL_DIR}}/dist/scripts/hosted/enable-egress.js').then((m) => process.stdout.write(m.setupScript('', '', { mode: 'off' })))" | bash
 
       # --- Service: registered but NOT started ----------------------------
       systemctl daemon-reload

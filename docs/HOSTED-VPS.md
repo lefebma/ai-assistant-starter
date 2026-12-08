@@ -538,6 +538,30 @@ owner adds their own key with `/secret set GOOGLE_MAPS_API_KEY`.
 
 ### Egress allowlist
 
+**Off by default.** Every new box gets the whole fence installed (the cgroup,
+the firewall rule, `havn-egressd`, the drop-in) but switched off:
+`/etc/havn/egress.env` says `EGRESS=off`. Setup asks the owner, in the
+terminal wizard and on the web setup page, managed boxes included:
+
+> Do you need to restrict which websites your assistant can reach?
+> Most people don't: say yes only if your work requires it. You can add allowed sites later.
+
+No is the default. A yes reaches the fence through the one-time setup import
+(`havn-root.mjs import-env`): a `store/setup-env` line that is exactly
+`EGRESS=enforce` sets `EGRESS=enforce` in root-owned `/etc/havn/egress.env`
+(written whole, root-owned, its lists kept) and never goes into `havn.env`.
+That is the only egress setting setup can carry, and it can only turn the
+fence on: any other `EGRESS` value and every `EGRESS_*` key are dropped, so
+something running as havn that writes `setup-env` can never loosen the fence
+or widen its lists. Like everything else there, it runs on the first import
+only. The assistant starts after the import, so it comes up fenced.
+
+To turn it on later, set `EGRESS=enforce` in `/etc/havn/egress.env` as
+havn-admin and restart the assistant, or run `npm run enable-egress -- <ip>`
+(below), which always writes `enforce`. To turn it off, set `EGRESS=off` and
+restart. The drop-in's own `Environment=EGRESS=enforce` never overrides the
+file: when the file exists, the settings come from it alone.
+
 The assistant's tools (shell commands, web fetches, the browser, its mail and
 calendar commands) can reach only approved hosts. Everything they start runs
 in a cgroup that the kernel (nftables) lets reach nothing but a small proxy on
@@ -655,9 +679,11 @@ npm run enable-egress -- <ip> --add-read example.com,other.org
 These keep the other settings; restart only for the approver change to show in
 `/egress`. (The read list applies at once.)
 
-New boxes get this from cloud-init, with both lists empty: until you add
-hosts, chat cannot open arbitrary websites. For a box built earlier, update it
-to a release with egress, then from your machine:
+New boxes get this from cloud-init, switched off (`EGRESS=off`) with both
+lists empty, unless the owner said yes to the website question at setup. Once
+it is on, until you add hosts, chat cannot open arbitrary websites. Boxes built
+before 1.100.0 were fenced from the start and stay that way. For a box built
+before egress existed, update it to a release with egress, then from your machine:
 
 ```
 npm run enable-egress -- <ip> --allow host,host --read host,host
@@ -684,7 +710,9 @@ but not from outside, while the same command outside the cgroup still works.
 It also checks that a process of the assistant's user inside the cgroup cannot
 move itself out, that `havn-egressd` moves the assistant's own shell in, and
 that it refuses a process that is not the assistant's. If it cannot join the cgroup it says "nothing was proven" and fails, rather
-than reporting the checks as blocked.
+than reporting the checks as blocked. Last, it checks that `egress.env` says
+`EGRESS=enforce`: on a box where the fence is installed but switched off it
+fails there, with "the fence is installed but switched off".
 
 When it finishes you'll see the MOTD on login:
 

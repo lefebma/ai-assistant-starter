@@ -458,6 +458,41 @@ describe('egress settings on a hosted box (card #307)', () => {
     expect(pickEgressSettings(null, {}, { EGRESS: 'enforce' }).EGRESS).toBe('enforce')
     expect(pickEgressSettings(null, { EGRESS: 'off' }, { EGRESS: 'enforce' }).EGRESS).toBe('off')
   })
+
+  it('a new box (EGRESS=off in the file) stays off even though the drop-in puts EGRESS=enforce in the environment', async () => {
+    const { pickEgressSettings } = await import('../src/config.js')
+    const root = await import('../deploy/root/havn-root.mjs')
+    // The drop-in's Environment= lines are what the service's process.env gets.
+    const dropInEnv = Object.fromEntries((root.EGRESS_DROPIN as string).split('\n').filter((l) => l.startsWith('Environment=')).map((l) => l.slice('Environment='.length).split('=') as [string, string]))
+    expect(dropInEnv.EGRESS).toBe('enforce')
+    const file = { EGRESS: 'off', EGRESS_CGROUP: '/sys/fs/cgroup/havn-tools', EGRESS_JOIN: '/usr/local/lib/havn/tools-join' }
+    expect(pickEgressSettings(file, dropInEnv, {}).EGRESS).toBe('off')
+    // Without the file the drop-in still fails closed to enforce.
+    expect(pickEgressSettings(null, dropInEnv, {}).EGRESS).toBe('enforce')
+  })
+})
+
+describe('the fence installed off, then turned on (default off on new boxes)', () => {
+  it('setupScript writes EGRESS=off for cloud-init and enforce for an explicit enable, everything else identical', async () => {
+    const { setupScript } = await import('../scripts/hosted/enable-egress.js')
+    const on = setupScript('', '')
+    const off = setupScript('', '', { mode: 'off' })
+    expect(on).toContain('cat > /etc/havn/egress.env.new <<EOF\nEGRESS=enforce\n')
+    expect(off).toContain('cat > /etc/havn/egress.env.new <<EOF\nEGRESS=off\n')
+    expect(off).not.toMatch(/^EGRESS=enforce$/m)
+    expect(setupScript('', '', { mode: 'enforce' })).toBe(on)
+    // The whole fence is installed either way, so turning it on later is one line and a restart.
+    expect(off.replace('EGRESS=off', 'EGRESS=enforce').replace('egress set up (off)', 'egress set up (enforce)')).toBe(on)
+    expect(off).toContain('systemctl restart havn-egressd.service')
+    expect(off).toContain('cat > /etc/systemd/system/havn.service.d/egress.conf')
+  })
+
+  it('cloud-init installs the fence switched off', () => {
+    const t = readFileSync(join(__dirname, '..', 'deploy', 'cloud-init.yaml.template'), 'utf-8')
+    const calls = t.split('\n').filter((l) => l.includes('setupScript('))
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toContain("m.setupScript('', '', { mode: 'off' })")
+  })
 })
 
 describe('the root helper takes one plain host name (card #306)', () => {
@@ -534,7 +569,7 @@ describe('enable-egress --prove: the root-owned layout (card #308)', () => {
 
   it('keeps the old checks and their exit status, and is valid bash', async () => {
     const { PROVE } = await import('../scripts/hosted/enable-egress.js')
-    expect(PROVE).toContain('if grep -q \'^EGRESS=enforce\' /etc/havn/egress.env; then echo "settings: enforce"; else exit 1; fi')
+    expect(PROVE).toContain('if grep -q \'^EGRESS=enforce\' /etc/havn/egress.env; then echo "settings: enforce"; else echo "settings: EGRESS is not enforce in /etc/havn/egress.env (the fence is installed but switched off)"; exit 1; fi')
     // On stdin, not -c: a long script on the Windows command line does not reach bash intact.
     const r = spawnSync('bash', ['-n'], { input: PROVE, encoding: 'utf-8' })
     expect(r.stderr).toBe('')
