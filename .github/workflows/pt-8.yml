@@ -1,0 +1,9 @@
+name: pt-8
+on:
+  pull_request_target:
+    types: [opened, edited]
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok

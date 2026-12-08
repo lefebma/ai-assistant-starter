@@ -1,0 +1,8 @@
+name: pt-6
+on:
+  pull_request_target:
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
