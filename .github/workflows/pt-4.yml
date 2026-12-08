@@ -1,0 +1,16 @@
+name: pt-4
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled, ready_for_review]
+jobs:
+  a:
+    if: github.event.action == 'synchronize' && github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo a
+  b:
+    needs: a
+    if: ${ !cancelled() && needs.a.result != 'failure' }
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo b
