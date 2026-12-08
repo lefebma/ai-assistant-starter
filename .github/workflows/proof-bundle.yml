@@ -1,0 +1,40 @@
+name: Proof bundle
+
+# Proof before merge (Marc's ship policy). Every PR describes its door (two-way
+# or one-way) and ticks its proof bundle; this check fails the PR when it does
+# not. A one-way door also needs the marc-approved label, which only Marc adds.
+#
+# The checker is read from the base branch, not from the PR, so a PR cannot
+# edit the rule it is judged by. The PR that introduced it has no checker on
+# its base yet, so that one run skips.
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled, ready_for_review]
+
+concurrency:
+  group: proof-bundle-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  proof-bundle:
+    name: proof bundle
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+      - name: Check the PR description
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+        run: |
+          if [ ! -f scripts/pr-proof.mjs ]; then
+            echo "No checker on the base branch yet (this PR adds it). Skipping once."
+            exit 0
+          fi
+          node scripts/pr-proof.mjs
