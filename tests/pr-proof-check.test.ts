@@ -128,19 +128,52 @@ describe('PR proof bundle check', () => {
     expect(checkPrProof(good, []).ok).toBe(true)
   })
 
-  it('the workflow runs from the base branch (pull_request_target), reads the checker from the base sha and keeps the body out of the shell', () => {
+  it('a two-way line that mentions one-way is still just two-way', () => {
+    const body = filled().replace('- [x] Two-way door: rolls back', '- [x] Two-way door (not a one-way door): rolls back')
+    expect(body).toContain('not a one-way door')
+    expect(checkPrProof(body, []).ok).toBe(true)
+  })
+
+  it('strips a fence that is indented under a list item', () => {
+    const pasted = '\n    ```\n    - [ ] pasted output, not a checklist line\n    ```\n'
+    const body = filled().replace('## Proof bundle', `## Proof bundle${pasted}`)
+    expect(checkPrProof(body, []).ok).toBe(true)
+  })
+
+  it('says so when a comment is never closed, instead of claiming sections are missing', () => {
+    const r = checkPrProof(`${filled()}\n\nnote <!-- oops`, [])
+    expect(r.ok).toBe(false)
+    expect(r.problems.join('\n')).toMatch(/never closed/i)
+  })
+
+  it('accepts heading spacing and closing hashes', () => {
+    expect(checkPrProof(filled().replace('## Door', '##  Door ##'), []).ok).toBe(true)
+  })
+
+  it('tells the author how to mark a line N/A without deleting its text', () => {
+    const body = filled().replace(/^- \[x\] Second-model opinion.*$/m, '- [ ] N/A: not a bug fix')
+    const r = checkPrProof(body, [])
+    expect(r.ok).toBe(false)
+    expect(r.problems.join('\n')).toMatch(/keep every line/i)
+  })
+
+  it('the workflow runs from the base branch, voids approval in a job that cannot be cancelled, and keeps the body out of the shell', () => {
     const wf = readFileSync(resolve(__dirname, '../.github/workflows/proof-bundle.yml'), 'utf-8')
     expect(wf).toContain('pull_request_target:')
     expect(wf).not.toMatch(/^\s*pull_request:/m)
     expect(wf).toContain('github.event.pull_request.base.sha')
-    expect(wf).toMatch(/PR_BODY:\s*\$\{\{ github\.event\.pull_request\.body \}\}/)
-    const run = wf.slice(wf.indexOf('run: |'))
-    expect(run).not.toContain('${{')
+    expect(wf).not.toContain('PR_BODY')
+    const runs = wf.split('\n').filter((l) => /^\s+run:/.test(l))
+    for (const r of runs) expect(r).not.toContain('${{')
     expect(wf).toContain('name: proof bundle')
-    // Never checks out the PR's own code.
     expect(wf).not.toContain('pull_request.head')
-    // No quiet skip when the checker is missing.
     expect(wf).not.toMatch(/Skipping/i)
     expect(wf).toContain("github.event.pull_request.user.login != 'dependabot[bot]'")
+    expect(wf).toContain('persist-credentials: false')
+    // The voiding job has its own concurrency group that never cancels, and the check waits for it.
+    expect(wf).toMatch(/void-approval:[\s\S]*cancel-in-progress: false/)
+    expect(wf).toMatch(/needs:\s*void-approval/)
+    // No workflow-level cancel-in-progress that could drop the voiding step.
+    expect(wf.slice(0, wf.indexOf('jobs:'))).not.toContain('cancel-in-progress: true')
   })
 })

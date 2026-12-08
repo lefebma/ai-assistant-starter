@@ -37,12 +37,18 @@ function stripInert(text) {
   return text
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<!--[\s\S]*$/, '')
-    .replace(/^\s{0,3}(```|~~~)[\s\S]*?(^\s{0,3}\1.*$|(?![\s\S]))/gm, '')
+    .replace(/^[ \t]*(```|~~~)[\s\S]*?(^[ \t]*\1.*$|(?![\s\S]))/gm, '')
+}
+
+/** "##  Door ##" and "## Door" are the same heading. */
+function headingName(line) {
+  const m = /^\s{0,3}##\s+(.*?)\s*#*\s*$/.exec(line)
+  return m ? m[1].trim().toLowerCase() : null
 }
 
 /** The lines under a "## <heading>" up to the next "## ". */
 function section(lines, heading) {
-  const start = lines.findIndex((l) => /^\s{0,3}##\s/.test(l) && l.trim().toLowerCase() === `## ${heading}`.toLowerCase())
+  const start = lines.findIndex((l) => headingName(l) === heading.toLowerCase())
   if (start === -1) return null
   const out = []
   for (let i = start + 1; i < lines.length; i++) {
@@ -58,7 +64,11 @@ function section(lines, heading) {
  * @returns {{ ok: boolean, problems: string[] }}
  */
 export function checkPrProof(body, labels) {
-  const text = stripInert(String(body ?? '').replace(/\r\n?/g, '\n'))
+  const raw = String(body ?? '').replace(/\r\n?/g, '\n')
+  const text = stripInert(raw)
+  if (/<!--/.test(raw.replace(/<!--[\s\S]*?-->/g, ''))) {
+    return { ok: false, problems: ['An HTML comment ("<!--") is never closed, so the rest of the description is ignored. Close it with "-->" or remove it.'] }
+  }
   if (!text.trim()) {
     return { ok: false, problems: ['The description is empty. Open the PR from the template (.github/pull_request_template.md): door classification and proof bundle.'] }
   }
@@ -69,8 +79,10 @@ export function checkPrProof(body, labels) {
   if (!door) {
     problems.push('No "## Door" section. Classify the change as a two-way or one-way door.')
   } else {
-    const two = door.filter((l) => TICKED.test(l) && /two-way door/i.test(l))
-    const one = door.filter((l) => TICKED.test(l) && /one-way door/i.test(l))
+    // By the line's leading words, so "Two-way door (not a one-way door)" is one door, not two.
+    const lead = (l) => l.replace(TICKED, '').trim().toLowerCase()
+    const two = door.filter((l) => TICKED.test(l) && lead(l).startsWith('two-way door'))
+    const one = door.filter((l) => TICKED.test(l) && lead(l).startsWith('one-way door'))
     if (two.length + one.length === 0) problems.push('Door: tick exactly one of "Two-way door" or "One-way door".')
     else if (two.length + one.length > 1) problems.push('Door: both doors are ticked. Pick one.')
     else if (one.length === 1) {
@@ -90,7 +102,7 @@ export function checkPrProof(body, labels) {
     if (items.length === 0) problems.push('Proof bundle: the checklist is missing.')
     for (const stem of REQUIRED_ITEMS) {
       if (!items.some((l) => l.toLowerCase().includes(stem.toLowerCase()))) {
-        problems.push(`Proof bundle: missing the line "${stem}". Keep every line of the template.`)
+        problems.push(`Proof bundle: missing the line "${stem}". Keep every line of the template; to skip one, leave its text and add ": N/A, and why" after it.`)
       }
     }
     for (const l of items) {
@@ -114,13 +126,15 @@ export function checkPrProof(body, labels) {
 
 /**
  * The PR as it is now. The event payload is a snapshot: re-running an old run
- * would judge an old description. Falls back to the payload only when the live
- * read fails, and says so.
+ * would judge an old description, so in Actions the PR is read live and a
+ * failed read fails the check.
  */
 async function currentPr() {
-  const snapshot = { body: process.env.PR_BODY, labels: JSON.parse(process.env.PR_LABELS || '[]') }
   const { GH_TOKEN, PR_REPO, PR_NUMBER } = process.env
-  if (!GH_TOKEN || !PR_REPO || !PR_NUMBER) return snapshot
+  if (!GH_TOKEN || !PR_REPO || !PR_NUMBER) {
+    // Local use: the description and labels straight from the environment.
+    return { body: process.env.PR_BODY, labels: JSON.parse(process.env.PR_LABELS || '[]') }
+  }
   try {
     const res = await fetch(`https://api.github.com/repos/${PR_REPO}/pulls/${PR_NUMBER}`, {
       headers: { Authorization: `Bearer ${GH_TOKEN}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
@@ -129,8 +143,9 @@ async function currentPr() {
     const pr = await res.json()
     return { body: pr.body, labels: (pr.labels ?? []).map((l) => l.name) }
   } catch (err) {
-    console.log(`::warning::Could not read the live PR (${err.message}); judging the event snapshot.`)
-    return snapshot
+    // Fail closed: judging a stale snapshot could pass a PR that no longer qualifies.
+    console.log(`::error::Could not read the pull request from GitHub (${err.message}). Re-run this check.`)
+    process.exit(1)
   }
 }
 
