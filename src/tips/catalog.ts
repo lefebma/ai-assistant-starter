@@ -313,4 +313,25 @@ export const TIPS: Tip[] = [
     tryIt: 'Send /tips for the next one, /tips less for fewer, or /tips off to stop them.',
     commands: ['/tips'],
   },
+  {
+    id: 'export',
+    since: '1.98.0',
+    text: 'You can download everything here as one zip: your chats, memories, goals and decisions. It is yours to keep.',
+    tryIt: 'Send /export, or open the web app and go to Settings, Export.',
+    commands: ['/export'],
+  },
+  {
+    id: 'file-viewer',
+    since: '1.98.0',
+    text: 'In the web app, clicking a file in the files panel opens it full page. Text, images and PDFs show right there, and Escape takes you back to the chat.',
+    tryIt: 'Open the web app and click any file in the files panel.',
+    phrases: /\b(file viewer|open (a|the) file|view (a|the) file)\b/i,
+  },
+  {
+    id: 'voice-usage',
+    since: '1.98.0',
+    text: 'The web app shows what voice calls are costing you: today, the last 7 days and this month. The call text itself is never shown there.',
+    tryIt: 'Open the web app, then Settings, Usage.',
+    phrases: /\b(voice|call)s? (cost|usage|spend)\b/i,
+  },
 ]
