@@ -222,20 +222,24 @@
 </dialog>
 
 <dialog id="settings" class="settings" aria-labelledby="settings-title">
-  <div class="settings-head">
+  <div class="settings-shell">
+  <aside class="settings-side">
     <h2 id="settings-title">Settings</h2>
-    <button type="button" id="settings-close" class="icon-btn" aria-label="Close settings">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
-    </button>
-  </div>
-  <div class="settings-body">
-    <section id="update-section" aria-labelledby="update-title" hidden>
+    <nav aria-label="Settings pages"><ul id="settings-nav" class="settings-nav"></ul></nav>
+    <p id="settings-version" class="settings-version"></p>
+  </aside>
+  <div class="settings-main">
+  <button type="button" id="settings-close" class="icon-btn settings-close" aria-label="Close settings">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+  </button>
+  <div id="settings-body" class="settings-body">
+    <section id="update-section" data-page="update" aria-labelledby="update-title" hidden>
       <div class="settings-row-head">
         <h3 id="update-title">Update</h3>
       </div>
       <p id="update-detail" class="update-detail"></p>
     </section>
-    <section id="usage-section" aria-labelledby="usage-title" hidden>
+    <section id="usage-section" data-page="usage" aria-labelledby="usage-title" hidden>
       <div class="settings-row-head">
         <h3 id="usage-title">Usage</h3>
       </div>
@@ -248,7 +252,7 @@
       <ul id="usage-recent" class="usage-recent"></ul>
       <p id="usage-note" class="usage-note"></p>
     </section>
-    <section id="export-section" aria-labelledby="export-title" hidden>
+    <section id="export-section" data-page="export" aria-labelledby="export-title" hidden>
       <div class="settings-row-head">
         <h3 id="export-title">Export</h3>
         <button type="button" id="export-download" class="small-btn">Download export</button>
@@ -256,7 +260,7 @@
       <p id="export-note" class="usage-note"></p>
       <p id="export-status" class="pro-note" role="status" hidden></p>
     </section>
-    <section aria-labelledby="theme-title">
+    <section id="appearance-section" data-page="appearance" aria-labelledby="theme-title">
       <div class="settings-row-head">
         <h3 id="theme-title">Appearance</h3>
       </div>
@@ -266,14 +270,14 @@
         <button type="button" class="small-btn" data-palette-choice="havn2">Havn 2</button>
       </div>
     </section>
-    <section aria-labelledby="conn-title">
+    <section id="connections-section" data-page="connections" aria-labelledby="conn-title">
       <div class="settings-row-head">
         <h3 id="conn-title">Connections</h3>
         <button type="button" id="conn-check" class="small-btn">Check now</button>
       </div>
       <ul id="connections" class="conn-list"></ul>
     </section>
-    <section id="pro-section" aria-labelledby="pro-title" hidden>
+    <section id="pro-section" data-page="proactive" aria-labelledby="pro-title" hidden>
       <div class="settings-row-head">
         <h3 id="pro-title">Proactive messages</h3>
       </div>
@@ -324,7 +328,7 @@
         <p id="pro-note" class="pro-note" hidden></p>
       </form>
     </section>
-    <section aria-labelledby="dev-title">
+    <section id="devices-section" data-page="devices" aria-labelledby="dev-title">
       <div class="settings-row-head">
         <h3 id="dev-title">Signed-in devices</h3>
       </div>
@@ -335,7 +339,8 @@
       </div>
       <p id="dev-note" class="side-note" hidden></p>
     </section>
-    <p id="settings-version" class="settings-version"></p>
+  </div>
+  </div>
   </div>
 </dialog>
 
