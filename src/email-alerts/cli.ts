@@ -10,8 +10,15 @@ import { installTimezone, readEnvFile } from '../env.js'
 import { logger } from '../logger.js'
 import { aiPausedForBackground } from '../ai-limit.js'
 import { runControl, replayTriage } from './control.js'
-import { discoverMailboxes } from './sources.js'
+import { discoverMailboxes, relayAccountsFromVault, type DiscoverDeps } from './sources.js'
 import { withTimeout } from './triage.js'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { STORE_DIR } from '../config.js'
+import { LOCKED_GOG, onLockedLayout } from '../hosted/layout.js'
+import { RELAY_TOKENS_ENV } from '../connect/gmail-token.js'
+import { resolveGogBin, setGogShim } from '../infra/gog-bin.js'
+import { resolveReal } from '../connect/gog-shim.js'
 
 /**
  * The agent's shell does not hand the subscription token to the commands it
@@ -29,6 +36,45 @@ export function loadAgentToken(
   if (token) env.CLAUDE_CODE_OAUTH_TOKEN = token
 }
 
+/**
+ * The service's gog wrapper (src/connect/gog-shim.ts) is only wired into the
+ * service process, so this process called the real gog, which knows nothing
+ * of a relay-connected Gmail account (card #294). When the agent's shell
+ * handed this process the relay tokens (the service puts them in its
+ * environment and the shell inherits it), use the wrapper the service
+ * generated, as any gog call typed in that shell would. Nothing is read from
+ * disk and no token is copied: without them in the environment this does
+ * nothing, and discovery names the relay accounts it cannot read.
+ */
+export function useInheritedGogShim(
+  env: NodeJS.ProcessEnv = process.env,
+  deps: { locked?: boolean; exists?: (p: string) => boolean; storeDir?: string } = {}
+): boolean {
+  if (!env[RELAY_TOKENS_ENV]?.trim()) return false
+  const exists = deps.exists ?? existsSync
+  const locked = deps.locked ?? onLockedLayout()
+  const dir = join(deps.storeDir ?? STORE_DIR, 'connect-bin')
+  const path = locked ? LOCKED_GOG : join(dir, 'gog')
+  if (!exists(path)) return false
+  const real = locked
+    ? env.HAVN_GOG_REAL || '/usr/local/bin/gog'
+    : resolveReal(resolveGogBin({ ...env, ...readEnvFile(['GOG_BIN']) }), env.PATH ?? '', exists, dir)
+  // The wrapper bakes this path in: with no real gog behind it every call would fail.
+  if (!real || !exists(real)) return false
+  setGogShim(path, real)
+  return true
+}
+
+/**
+ * What discovery needs to name relay accounts it cannot read. `shimmed` is
+ * whether the inherited wrapper is really in use, not merely whether the
+ * tokens are in the environment: with tokens but no wrapper the token is not
+ * the problem and a "may have expired" message would point the wrong way.
+ */
+export function relayDiscoveryDeps(shimmed: boolean): Pick<DiscoverDeps, 'relayAccounts' | 'tokensInherited'> {
+  return { relayAccounts: relayAccountsFromVault, tokensInherited: shimmed }
+}
+
 export async function main(argv: string[]): Promise<string> {
   if (argv[0] === 'replay' && aiPausedForBackground()) {
     logger.info('AI allowance used up, replay not run')
@@ -44,6 +90,7 @@ export async function main(argv: string[]): Promise<string> {
   delete process.env.CLAUDECODE
   delete process.env.CLAUDE_CODE_SSE_PORT
   loadAgentToken()
+  const shimmed = useInheritedGogShim()
 
   const run = withTimeout(async (message, signal) => {
     const { getAgentRuntime } = await import('../runtime/index.js')
@@ -53,7 +100,7 @@ export async function main(argv: string[]): Promise<string> {
   // The command word only: arguments can be addresses.
   logger.info({ command: argv[0] ?? '' }, 'email-alerts control')
   return runControl(argv, {
-    boxes: () => discoverMailboxes(),
+    boxes: () => discoverMailboxes(relayDiscoveryDeps(shimmed)),
     triage: replayTriage(run, now, tz),
     now,
     tz,

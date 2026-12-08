@@ -99,3 +99,47 @@ describe('email-alerts skill triggers', () => {
     }
   })
 })
+
+describe('useInheritedGogShim (#294)', () => {
+  it('uses the service wrapper only when the shell handed over the relay tokens', async () => {
+    const { useInheritedGogShim } = await import('../src/email-alerts/cli.js')
+    const { resolveGogBin, setGogShim } = await import('../src/infra/gog-bin.js')
+    const { join: j } = await import('node:path')
+    const store = j('store')
+    const wrapper = j(store, 'connect-bin', 'gog')
+    const exists = (p: string) => p === wrapper || p === '/real/gog'
+    try {
+      expect(useInheritedGogShim({ GOG_BIN: '/real/gog' }, { locked: false, exists, storeDir: store })).toBe(false)
+      expect(resolveGogBin({ GOG_BIN: '/real/gog' })).toBe('/real/gog')
+      const env = { GOG_BIN: '/real/gog', GOG_RELAY_TOKENS: '{"r@gmail.com":"x"}' }
+      expect(useInheritedGogShim(env, { locked: false, exists, storeDir: store })).toBe(true)
+      expect(resolveGogBin(env)).toBe(wrapper)
+      setGogShim(undefined)
+      expect(useInheritedGogShim(env, { locked: false, exists: () => false, storeDir: store })).toBe(false)
+    } finally {
+      setGogShim(undefined)
+    }
+  })
+
+  it('on the locked layout it needs the real gog to exist too, not just the wrapper', async () => {
+    const { useInheritedGogShim } = await import('../src/email-alerts/cli.js')
+    const { LOCKED_GOG } = await import('../src/hosted/layout.js')
+    const { setGogShim } = await import('../src/infra/gog-bin.js')
+    const env = { GOG_RELAY_TOKENS: '{"r@gmail.com":"x"}', HAVN_GOG_REAL: '/missing/gog' }
+    try {
+      // Wrapper present, real gog absent: the shim would call a binary that is not there.
+      expect(useInheritedGogShim(env, { locked: true, exists: (p) => p === LOCKED_GOG })).toBe(false)
+      expect(useInheritedGogShim(env, { locked: true, exists: (p) => p === LOCKED_GOG || p === '/missing/gog' })).toBe(true)
+    } finally {
+      setGogShim(undefined)
+    }
+  })
+  it('discovery blames a stale token only when the wrapper is actually in use (#294)', async () => {
+    const { relayDiscoveryDeps } = await import('../src/email-alerts/cli.js')
+    const { relayAccountsFromVault } = await import('../src/email-alerts/sources.js')
+    // Tokens in the environment but the shim refused (no wrapper or no real gog): not a stale token.
+    expect(relayDiscoveryDeps(false).tokensInherited).toBe(false)
+    expect(relayDiscoveryDeps(true).tokensInherited).toBe(true)
+    expect(relayDiscoveryDeps(true).relayAccounts).toBe(relayAccountsFromVault)
+  })
+})

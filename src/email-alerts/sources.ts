@@ -23,7 +23,8 @@ import { GraphClient } from '../ms/graph.js'
 import { cleanBody, listInbox, readMail, type GraphLike } from '../ms/mail.js'
 import { resolveMsConfig } from '../ms/auth.js'
 import { listAuthedAccounts, loadTokens } from '../ms/store.js'
-import { withRelayGmail } from '../connect/gmail-token.js'
+import { readGmailEntries, withRelayGmail } from '../connect/gmail-token.js'
+import { defaultVault } from '../vault/index.js'
 import type { MailHeaders } from './rules.js'
 
 export interface NewMail {
@@ -332,6 +333,29 @@ export interface DiscoverDeps {
   msAccounts?: () => string[]
   /** Test seam: the Graph client for an Outlook account. */
   client?: (account: string) => GraphLike
+  /**
+   * The relay-connected Gmail accounts the box has, live or not. Only the
+   * service holds their access tokens, so a caller outside it (the control
+   * command) passes this to learn which accounts it cannot read, and the
+   * result names them as broken instead of leaving them out (card #294).
+   */
+  relayAccounts?: () => { account: string; revoked?: boolean }[]
+  /**
+   * True when this process runs on the service's gog wrapper with the relay
+   * access tokens its shell inherited. An account still unreadable then has a
+   * token that is stale or rejected, not one held out of reach, and the
+   * message says so.
+   */
+  tokensInherited?: boolean
+}
+
+/**
+ * Account names (never tokens) of the relay-connected Gmail accounts, from the
+ * vault entry /connect keeps. An unreadable vault throws: the caller names that
+ * as a mailbox it could not check, rather than reporting no relay accounts.
+ */
+export function relayAccountsFromVault(): { account: string; revoked?: boolean }[] {
+  return [...readGmailEntries(defaultVault()).values()].map((e) => ({ account: e.account, revoked: e.revoked }))
 }
 
 /** A Graph client for a connected Outlook account, with the scopes it signed in with. */
@@ -363,6 +387,23 @@ export async function discoverMailboxes(
     for (const a of withRelayGmail(auth.ok ? parseGmailAccounts(auth.stdout) : [])) candidates.push(gmailMailbox(a, exec))
   } catch {
     broken.push({ id: 'gmail', why: 'Gmail needs reconnecting.' })
+  }
+  // A relay account this process holds no live token for cannot be listed
+  // here (the service has the tokens). Name it rather than drop it.
+  try {
+    for (const r of deps.relayAccounts?.() ?? []) {
+      if (candidates.some((c) => c.provider === 'gmail' && c.id.trim().toLowerCase() === r.account.trim().toLowerCase())) continue
+      broken.push({
+        id: r.account,
+        why: r.revoked
+          ? `Gmail ${r.account} needs /connect gmail again, so it was not checked.`
+          : deps.tokensInherited
+            ? `Gmail ${r.account} is connected through the sign-in relay, but its access token may have expired or been refused, so it was not checked. Connect it again with /connect gmail.`
+            : `Gmail ${r.account} is connected through the sign-in relay, but this run cannot read it (its access token is held by the running service), so it was not checked. Ask for the replay in chat.`,
+      })
+    }
+  } catch {
+    broken.push({ id: 'gmail-relay', why: 'The list of relay-connected Gmail accounts could not be read, so those accounts were not checked.' })
   }
   let outlook: string[] = []
   try {

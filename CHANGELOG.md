@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.98.0 - 2026-12-07
+
+- **Fixed: the email alerts check no longer says "nothing would have alerted" when it could not read a Gmail account (card #294).** A Gmail account connected through the sign-in relay was invisible to `status` and `replay` run from the assistant's shell, so a replay could report a clean result for a mailbox it never looked at. They now read relay-connected Gmail through the same sign-in the assistant uses, and when an account still cannot be read they name it and say why (the access token may have expired or been refused, or the list of connected accounts could not be read), instead of leaving it out. Only access tokens are involved; refresh tokens are never read or shown.
+- **New: Settings > Export in the web app.** One zip with your chats, memories, goals and decisions.
+- **New: full-page file viewer.** Clicking a file in the files panel or in Google Drive opens it full page over the chat. Text, markdown, images and PDFs render; other types show details and a Download button. Back or Escape returns to the chat as you left it.
+- **New: Settings > Usage shows the running cost of voice calls.** Calls and estimated cost for today, the last 7 days and this month, with the recent calls listed. Main chat only, and no call text is shown.
+- **Fixed: the copy button keeps its focus and announces "Copied".** It also no longer misfires while typing with an input method editor.
+- **Fixed: memory and dreaming found the wrong Claude Code folder on some installs.** On an install in `/opt/havn` the project folder name lost its leading dash, so automemory, dreaming and the usage view could miss the real folder.
+- **Fixed: a missing sidebar chevron in the web app** (a doubled path command in two icons that also logged a console error).
+
 ## 1.97.3 - 2026-12-07
 
 - **Fixed: `/memory` is readable in Teams.** The list of recent memories arrived as one run-on block, because Teams treats a single line break as a space, and a memory with a stray quote mark could swallow the text after it. Each memory is now its own bullet with its type and score in bold, shown on one line and shortened at a whole word.
