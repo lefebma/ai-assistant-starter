@@ -1,0 +1,60 @@
+name: t-b
+
+# Proof before merge (Marc's ship policy). Every PR describes its door (two-way
+# or one-way) and ticks its proof bundle; this check fails the PR when it does
+# not. A one-way door also needs the marc-approved label. The label is a
+# deliberate, visible act and a new push voids it, but it is a speed bump, not
+# a lock: agents push as the same GitHub account as Marc, so nothing here can
+# tell the two apart. Policy: agents never add it.
+#
+# pull_request_target runs THIS file as it is on the base branch, never the
+# copy in the PR, so a PR cannot edit the rule it is judged by. That is only
+# safe because nothing here checks out or runs the PR's own code: the checker
+# comes from the base sha and the description is read from the API.
+#
+# The check name ("proof bundle") is what branch protection requires. Rename
+# the job and the required check never reports. Do not require it before this
+# file is on the base branch, or the PR that adds it waits forever.
+
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled, ready_for_review]
+
+
+jobs:
+  # Its own job and concurrency group, never cancelled, so a later event cannot
+  # drop it and let a stale approval ride on new commits.
+  void-approval:
+    name: void approval on a new push
+    if: github.event.action == 'synchronize' && github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: proof-void-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Remove the marc-approved label if present
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh api -X DELETE "repos/$PR_REPO/issues/$PR_NUMBER/labels/marc-approved" --silent || echo "No marc-approved label to remove."
+
+  proof-bundle:
+    name: proof bundle
+    needs: void-approval
+    if: ${{ !cancelled() && needs.void-approval.result != 'failure' && github.event.pull_request.user.login != 'dependabot[bot]' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: proof-bundle-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Check the PR description
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node scripts/pr-proof.mjs
