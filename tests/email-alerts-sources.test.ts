@@ -312,6 +312,63 @@ describe('discoverMailboxes', () => {
     expect(broken.some((b) => b.id === 'ME@gmail.com')).toBe(false)
   })
 
+  it('says the token may have expired when the shell did hand over relay tokens (#294)', async () => {
+    const exec: Exec = async (_b, args) => {
+      if (args[0] === 'auth') return { ok: true, stdout: authList }
+      return { ok: true, stdout: SEARCH_HEADER + '\n' }
+    }
+    const { broken } = await discoverMailboxes({
+      exec,
+      msAccounts: () => [],
+      client: () => okClient,
+      relayAccounts: () => [{ account: 'relay@gmail.com' }],
+      tokensInherited: true,
+    })
+    const why = broken.find((b) => b.id === 'relay@gmail.com')!.why
+    expect(why).toContain('may have expired')
+    expect(why).toContain('/connect gmail')
+    expect(why).not.toContain('Ask for the replay')
+    expect(why).not.toContain('held by the running service')
+    // A snapshot of the service's environment can be stale, so a bare retry is not promised to help.
+    expect(why).not.toContain('Try again in a minute')
+  })
+
+  it('names the failure when the vault cannot be read, instead of dropping relay accounts (#294)', async () => {
+    const exec: Exec = async (_b, args) => {
+      if (args[0] === 'auth') return { ok: true, stdout: authList }
+      return { ok: true, stdout: SEARCH_HEADER + '\n' }
+    }
+    const { boxes, broken } = await discoverMailboxes({
+      exec,
+      msAccounts: () => [],
+      client: () => okClient,
+      relayAccounts: () => { throw new Error('vault locked') },
+    })
+    expect(boxes.map((b) => b.id)).toEqual(['me@gmail.com'])
+    const b = broken.find((x) => x.id === 'gmail-relay')!
+    expect(b.why).toContain('could not be read')
+    expect(b.why).toContain('not checked')
+  })
+
+  it('relayAccountsFromVault throws on an unreadable vault but not on an empty one (#294)', async () => {
+    const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { relayAccountsFromVault } = await import('../src/email-alerts/sources.js')
+    const dir = mkdtempSync(join(tmpdir(), 'relay-vault-'))
+    const prev = process.env.AGENT_VAULT_DIR
+    process.env.AGENT_VAULT_DIR = dir
+    try {
+      expect(relayAccountsFromVault()).toEqual([])
+      writeFileSync(join(dir, 'secrets.json'), 'not json')
+      expect(() => relayAccountsFromVault()).toThrow(SyntaxError)
+    } finally {
+      if (prev === undefined) delete process.env.AGENT_VAULT_DIR
+      else process.env.AGENT_VAULT_DIR = prev
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('discovery probes without any per-message fetch', async () => {
     const calls: string[][] = []
     const exec: Exec = async (_b, args) => {

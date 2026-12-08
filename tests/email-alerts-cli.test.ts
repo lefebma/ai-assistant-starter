@@ -120,4 +120,26 @@ describe('useInheritedGogShim (#294)', () => {
       setGogShim(undefined)
     }
   })
+
+  it('on the locked layout it needs the real gog to exist too, not just the wrapper', async () => {
+    const { useInheritedGogShim } = await import('../src/email-alerts/cli.js')
+    const { LOCKED_GOG } = await import('../src/hosted/layout.js')
+    const { setGogShim } = await import('../src/infra/gog-bin.js')
+    const env = { GOG_RELAY_TOKENS: '{"r@gmail.com":"x"}', HAVN_GOG_REAL: '/missing/gog' }
+    try {
+      // Wrapper present, real gog absent: the shim would call a binary that is not there.
+      expect(useInheritedGogShim(env, { locked: true, exists: (p) => p === LOCKED_GOG })).toBe(false)
+      expect(useInheritedGogShim(env, { locked: true, exists: (p) => p === LOCKED_GOG || p === '/missing/gog' })).toBe(true)
+    } finally {
+      setGogShim(undefined)
+    }
+  })
+  it('discovery blames a stale token only when the wrapper is actually in use (#294)', async () => {
+    const { relayDiscoveryDeps } = await import('../src/email-alerts/cli.js')
+    const { relayAccountsFromVault } = await import('../src/email-alerts/sources.js')
+    // Tokens in the environment but the shim refused (no wrapper or no real gog): not a stale token.
+    expect(relayDiscoveryDeps(false).tokensInherited).toBe(false)
+    expect(relayDiscoveryDeps(true).tokensInherited).toBe(true)
+    expect(relayDiscoveryDeps(true).relayAccounts).toBe(relayAccountsFromVault)
+  })
 })

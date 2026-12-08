@@ -10,7 +10,7 @@ import { installTimezone, readEnvFile } from '../env.js'
 import { logger } from '../logger.js'
 import { aiPausedForBackground } from '../ai-limit.js'
 import { runControl, replayTriage } from './control.js'
-import { discoverMailboxes, relayAccountsFromVault } from './sources.js'
+import { discoverMailboxes, relayAccountsFromVault, type DiscoverDeps } from './sources.js'
 import { withTimeout } from './triage.js'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -59,9 +59,20 @@ export function useInheritedGogShim(
   const real = locked
     ? env.HAVN_GOG_REAL || '/usr/local/bin/gog'
     : resolveReal(resolveGogBin({ ...env, ...readEnvFile(['GOG_BIN']) }), env.PATH ?? '', exists, dir)
-  if (!real) return false
+  // The wrapper bakes this path in: with no real gog behind it every call would fail.
+  if (!real || !exists(real)) return false
   setGogShim(path, real)
   return true
+}
+
+/**
+ * What discovery needs to name relay accounts it cannot read. `shimmed` is
+ * whether the inherited wrapper is really in use, not merely whether the
+ * tokens are in the environment: with tokens but no wrapper the token is not
+ * the problem and a "may have expired" message would point the wrong way.
+ */
+export function relayDiscoveryDeps(shimmed: boolean): Pick<DiscoverDeps, 'relayAccounts' | 'tokensInherited'> {
+  return { relayAccounts: relayAccountsFromVault, tokensInherited: shimmed }
 }
 
 export async function main(argv: string[]): Promise<string> {
@@ -79,7 +90,7 @@ export async function main(argv: string[]): Promise<string> {
   delete process.env.CLAUDECODE
   delete process.env.CLAUDE_CODE_SSE_PORT
   loadAgentToken()
-  useInheritedGogShim()
+  const shimmed = useInheritedGogShim()
 
   const run = withTimeout(async (message, signal) => {
     const { getAgentRuntime } = await import('../runtime/index.js')
@@ -89,7 +100,7 @@ export async function main(argv: string[]): Promise<string> {
   // The command word only: arguments can be addresses.
   logger.info({ command: argv[0] ?? '' }, 'email-alerts control')
   return runControl(argv, {
-    boxes: () => discoverMailboxes({ relayAccounts: relayAccountsFromVault }),
+    boxes: () => discoverMailboxes(relayDiscoveryDeps(shimmed)),
     triage: replayTriage(run, now, tz),
     now,
     tz,

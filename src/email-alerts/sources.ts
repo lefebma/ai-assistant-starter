@@ -340,18 +340,22 @@ export interface DiscoverDeps {
    * result names them as broken instead of leaving them out (card #294).
    */
   relayAccounts?: () => { account: string; revoked?: boolean }[]
+  /**
+   * True when this process runs on the service's gog wrapper with the relay
+   * access tokens its shell inherited. An account still unreadable then has a
+   * token that is stale or rejected, not one held out of reach, and the
+   * message says so.
+   */
+  tokensInherited?: boolean
 }
 
 /**
  * Account names (never tokens) of the relay-connected Gmail accounts, from the
- * vault entry /connect keeps. An unreadable vault gives none.
+ * vault entry /connect keeps. An unreadable vault throws: the caller names that
+ * as a mailbox it could not check, rather than reporting no relay accounts.
  */
 export function relayAccountsFromVault(): { account: string; revoked?: boolean }[] {
-  try {
-    return [...readGmailEntries(defaultVault()).values()].map((e) => ({ account: e.account, revoked: e.revoked }))
-  } catch {
-    return []
-  }
+  return [...readGmailEntries(defaultVault()).values()].map((e) => ({ account: e.account, revoked: e.revoked }))
 }
 
 /** A Graph client for a connected Outlook account, with the scopes it signed in with. */
@@ -393,11 +397,13 @@ export async function discoverMailboxes(
         id: r.account,
         why: r.revoked
           ? `Gmail ${r.account} needs /connect gmail again, so it was not checked.`
-          : `Gmail ${r.account} is connected through the sign-in relay, but this run cannot read it (its access token is held by the running service), so it was not checked.`,
+          : deps.tokensInherited
+            ? `Gmail ${r.account} is connected through the sign-in relay, but its access token may have expired or been refused, so it was not checked. Connect it again with /connect gmail.`
+            : `Gmail ${r.account} is connected through the sign-in relay, but this run cannot read it (its access token is held by the running service), so it was not checked. Ask for the replay in chat.`,
       })
     }
   } catch {
-    // The vault could not be read: nothing more to name.
+    broken.push({ id: 'gmail-relay', why: 'The list of relay-connected Gmail accounts could not be read, so those accounts were not checked.' })
   }
   let outlook: string[] = []
   try {
