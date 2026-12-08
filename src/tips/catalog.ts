@@ -331,7 +331,7 @@ export const TIPS: Tip[] = [
     id: 'voice-usage',
     since: '1.98.0',
     text: 'The web app shows what voice calls are costing you: today, the last 7 days and this month. The call text itself is never shown there.',
-    tryIt: 'Open the web app, then Settings, Usage.',
+    tryIt: 'Open the web app, then Settings, Voice usage.',
     phrases: /\b(voice|call)s? (cost|usage|spend)\b/i,
   },
 ]

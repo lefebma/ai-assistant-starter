@@ -24,6 +24,7 @@ describe('settings page list', () => {
     ])
     expect(items.map((i) => i.id)).toEqual(['connections', 'appearance', 'usage', 'update', 'mystery'])
     expect(items.find((i) => i.id === 'mystery')).toEqual({ id: 'mystery', label: 'Mystery', tint: 'slate' })
+    expect(items.find((i) => i.id === 'usage').label).toBe('Voice usage') // it only counts voice calls
     expect(items[0]!.tint).toBe('blue')
   })
 

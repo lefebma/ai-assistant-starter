@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.99.1 - 2026-12-07
+
+- **Changed: the Usage page in Settings is now called Voice usage**, since it only counts voice calls.
+
 ## 1.99.0 - 2026-12-07
 
 - **Changed: Settings in the web app is laid out like the macOS Settings app.** The pages are listed on the left with coloured icons, and the one you pick shows on the right. Pages that do not apply to your chat stay out of the list, the update icon opens the Update page, and the arrow keys move through the list. On a phone the list becomes a row of buttons above the page.
