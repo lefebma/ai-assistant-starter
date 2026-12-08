@@ -3807,7 +3807,7 @@ function openSettings(page) {
 $('open-settings').addEventListener('click', openSettings)
 // The update icon opens Settings at the update section.
 $('update-flag').addEventListener('click', () => openSettings('update'))
-const PALETTES = ['havn', 'havn2']
+const PALETTES = ['haven']
 function applyPalette(choice) {
   const root = document.documentElement
   const saved = PALETTES.includes(choice) ? choice : null
