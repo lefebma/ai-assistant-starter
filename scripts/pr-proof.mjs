@@ -13,20 +13,40 @@
 
 export const APPROVAL_LABEL = 'marc-approved'
 
+/**
+ * Text every PR's proof bundle must contain, one line each. The template's
+ * wording is the source: a test fails when a stem here is not in the template,
+ * so the two cannot drift apart. Deleting a line from the description to dodge
+ * it is caught here.
+ */
+export const REQUIRED_ITEMS = [
+  'Typecheck, build and the full unit suite',
+  'Used it like a real user',
+  'Fresh-context review',
+  'Second-model opinion',
+  'CI green',
+  'A reported bug has a test that failed first',
+  'Umi port',
+]
+
 const TICKED = /^\s*[-*]\s*\[[xX]\]\s*/
 const UNTICKED = /^\s*[-*]\s*\[ \]\s*/
 
-function stripComments(text) {
-  return text.replace(/<!--[\s\S]*?-->/g, '')
+/** Comments (closed or not) and fenced code are not content: nothing in them counts as a tick. */
+function stripInert(text) {
+  return text
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<!--[\s\S]*$/, '')
+    .replace(/^\s{0,3}(```|~~~)[\s\S]*?(^\s{0,3}\1.*$|(?![\s\S]))/gm, '')
 }
 
 /** The lines under a "## <heading>" up to the next "## ". */
 function section(lines, heading) {
-  const start = lines.findIndex((l) => l.trim().toLowerCase() === `## ${heading}`.toLowerCase())
+  const start = lines.findIndex((l) => /^\s{0,3}##\s/.test(l) && l.trim().toLowerCase() === `## ${heading}`.toLowerCase())
   if (start === -1) return null
   const out = []
   for (let i = start + 1; i < lines.length; i++) {
-    if (/^##\s/.test(lines[i])) break
+    if (/^\s{0,3}##\s/.test(lines[i])) break
     out.push(lines[i])
   }
   return out
@@ -38,7 +58,7 @@ function section(lines, heading) {
  * @returns {{ ok: boolean, problems: string[] }}
  */
 export function checkPrProof(body, labels) {
-  const text = stripComments(String(body ?? '')).replace(/\r\n?/g, '\n')
+  const text = stripInert(String(body ?? '').replace(/\r\n?/g, '\n'))
   if (!text.trim()) {
     return { ok: false, problems: ['The description is empty. Open the PR from the template (.github/pull_request_template.md): door classification and proof bundle.'] }
   }
@@ -68,12 +88,23 @@ export function checkPrProof(body, labels) {
   } else {
     const items = proof.filter((l) => TICKED.test(l) || UNTICKED.test(l))
     if (items.length === 0) problems.push('Proof bundle: the checklist is missing.')
+    for (const stem of REQUIRED_ITEMS) {
+      if (!items.some((l) => l.toLowerCase().includes(stem.toLowerCase()))) {
+        problems.push(`Proof bundle: missing the line "${stem}". Keep every line of the template.`)
+      }
+    }
     for (const l of items) {
       if (TICKED.test(l)) continue
-      const label = l.replace(UNTICKED, '').trim()
-      // "N/A" must come with a reason: N/A alone, or N/A and punctuation, is not one.
-      const na = /\bN\/A\b[\s:,.;()-]*(.*)$/i.exec(label)
-      if (na && na[1].trim().length >= 3) continue
+      const label = l.replace(UNTICKED, '').replace(/^\*\*|\*\*$/g, '').trim()
+      // N/A must lead the line and say why: "N/A" alone, "N/A n/a" or a line that only
+      // mentions N/A somewhere in the middle is not an answer.
+      const na = /^N\/A\b[\s:,.;()-]*(.*)$/i.exec(label)
+      const reason = na ? na[1].trim() : ''
+      if (na && reason.length >= 8 && !/^n\/a\b/i.test(reason) && /[a-z]{3}/i.test(reason)) continue
+      // The item's own text can come first, with N/A after its colon.
+      const after = /^[^:]{3,}:\s*N\/A\b[\s:,.;()-]*(.*)$/i.exec(label)
+      const r2 = after ? after[1].trim() : ''
+      if (after && r2.length >= 8 && !/^n\/a\b/i.test(r2) && /[a-z]{3}/i.test(r2)) continue
       problems.push(`Proof bundle: not ticked: ${label.slice(0, 90)}${label.length > 90 ? '...' : ''} (tick it, or write N/A and why)`)
     }
   }
@@ -81,9 +112,31 @@ export function checkPrProof(body, labels) {
   return { ok: problems.length === 0, problems }
 }
 
+/**
+ * The PR as it is now. The event payload is a snapshot: re-running an old run
+ * would judge an old description. Falls back to the payload only when the live
+ * read fails, and says so.
+ */
+async function currentPr() {
+  const snapshot = { body: process.env.PR_BODY, labels: JSON.parse(process.env.PR_LABELS || '[]') }
+  const { GH_TOKEN, PR_REPO, PR_NUMBER } = process.env
+  if (!GH_TOKEN || !PR_REPO || !PR_NUMBER) return snapshot
+  try {
+    const res = await fetch(`https://api.github.com/repos/${PR_REPO}/pulls/${PR_NUMBER}`, {
+      headers: { Authorization: `Bearer ${GH_TOKEN}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+    })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const pr = await res.json()
+    return { body: pr.body, labels: (pr.labels ?? []).map((l) => l.name) }
+  } catch (err) {
+    console.log(`::warning::Could not read the live PR (${err.message}); judging the event snapshot.`)
+    return snapshot
+  }
+}
+
 async function main() {
-  const labels = JSON.parse(process.env.PR_LABELS || '[]')
-  const { ok, problems } = checkPrProof(process.env.PR_BODY, labels)
+  const pr = await currentPr()
+  const { ok, problems } = checkPrProof(pr.body, pr.labels)
   if (ok) {
     console.log('Proof bundle check passed.')
     return

@@ -4,12 +4,16 @@ name: Proof bundle
 # or one-way) and ticks its proof bundle; this check fails the PR when it does
 # not. A one-way door also needs the marc-approved label, which only Marc adds.
 #
-# The checker is read from the base branch, not from the PR, so a PR cannot
-# edit the rule it is judged by. The PR that introduced it has no checker on
-# its base yet, so that one run skips.
+# pull_request_target runs THIS file as it is on the base branch, never the
+# copy in the PR, so a PR cannot edit the rule it is judged by. That is only
+# safe because nothing here checks out or runs the PR's own code: the checker
+# comes from the base sha and the description reaches it through env vars.
+#
+# The check name ("proof bundle") is what branch protection requires. Rename
+# the job and the required check never reports.
 
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, edited, synchronize, reopened, labeled, unlabeled, ready_for_review]
 
 concurrency:
@@ -18,23 +22,30 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: write
+  issues: write
 
 jobs:
   proof-bundle:
     name: proof bundle
-    if: github.actor != 'dependabot[bot]'
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
+      - name: A new push voids a marc-approved label
+        if: github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'marc-approved')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr edit "$PR_NUMBER" --repo "$PR_REPO" --remove-label marc-approved
       - name: Check the PR description
         env:
+          GH_TOKEN: ${{ github.token }}
+          PR_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
-        run: |
-          if [ ! -f scripts/pr-proof.mjs ]; then
-            echo "No checker on the base branch yet (this PR adds it). Skipping once."
-            exit 0
-          fi
-          node scripts/pr-proof.mjs
+        run: node scripts/pr-proof.mjs
