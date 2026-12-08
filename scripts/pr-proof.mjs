@@ -113,9 +113,10 @@ export function checkPrProof(body, labels) {
       const na = /^N\/A\b[\s:,.;()-]*(.*)$/i.exec(label)
       const reason = na ? na[1].trim() : ''
       if (na && reason.length >= 8 && !/^n\/a\b/i.test(reason) && /[a-z]{3}/i.test(reason)) continue
-      // The item's own text can come first, with N/A after its colon.
-      const after = /^[^:]{3,}:\s*N\/A\b[\s:,.;()-]*(.*)$/i.exec(label)
-      const r2 = after ? after[1].trim() : ''
+      // The item's own text can come first, with N/A after a colon. Not only the first colon:
+      // template lines such as "Umi port: opened or not needed (say why)" carry one of their own.
+      const after = /^(.{3,}?):\s*N\/A\b[\s:,.;()-]*(.*)$/i.exec(label)
+      const r2 = after ? after[2].trim() : ''
       if (after && r2.length >= 8 && !/^n\/a\b/i.test(r2) && /[a-z]{3}/i.test(r2)) continue
       problems.push(`Proof bundle: not ticked: ${label.slice(0, 90)}${label.length > 90 ? '...' : ''} (tick it, or write N/A and why)`)
     }
