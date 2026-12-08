@@ -2,7 +2,7 @@
 
 ## 1.99.0 - 2026-12-07
 
-- **New: Settings in the web app is laid out like the macOS Settings app.** The pages are listed on the left with coloured icons, and the one you pick shows on the right. Pages that do not apply to your chat stay out of the list, the update icon opens the Update page, and the arrow keys move through the list. On a phone the list becomes a row of buttons above the page.
+- **Changed: Settings in the web app is laid out like the macOS Settings app.** The pages are listed on the left with coloured icons, and the one you pick shows on the right. Pages that do not apply to your chat stay out of the list, the update icon opens the Update page, and the arrow keys move through the list. On a phone the list becomes a row of buttons above the page.
 - **Changed: the copy button under each message shows only its icon.** It turns into a tick for a moment when it copies, and screen readers still hear "Copied".
 
 ## 1.98.0 - 2026-12-07
