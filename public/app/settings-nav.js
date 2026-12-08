@@ -9,7 +9,7 @@ export const PAGES = [
   { id: 'connections', label: 'Connections', tint: 'blue' },
   { id: 'appearance', label: 'Appearance', tint: 'slate' },
   { id: 'proactive', label: 'Proactive messages', tint: 'orange' },
-  { id: 'usage', label: 'Usage', tint: 'green' },
+  { id: 'usage', label: 'Voice usage', tint: 'green' },
   { id: 'export', label: 'Export', tint: 'purple' },
   { id: 'devices', label: 'Signed-in devices', tint: 'teal' },
   { id: 'update', label: 'Update', tint: 'red' },

@@ -109,7 +109,7 @@ even mid-reply, other commands wait their turn like any message.
 | Files panel | lists the folder, opens a folder, opens a file in the viewer, Back closes it |
 | File viewer | markdown, text, image, PDF, too-large and other-type files open full page; Escape and Back restore the chat draft and the panel; focus returns to the clicked file |
 | Settings | opens, shows Connections and Signed-in devices, closes |
-| Usage | Settings > Usage shows a seeded call in Today, Last 7 days, This month and the recent list, with the estimate note and no transcript text |
+| Voice usage | Settings > Voice usage shows a seeded call in Today, Last 7 days, This month and the recent list, with the estimate note and no transcript text |
 | Export | Settings > Export downloads a zip (PK signature, dated name) and says it finished |
 | Sign out | Settings sign out returns to Sign in, a reload stays signed out |
 | Projects | a project can be created from the side panel and is listed |
