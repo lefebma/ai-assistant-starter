@@ -1467,13 +1467,25 @@ describe.skipIf(WIN)('importEnv', () => {
     expect(readFileSync(other.egressEnv, 'utf-8')).toBe(FENCE_OFF)
   })
 
-  it('a box without the fence installed logs it and imports the rest', () => {
-    const { deps, egressEnv, logs } = fenceHarness(null)
+  it('a box without the fence installed still honours the yes: a root-owned egress.env with EGRESS=enforce and no lists', () => {
+    const { deps, egressEnv, logs, chowns } = fenceHarness(null)
     writeFileSync(deps.paths.setupEnv, 'TIMEZONE=UTC\nEGRESS=enforce\n')
     expect(root.importEnv(deps)).toBe(true)
-    expect(existsSync(egressEnv)).toBe(false)
+    expect(readFileSync(egressEnv, 'utf-8')).toBe('EGRESS=enforce\n')
+    expect(lstatSync(egressEnv).mode & 0o777).toBe(0o644)
+    expect(chowns[0]).toEqual(['fd', 0, 0])
+    expect(readdirSync(dirname(egressEnv)).filter((f) => f.endsWith('.tmp'))).toEqual([])
     expect(readFileSync(deps.paths.envFile, 'utf-8')).toBe('TIMEZONE=UTC\n')
     expect(logs.join('\n')).toMatch(/npm run enable-egress/)
+  })
+
+  it('a box without the fence and a No (or anything but EGRESS=enforce) gets no egress.env', () => {
+    for (const line of ['', 'EGRESS=off\n', 'EGRESS_ALLOW=*\n']) {
+      const { deps, egressEnv } = fenceHarness(null)
+      writeFileSync(deps.paths.setupEnv, 'TIMEZONE=UTC\n' + line)
+      root.importEnv(deps)
+      expect(existsSync(egressEnv), line).toBe(false)
+    }
   })
 })
 

@@ -13,7 +13,7 @@
  */
 import { execFile, spawnSync } from 'node:child_process'
 import { inToolsCgroup } from '../egress/hosted.js'
-import { EGRESS_CGROUP, EGRESS_JOIN } from '../config.js'
+import { EGRESS, EGRESS_CGROUP, EGRESS_JOIN } from '../config.js'
 import { onLockedLayout } from '../hosted/layout.js'
 
 export type AuthStatus = {
@@ -66,6 +66,15 @@ function describeMethod(method: string): string {
 export type RunCommand = (bin: string, args: string[]) => string | null
 
 /**
+ * The tools cgroup only while the fence is enforced. With EGRESS=off the
+ * kernel rule is still loaded but no proxy runs, so a process in the cgroup
+ * has no way out; the chat runtime already skips it then (runtime/claude.ts).
+ */
+export function fenceCgroup(egress: string = EGRESS, cgroup: string = EGRESS_CGROUP): string {
+  return egress === 'enforce' ? cgroup : ''
+}
+
+/**
  * Default RunCommand. Deliberately ignores the exit status and hands back
  * whatever was printed: a logged-out build still writes a usable JSON body,
  * and treating a non-zero exit as "no answer" would report every logged-out
@@ -75,7 +84,7 @@ export function spawnClaude(
   bin: string,
   args: string[],
   locked: boolean = onLockedLayout(),
-  cgroup: string = EGRESS_CGROUP,
+  cgroup: string = fenceCgroup(),
   join: string = EGRESS_JOIN,
   spawn: typeof spawnSync = spawnSync,
 ): string | null {
@@ -130,7 +139,7 @@ export function spawnClaudeAsync(bin: string, args: string[], exec: typeof execF
 export function spawnClaudeFencedAsync(
   bin: string,
   args: string[],
-  cgroup: string = EGRESS_CGROUP,
+  cgroup: string = fenceCgroup(),
   join: string = EGRESS_JOIN,
   exec: typeof execFile = execFile,
 ): Promise<string | null> {

@@ -1892,11 +1892,13 @@ function tightenEgress(deps) {
   const file = deps.paths.egressEnv
   const reason = `${file} is not a plain file of root's`
   const text = readNoFollow(file, 64 * 1024, reason, deps.rootUid ?? 0, true)
-  if (text === null) {
-    deps.log(`setup asked to restrict websites, but ${file} does not exist (the fence is not installed here): run npm run enable-egress for this box`)
-    return
-  }
-  const lines = text.split('\n')
+  // No file: a box set up before the fence existed. Still honour the owner's
+  // yes with a root-owned EGRESS=enforce and empty lists: the proxy then
+  // applies (best effort without the kernel rule, as on a self-install) and
+  // npm run enable-egress later adds the kernel half and keeps this setting.
+  const src = text ?? ''
+  if (text === null) deps.log(`setup asked to restrict websites and ${file} did not exist: writing EGRESS=enforce (proxy only until npm run enable-egress installs the kernel rule)`)
+  const lines = src.split('\n')
   if (lines.length && lines[lines.length - 1] === '') lines.pop()
   const out = []
   let set = false
@@ -1909,7 +1911,7 @@ function tightenEgress(deps) {
   if (!set) out.unshift('EGRESS=enforce')
   const next = `${out.join('\n')}\n`
   if (next === text) return
-  const mode = lstatSync(file).mode & 0o755
+  const mode = text === null ? 0o644 : lstatSync(file).mode & 0o755
   const tmp = join(dirname(file), `.egress.env.${process.pid}.tmp`)
   unlinkQuiet(tmp)
   try {
