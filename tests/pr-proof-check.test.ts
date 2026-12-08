@@ -129,6 +129,23 @@ describe('PR proof bundle check', () => {
     expect(checkPrProof(good, []).ok).toBe(true)
   })
 
+  it('accepts ": N/A, why" after template lines that already contain a colon', () => {
+    // The failure message says to keep the line's text and add ": N/A, and why". Two template
+    // lines carry a colon of their own; the check used to look only at the first colon.
+    for (const stem of ['Used it like a real user', 'Umi port']) {
+      const line = TEMPLATE.split('\n').find((l) => l.includes(stem))!
+      expect(line, stem).toMatch(/:.*$/)
+      const body = filled().replace(new RegExp(`^- \\[x\\] ${stem}.*$`, 'm'), `${line}: N/A, nothing here changes`)
+      expect(body).toContain(`${line.replace('- [ ] ', '')}: N/A, nothing here changes`)
+      expect(checkPrProof(body, []).ok, stem).toBe(true)
+    }
+  })
+
+  it('still wants a reason after a later ": N/A"', () => {
+    const body = filled().replace(/^- \[x\] Umi port.*$/m, '- [ ] Umi port: opened or not needed (say why): N/A')
+    expect(checkPrProof(body, []).ok).toBe(false)
+  })
+
   it('a two-way line that mentions one-way is still just two-way', () => {
     const body = filled().replace('- [x] Two-way door: rolls back', '- [x] Two-way door (not a one-way door): rolls back')
     expect(body).toContain('not a one-way door')
