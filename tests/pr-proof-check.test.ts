@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { checkPrProof, REQUIRED_ITEMS } from '../scripts/pr-proof.mjs'
 
-const TEMPLATE = readFileSync(resolve(__dirname, '../.github/pull_request_template.md'), 'utf-8')
+// Windows checkouts give the template CRLF line endings. The checker handles both; the fixtures want one.
+const TEMPLATE = readFileSync(resolve(__dirname, '../.github/pull_request_template.md'), 'utf-8').replace(/\r\n/g, '\n')
 
 /** The template with the given lines ticked. */
 function filled(opts: { door?: 'two' | 'one' | 'both' | 'none'; which?: string; tickAll?: boolean } = {}): string {
