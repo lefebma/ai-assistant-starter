@@ -156,14 +156,16 @@ describe('web app smoke', () => {
     await page.keyboard.press('ArrowUp')
     await expectLoc(input).toHaveValue('line one\nline two')
     await input.fill('')
-    // Copy button: shown on hover, copies the full text, confirms.
+    // Copy button: shown on hover, icon only, copies the full text, confirms with a tick and for screen readers.
     const mine = page.locator('#messages .msg.user').first()
     await mine.hover()
     const copy = mine.locator('.msg-copy')
     await expectLoc(copy).toBeVisible()
+    expect(await copy.evaluate((el) => el.getBoundingClientRect().width)).toBeLessThan(40)
     await shot(page, '03b-copy-button')
     await copy.click()
-    await expectLoc(copy).toContainText('Copied')
+    await expectLoc(copy.locator('.sr-only')).toHaveText('Copied')
+    expect(await copy.getAttribute('aria-label')).toBe('Copied')
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('alpha smoke-recall-1')
     // The history survives a reload.
     await page.reload()
@@ -403,20 +405,30 @@ describe('web app smoke', () => {
     await page.locator('#tree').getByRole('button', { name: 'hello.md' }).click()
     await expectLoc(viewer).toBeVisible()
     await page.locator('#open-settings').click()
+    await page.locator('#settings-nav [data-page="devices"]').click()
     await page.locator('#dev-signout').click()
     await page.locator('#signin').waitFor({ state: 'visible' })
     expect(await page.evaluate(() => (document.getElementById('preview') as HTMLElement).hidden)).toBe(true)
     await ctx.close()
   })
 
-  it('settings opens, lists connections and signed-in devices, and closes', async () => {
+  it('settings opens on a page list, shows one page at a time, lists connections and signed-in devices, and closes', async () => {
     const { ctx, page } = await signedIn()
     await page.locator('#open-settings').click()
     const dlg = page.locator('#settings')
     await expectLoc(dlg).toBeVisible()
+    const nav = dlg.locator('#settings-nav')
+    await expectLoc(nav.locator('[aria-current="page"]')).toHaveText('Connections')
     await expectLoc(dlg.locator('#conn-title')).toBeVisible()
-    await expectLoc(dlg.locator('#devices li').first()).toBeVisible()
+    await expectLoc(dlg.locator('#dev-title')).toBeHidden()
     await shot(page, '08-settings')
+    await nav.locator('[data-page="devices"]').click()
+    await expectLoc(dlg.locator('#devices li').first()).toBeVisible()
+    await expectLoc(dlg.locator('#conn-title')).toBeHidden()
+    // Arrow keys move through the list.
+    await page.keyboard.press('ArrowUp')
+    await expectLoc(nav.locator('[aria-current="page"]')).not.toHaveText('Signed-in devices')
+    await expectLoc(dlg.locator('#devices li').first()).toBeHidden()
     await page.locator('#settings-close').click()
     await expectLoc(dlg).toBeHidden()
     await ctx.close()
@@ -425,6 +437,7 @@ describe('web app smoke', () => {
   it('settings shows what voice calls cost, as an estimate', async () => {
     const { ctx, page } = await signedIn()
     await page.locator('#open-settings').click()
+    await page.locator('#settings-nav [data-page="usage"]').click()
     const usage = page.locator('#usage-section')
     await expectLoc(usage).toBeVisible()
     await expectLoc(usage.locator('#usage-today')).toContainText('1 call')
@@ -442,6 +455,7 @@ describe('web app smoke', () => {
   it('settings exports the account as a zip download', async () => {
     const { ctx, page } = await signedIn()
     await page.locator('#open-settings').click()
+    await page.locator('#settings-nav [data-page="export"]').click()
     const section = page.locator('#export-section')
     await expectLoc(section).toBeVisible()
     await expectLoc(section).toContainText(/not included/i)
@@ -460,6 +474,7 @@ describe('web app smoke', () => {
   it('signing out from Settings returns to Sign in', async () => {
     const { ctx, page } = await signedIn()
     await page.locator('#open-settings').click()
+    await page.locator('#settings-nav [data-page="devices"]').click()
     await page.locator('#dev-signout').click()
     await page.locator('#signin').waitFor({ state: 'visible' })
     await page.reload()

@@ -10,6 +10,7 @@ import { runsNow, newClientId, queueLabel } from './queue.js'
 import { historyFrom, createRecall, copyLabel } from './history.js'
 import { dictationMode, createDictation, insertAtCursor, formatElapsed, micProblem } from './dictation.js'
 import { kindFromName } from './filekind.js'
+import { navItems, pickPage, stepPage } from './settings-nav.js'
 import { viewerPlan, detailLines } from './viewer.js'
 import { STORAGE_KEY, pickerOptions, showPicker, resolveSource, viewFor, accountOf, needsMore, driveListUrl, driveRawUrl, driveOpenUrl, downloadName, errorText, drivePreviewPlan, safeSignInUrl, previewBlobType, foldersUrl, browseUrl, isChoosable, toggleChoice, sameChoice, choiceSummary, PICKER_ROOTS, PROMPT_TEXT, MAX_FOLDERS } from './sources.js'
 import { DEFAULT_WIDTH, STEP, clampWidth, widthFromPointer, loadWidth, saveWidth, clearWidth } from './panelwidth.js'
@@ -29,6 +30,15 @@ const ICON = {
   clip: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></svg>',
   wave: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4M7 7v10M11 4v16M15 8v8M19 6v12"/></svg>',
   copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h10v11H9zM5 15V4h10"/></svg>',
+  check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>',
+  // Settings page icons (white glyph on a tinted tile).
+  'page-connections': '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5"/></svg>',
+  'page-appearance': '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16a8 8 0 0 0 0-16z" fill="currentColor"/></svg>',
+  'page-proactive': '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></svg>',
+  'page-usage': '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V12M12 20V5M19 20v-9"/></svg>',
+  'page-export': '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
+  'page-devices': '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v10H4zM2 19h20"/></svg>',
+  'page-update': '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/></svg>',
 }
 
 /** Build an element. attrs never include style or on* (CSP and the static test forbid them). */
@@ -1351,19 +1361,25 @@ async function copyText(text) {
 
 /** The button under a past message: hover, focus or touch shows it; one click copies the whole text (card #309). */
 function copyButton(text) {
-  const label = h('span', { class: 'msg-copy-label', text: copyLabel(false) })
+  // Icon only (Marc, 2026-12-07); the word stays for screen readers, and a tick shows it worked.
+  const label = h('span', { class: 'sr-only', role: 'status', text: '' })
   let timer = 0
-  const btn = h('button', { type: 'button', class: 'msg-copy', icon: 'copy', 'aria-label': 'Copy this message' }, label)
+  const btn = h('button', { type: 'button', class: 'msg-copy', icon: 'copy', 'aria-label': 'Copy this message', title: copyLabel(false) }, label)
+  const setIcon = (name) => btn.querySelector('svg').replaceWith(h('span', { icon: name }).firstChild)
   btn.addEventListener('click', async () => {
     const ok = await copyText(text)
     label.textContent = ok ? copyLabel(true) : 'Could not copy'
     btn.setAttribute('aria-label', ok ? 'Copied' : 'Could not copy')
+    btn.title = ok ? copyLabel(true) : 'Could not copy'
     btn.classList.toggle('copied', ok)
+    setIcon(ok ? 'check' : 'copy')
     clearTimeout(timer)
     timer = setTimeout(() => {
-      label.textContent = copyLabel(false)
+      label.textContent = ''
       btn.setAttribute('aria-label', 'Copy this message')
+      btn.title = copyLabel(false)
       btn.classList.remove('copied')
+      setIcon('copy')
     }, 1500)
   })
   return h('div', { class: 'msg-actions' }, btn)
@@ -3724,11 +3740,62 @@ $('export-download').addEventListener('click', async () => {
   }
 })
 
-function openSettings() {
+/* Settings pages: the list on the left follows which sections are shown (card: Settings like macOS). */
+let settingsPage = ''
+
+function settingsSections() {
+  return [...$('settings-body').querySelectorAll(':scope > section[data-page]')]
+}
+
+function showSettingsPage(wanted, { focus = false } = {}) {
+  const list = $('settings-nav')
+  // A rebuild (a page appearing late) must not drop keyboard focus out of the list.
+  const hadFocus = list.contains(document.activeElement)
+  const before = settingsPage
+  const visible = settingsSections().filter((s) => !s.hidden)
+  const items = navItems(visible.map((s) => ({ id: s.dataset.page, label: (s.querySelector('h3') || {}).textContent || '' })))
+  settingsPage = pickPage(items, settingsPage, wanted)
+  for (const s of settingsSections()) s.classList.toggle('settings-off', s.dataset.page !== settingsPage)
+  list.replaceChildren(
+    ...items.map((it) => {
+      const current = it.id === settingsPage
+      const btn = h(
+        'button',
+        { type: 'button', class: 'settings-nav-btn', 'data-page': it.id, 'aria-current': current ? 'page' : null, tabindex: current ? '0' : '-1' },
+        h('span', { class: 'settings-nav-icon tint-' + it.tint, icon: 'page-' + it.id }),
+        h('span', { text: it.label }),
+      )
+      btn.addEventListener('click', () => showSettingsPage(it.id, { focus: true }))
+      btn.addEventListener('keydown', (e) => {
+        const next = stepPage(items, settingsPage, e.key)
+        if (next === null) return
+        e.preventDefault()
+        showSettingsPage(next, { focus: true })
+      })
+      return h('li', {}, btn)
+    }),
+  )
+  if (settingsPage !== before) $('settings-body').scrollTop = 0
+  if (focus || hadFocus) {
+    const b = list.querySelector('[aria-current="page"]')
+    if (b) b.focus()
+  }
+}
+
+// A section that appears or goes away (Usage loading, an update arriving) updates the list.
+for (const s of settingsSections()) {
+  new MutationObserver(() => {
+    if ($('settings').open) showSettingsPage()
+  }).observe(s, { attributes: true, attributeFilter: ['hidden'] })
+}
+
+function openSettings(page) {
   closeDrawers()
   note($('dev-note'), '')
   const s = state.status
   $('settings-version').textContent = s && s.version ? 'Version ' + s.version : ''
+  // Build the list before showModal, so the dialog's first focus lands on a button that stays.
+  showSettingsPage(typeof page === 'string' ? page : undefined)
   $('settings').showModal()
   loadConnections(false)
   loadProactive()
@@ -3739,11 +3806,7 @@ function openSettings() {
 
 $('open-settings').addEventListener('click', openSettings)
 // The update icon opens Settings at the update section.
-$('update-flag').addEventListener('click', () => {
-  openSettings()
-  const section = $('update-section')
-  if (!section.hidden) section.scrollIntoView({ block: 'start' })
-})
+$('update-flag').addEventListener('click', () => openSettings('update'))
 const PALETTES = ['havn', 'havn2']
 function applyPalette(choice) {
   const root = document.documentElement
