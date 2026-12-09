@@ -334,4 +334,11 @@ export const TIPS: Tip[] = [
     tryIt: 'Open the web app, then Settings, Voice usage.',
     phrases: /\b(voice|call)s? (cost|usage|spend)\b/i,
   },
+  {
+    id: 'message-times',
+    since: '1.100.0',
+    text: 'In the web app, hover over any message and you will see when it was sent. Older than a week, it says how many weeks or months ago.',
+    tryIt: 'Open the web app and hover over a message.',
+    phrases: /\b(when|what time) (was|did) (it|that|this) (sent|send)\b/i,
+  },
 ]

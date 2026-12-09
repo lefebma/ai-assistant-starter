@@ -682,7 +682,7 @@ These keep the other settings; restart only for the approver change to show in
 New boxes get this from cloud-init, switched off (`EGRESS=off`) with both
 lists empty, unless the owner said yes to the website question at setup. Once
 it is on, until you add hosts, chat cannot open arbitrary websites. Boxes built
-before 1.100.0 were fenced from the start and stay that way. For a box built
+before 1.101.0 were fenced from the start and stay that way. For a box built
 before egress existed, update it to a release with egress, then from your machine:
 
 ```

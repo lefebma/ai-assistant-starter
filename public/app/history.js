@@ -79,3 +79,22 @@ export function createRecall() {
 
 /** The copy button's words. */
 export const copyLabel = (copied) => (copied ? 'Copied' : 'Copy')
+
+/**
+ * When a message was sent. Within a week: the date and time ("Dec 9, 3:42 PM").
+ * Older: how many weeks or months ago ("2 weeks ago", "3 months ago").
+ */
+export function sentLabel(ms, now = Date.now()) {
+  if (!Number.isFinite(ms) || ms <= 0) return ''
+  const days = (now - ms) / 86400000
+  if (days < 7) {
+    const d = new Date(ms)
+    const date = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+    const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+    return date + ', ' + time
+  }
+  const months = Math.floor(days / 30)
+  if (months >= 1) return months + (months === 1 ? ' month ago' : ' months ago')
+  const weeks = Math.floor(days / 7)
+  return weeks + (weeks === 1 ? ' week ago' : ' weeks ago')
+}

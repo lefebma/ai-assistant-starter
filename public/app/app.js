@@ -7,7 +7,7 @@ import { updateInfo, RESTART_TEXT } from './update.js'
 import { EXPORT_NOTE, exportErrorText, exportFilename } from './export.js'
 import { totalLine, voiceMeter, formatMoney, formatMinutes, USAGE_NOTE, USAGE_EMPTY } from './usage.js'
 import { runsNow, newClientId, queueLabel } from './queue.js'
-import { historyFrom, createRecall, copyLabel } from './history.js'
+import { historyFrom, createRecall, copyLabel, sentLabel } from './history.js'
 import { dictationMode, createDictation, insertAtCursor, formatElapsed, micProblem } from './dictation.js'
 import { kindFromName } from './filekind.js'
 import { navItems, pickPage, stepPage } from './settings-nav.js'
@@ -1327,7 +1327,7 @@ function messageEl(m) {
     }
     el.append(row)
   }
-  if (content.trim() && !content.startsWith(CLICK_PREFIX)) el.append(copyButton(content))
+  if (content.trim() && !content.startsWith(CLICK_PREFIX)) el.append(copyButton(content, m.createdAt || Date.now()))
   return el
 }
 
@@ -1360,7 +1360,7 @@ async function copyText(text) {
 }
 
 /** The button under a past message: hover, focus or touch shows it; one click copies the whole text (card #309). */
-function copyButton(text) {
+function copyButton(text, sentAt) {
   // Icon only (Marc, 2026-12-07); the word stays for screen readers, and a tick shows it worked.
   const label = h('span', { class: 'sr-only', role: 'status', text: '' })
   let timer = 0
@@ -1382,7 +1382,11 @@ function copyButton(text) {
       setIcon('copy')
     }, 1500)
   })
-  return h('div', { class: 'msg-actions' }, btn)
+  const when = sentLabel(sentAt)
+  const stamp = when
+    ? h('time', { class: 'msg-time', datetime: new Date(sentAt).toISOString(), title: new Date(sentAt).toLocaleString(), text: when })
+    : null
+  return h('div', { class: 'msg-actions' }, ...(stamp ? [stamp, btn] : [btn]))
 }
 
 const lines = (t) => t.split('\n').length
