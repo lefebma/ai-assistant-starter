@@ -162,6 +162,10 @@ describe('web app smoke', () => {
     const copy = mine.locator('.msg-copy')
     await expectLoc(copy).toBeVisible()
     expect(await copy.evaluate((el) => el.getBoundingClientRect().width)).toBeLessThan(40)
+    // The sent time appears with it, as a date and time (this message is minutes old).
+    const stamp = mine.locator('.msg-time')
+    await expectLoc(stamp).toBeVisible()
+    expect(((await stamp.textContent()) || '').length).toBeGreaterThan(4)
     await shot(page, '03b-copy-button')
     await copy.click()
     await expectLoc(copy.locator('.sr-only')).toHaveText('Copied')
