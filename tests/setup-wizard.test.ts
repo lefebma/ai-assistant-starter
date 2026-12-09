@@ -11,7 +11,8 @@ import {
   shouldSkipSecret,
   weatherHome,
 } from '../src/setup/plan.js'
-import { isLegacyInstall, runWizard, provisionalAssistantName, PERSONALITY_PRESETS, type Prompter } from '../src/setup/wizard.js'
+import { isLegacyInstall, runWizard, provisionalAssistantName, PERSONALITY_PRESETS, SITES_HINT, SITES_ON_HOSTED, SITES_ON_SELF, SITES_QUESTION, type Prompter } from '../src/setup/wizard.js'
+import { readFileSync } from 'node:fs'
 import type { Answers } from '../src/setup/plan.js'
 
 const BASE: Answers = {
@@ -279,14 +280,14 @@ const offline = (async () => {
 }) as unknown as typeof fetch
 
 /** Platform + engine are always first; `rest` is everything after. */
-const NO_EXTRAS = [false, false] // email gate, optional-skills gate
+const NO_EXTRAS = [false, false, false] // email gate, optional-skills gate, website question
 const ALL_SKILLS_OFF = [false, false, false, false, false, false, false] // six skills + voice
 
 describe('runWizard, managed box', () => {
   it('never asks the engine or voice questions', async () => {
     const asked: string[] = []
-    // platform, email gate, skills gate, then six skills + no voice question.
-    const inner = scripted(['Telegram', false, true, false, false, false, false, false, false])
+    // platform, email gate, skills gate, six skills + no voice question, then the website question.
+    const inner = scripted(['Telegram', false, true, false, false, false, false, false, false, false])
     const p: Prompter = {
       ...inner,
       ask: async (q, d) => (asked.push(q), inner.ask(q, d)),
@@ -298,6 +299,8 @@ describe('runWizard, managed box', () => {
     expect(a.aiProvider).toBeUndefined()
     expect(asked.some((q) => /Which do you have|Whose API key|Enable voice/.test(q))).toBe(false)
     expect(a.keys.openai).toBeUndefined()
+    // Whether the assistant may reach any site is the owner's call: asked on a managed box too.
+    expect(asked).toContain(SITES_QUESTION)
   })
 })
 
@@ -446,14 +449,14 @@ describe('runWizard', () => {
   })
 
   it('email behind gate', async () => {
-    const a = await runWizard(scripted(['Telegram', 0, true, 'Gmail', 'a@g.com', false, false]), '/repo')
+    const a = await runWizard(scripted(['Telegram', 0, true, 'Gmail', 'a@g.com', false, false, false]), '/repo')
     expect(a.gmailAddress).toBe('a@g.com')
     expect(a.emailSignature).toContain('a@g.com')
   })
 
   it('optional behind gate', async () => {
     const asked: string[] = []
-    const inner = scripted(['Telegram', 0, false, true, true, 'pplx-1', ...ALL_SKILLS_OFF.slice(1)])
+    const inner = scripted(['Telegram', 0, false, true, true, 'pplx-1', ...ALL_SKILLS_OFF.slice(1), false])
     const p: Prompter = { ...inner, ask: async (q, d) => (asked.push(q), inner.ask(q, d)) }
     const a = await runWizard(p, '/repo')
     expect(asked.some((q) => q.includes('Perplexity'))).toBe(true)
@@ -469,6 +472,7 @@ describe('runWizard', () => {
         false, // web research
         true, 'ap-1', // apollo + key
         false, false, false, false, false, // antilibrary, notion, kanban zone, voice, wordpress
+        false, // website question
       ]),
       '/repo'
     )
@@ -510,6 +514,7 @@ describe('runWizard', () => {
         false, false, false, // antilibrary, notion, kanban zone
         false, // voice
         false, // wordpress
+        false, // website question
       ]),
       '/repo'
     )
@@ -524,6 +529,7 @@ describe('runWizard', () => {
         false, false, false, false, false, // web research, apollo, antilibrary, notion, kanban zone
         true, 'sk-voice', // voice -> key
         false, // wordpress
+        false, // website question
       ]),
       '/repo'
     )
@@ -531,13 +537,13 @@ describe('runWizard', () => {
   })
 
   it('leaves the OpenAI key unset when voice is declined', async () => {
-    const a = await runWizard(scripted(['Telegram', 0, false, true, ...ALL_SKILLS_OFF]), '/repo')
+    const a = await runWizard(scripted(['Telegram', 0, false, true, ...ALL_SKILLS_OFF, false]), '/repo')
     expect(a.keys.openai).toBeUndefined()
   })
 
   it('does not ask for voice again when OpenAI is already the model provider', async () => {
     const asked: string[] = []
-    const inner = scripted(['Telegram', 1, 1, 'sk-o', 'gpt-5', false, true, false, false, false, false, false, false])
+    const inner = scripted(['Telegram', 1, 1, 'sk-o', 'gpt-5', false, true, false, false, false, false, false, false, false])
     const a = await runWizard({ ...inner, yesNo: async (q) => (asked.push(q), inner.yesNo(q)) }, '/repo')
     expect(asked).not.toContain('Enable voice?')
     expect(a.keys.openai).toBe('sk-o')
@@ -583,7 +589,7 @@ describe('runWizard', () => {
 
   it('checks for the gog CLI right after a Gmail address is given', async () => {
     const order: string[] = []
-    const p = recording(scripted(['Telegram', 0, true, 'Gmail', 'a@g.com', false, false]), order)
+    const p = recording(scripted(['Telegram', 0, true, 'Gmail', 'a@g.com', false, false, false]), order)
     await runWizard(p, '/repo', { ensureGog: async () => void order.push('GOG-CHECK') })
 
     const gmail = order.findIndex((s) => s === 'ask:Gmail address')
@@ -599,13 +605,80 @@ describe('runWizard', () => {
       throw new Error('gog check must not run without a Gmail account')
     }
     await runWizard(scripted(['Telegram', 0, ...NO_EXTRAS]), '/repo', { ensureGog })
-    await runWizard(scripted(['Telegram', 0, true, 'Outlook/Microsoft 365', 'a@o.com', false, false]), '/repo', { ensureGog })
+    await runWizard(scripted(['Telegram', 0, true, 'Outlook/Microsoft 365', 'a@o.com', false, false, false]), '/repo', { ensureGog })
   })
 
   it('records a deferred choice rather than pretending it was answered', async () => {
     const a = await runWizard(scripted(['Telegram', 2, ...NO_EXTRAS]), '/repo')
     expect(a.engine).toBe('later')
     expect(a.aiProvider).toBeUndefined()
+  })
+})
+
+describe('the website question (egress)', () => {
+  /** Answers every question with its first option or a blank, and the website question as given. */
+  function answering(sites: boolean | 'default', asked: string[], said: string[]): Prompter {
+    return {
+      ask: async (_q, d) => d || 'Jane',
+      choice: async (_q, o) => o[0]!,
+      // The real prompter's default is No (y/N): 'default' stands for pressing Enter.
+      yesNo: async (q) => (asked.push(q), q === SITES_QUESTION ? sites === true : false),
+      say: (m) => { said.push(m) },
+    }
+  }
+
+  it('is asked once on a fresh install, says why first, and defaults to No (nothing written)', async () => {
+    const asked: string[] = []
+    const said: string[] = []
+    const a = await runWizard(answering('default', asked, said), '/repo')
+    expect(asked.filter((q) => q === SITES_QUESTION)).toHaveLength(1)
+    expect(said).toContain(SITES_HINT)
+    expect(a.restrictSites).toBe(false)
+    expect(buildEnvContent(a)).not.toMatch(/EGRESS/)
+  })
+
+  it('a yes on your own computer writes EGRESS=enforce and says it is best effort and how to allow sites', async () => {
+    const said: string[] = []
+    const a = await runWizard(answering(true, [], said), '/repo')
+    expect(a.restrictSites).toBe(true)
+    expect(buildEnvContent(a)).toMatch(/^EGRESS=enforce$/m)
+    expect(said).toContain(SITES_ON_SELF)
+    expect(SITES_ON_SELF).toMatch(/best effort/)
+    expect(SITES_ON_SELF).toMatch(/EGRESS_ALLOW/)
+  })
+
+  it('a yes on a hosted box tells the owner it will be on at start', async () => {
+    const said: string[] = []
+    const a = await runWizard(answering(true, [], said), '/repo', undefined, { hosted: true })
+    expect(a.restrictSites).toBe(true)
+    expect(said).toContain(SITES_ON_HOSTED)
+    expect(said).not.toContain(SITES_ON_SELF)
+  })
+
+  it('a re-run keeps the saved answer without asking (setup never rewrites .env)', async () => {
+    for (const restrictSites of [true, false, undefined]) {
+      const asked: string[] = []
+      const saved = { ...BASE, restrictSites, profilePending: false, version: 1 as const }
+      const a = await runWizard(answering(true, asked, []), '/repo', undefined, { saved })
+      expect(asked).not.toContain(SITES_QUESTION)
+      expect(a.restrictSites).toBe(restrictSites === true)
+    }
+  })
+
+  it('an older install with a .env is not asked either', async () => {
+    const asked: string[] = []
+    const a = await runWizard(answering(true, asked, []), '/repo', undefined, { legacyInstall: true, fetch: offline })
+    expect(asked).not.toContain(SITES_QUESTION)
+    expect(a.restrictSites).toBe(false)
+  })
+
+  it('uses the same words as the web setup page', () => {
+    const page = readFileSync(join(__dirname, '..', 'templates', 'web-setup', 'index.html'), 'utf-8')
+    expect(page).toContain(`<b>${SITES_QUESTION}</b>`)
+    expect(page).toContain(SITES_HINT)
+    // No is the one checked when the page opens.
+    expect(page).toMatch(/<input type="radio" name="sites" value="no" checked>/)
+    expect(page).not.toMatch(/name="sites" value="yes" checked/)
   })
 })
 

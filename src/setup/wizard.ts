@@ -52,6 +52,42 @@ export interface WizardOptions {
   fetch?: Fetch
   /** A provider-run box: no AI question and no voice question; the key is in the vault. */
   managedAi?: boolean
+  /** A hosted box (locked layout): the website answer goes to the box's root-owned fence. */
+  hosted?: boolean
+}
+
+/**
+ * The website question, word for word the same in the web setup
+ * (templates/web-setup/index.html; a test keeps them equal). Off unless the
+ * owner says yes.
+ */
+export const SITES_QUESTION = 'Do you need to restrict which websites your assistant can reach?'
+export const SITES_HINT = "Most people don't: say yes only if your work requires it. You can add allowed sites later."
+/** Said after a yes on the owner's own computer. */
+export const SITES_ON_SELF =
+  'Website restriction is on. On your own computer it is best effort. To allow a site, add it to\n' +
+  '  EGRESS_ALLOW (or EGRESS_READ for reading only) in .env and restart the assistant.'
+/** Said after a yes on a hosted box. */
+export const SITES_ON_HOSTED =
+  'Website restriction will be on when your assistant starts. When it needs a site that is not\n' +
+  '  allowed yet, it will offer to ask for it in chat.'
+
+/**
+ * Asked once, on a first setup, managed boxes included: whether the
+ * assistant may reach any site is the owner's call, not the provider's. A
+ * re-run (or an older install) keeps what is there: .env is never rewritten
+ * by setup, so asking again would change nothing.
+ */
+async function askRestrictSites(p: Prompter, opts: WizardOptions): Promise<boolean> {
+  if (opts.saved || opts.legacyInstall) {
+    const on = opts.saved?.restrictSites === true
+    p.say(`Website restriction: ${on ? 'on' : 'off'}, as set up before. To change it, edit EGRESS in .env.`)
+    return on
+  }
+  p.say(SITES_HINT)
+  const yes = await p.yesNo(SITES_QUESTION)
+  if (yes) p.say(opts.hosted ? SITES_ON_HOSTED : SITES_ON_SELF)
+  return yes
 }
 
 type ProfileAnswers = Pick<
@@ -394,6 +430,9 @@ export async function runWizard(
     Object.assign(keys, answersFromSaved(saved, projectPath).keys)
   }
 
+  // After the tools it would limit, before the closing steps.
+  const restrictSites = await askRestrictSites(p, opts)
+
   return {
     ownerName,
     assistantName: profile.assistantName,
@@ -416,6 +455,7 @@ export async function runWizard(
     longitude: profile.longitude,
     tempUnit: profile.tempUnit,
     monthlyAudit: false,
+    restrictSites,
     skills,
     keys,
     projectPath,

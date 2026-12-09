@@ -308,3 +308,35 @@ describe('web setup, managed box', () => {
     expect(html).toContain("engine: { kind: 'managed' }")
   })
 })
+
+describe('web setup, the website question (egress)', () => {
+  it('a yes writes EGRESS=enforce and saves the answer; no answer or anything but true writes nothing', async () => {
+    const yes = await boot('local')
+    await pairOwner(yes)
+    expect((await yes.req('/setup/api/finish', { timezone: TZ, engine: { kind: 'later' }, restrictSites: true })).status).toBe(200)
+    expect(readFileSync(join(yes.root, '.env'), 'utf-8')).toMatch(/^EGRESS=enforce$/m)
+    expect(JSON.parse(readFileSync(join(yes.root, 'store', 'setup-answers.json'), 'utf-8')).restrictSites).toBe(true)
+
+    for (const restrictSites of [undefined, false, 'yes', 1]) {
+      const t = await boot('local')
+      await pairOwner(t)
+      expect((await t.req('/setup/api/finish', { timezone: TZ, engine: { kind: 'later' }, restrictSites })).status).toBe(200)
+      expect(readFileSync(join(t.root, '.env'), 'utf-8')).not.toMatch(/EGRESS/)
+    }
+  })
+
+  it('is carried on a managed box too: the owner decides, not the provider', async () => {
+    const t = await boot('hosted', { managed: true })
+    await pairOwner(t)
+    expect((await t.req('/setup/api/finish', { timezone: TZ, restrictSites: true })).status).toBe(200)
+    expect(readFileSync(join(t.root, '.env'), 'utf-8')).toMatch(/^EGRESS=enforce$/m)
+  })
+
+  it('the page posts the answer from both the two-step and the managed flow, No checked by default', () => {
+    const html = readFileSync(join(REPO, 'templates', 'web-setup', 'index.html'), 'utf-8')
+    expect(html).toContain("api('finish', { timezone, engine, restrictSites: restrictSites() })")
+    expect(html).toContain("api('finish', { timezone, engine: { kind: 'managed' }, restrictSites: restrictSites() })")
+    expect(html).toContain("$('step1').insertBefore($('sitesBox'), $('err1'))")
+    expect(html).toMatch(/name="sites" value="no" checked/)
+  })
+})

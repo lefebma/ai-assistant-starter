@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.101.0 - 2026-12-09
+
+- **Changed: restricting which websites the assistant can reach is now off by default, and setup asks.** Setup (the terminal wizard and the web setup page) asks one question, with No already picked: "Do you need to restrict which websites your assistant can reach? Most people don't: say yes only if your work requires it. You can add allowed sites later." It is asked on provider-run boxes too, since it is the owner's call.
+  - **On your own computer,** a yes writes `EGRESS=enforce` to `.env` and says that it is best effort there and how to allow sites (`EGRESS_ALLOW`, `EGRESS_READ`). No writes nothing.
+  - **On a hosted box,** cloud-init still installs the whole fence (cgroup, firewall rule, `havn-egressd`, drop-in) but writes `EGRESS=off` to `/etc/havn/egress.env`, so new boxes are no longer fenced with empty lists unless the owner asks. A yes reaches the fence through the one-time setup import: `EGRESS=enforce` in `store/setup-env` sets `EGRESS=enforce` in the root-owned file (its lists kept) and never goes into `havn.env`. It can only tighten: any other `EGRESS` value and every `EGRESS_*` key are still dropped. `npm run enable-egress -- <box>` still turns it on, and `--prove` now says when the fence is installed but switched off. Boxes built before this release keep the fence they have.
+  - A re-run of setup keeps the earlier answer without asking, as setup never rewrites `.env`.
+  - **Fixed alongside:** on a hosted box with the fence switched off, the Claude sign-in check (Settings > Connections, selftest) no longer runs inside the fenced group, where nothing can get out without the proxy; it now uses the group only while the fence is on, like a chat turn. A yes on a box built before the fence existed now writes a root-owned `egress.env` with `EGRESS=enforce` instead of only logging it.
+
 ## 1.100.0 - 2026-12-09
 
 - **New: the web app shows when each message was sent.** Hover a message and the time appears next to the copy button: the date and time within the last week, then "2 weeks ago" or "3 months ago".

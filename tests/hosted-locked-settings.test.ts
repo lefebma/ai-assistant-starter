@@ -70,3 +70,12 @@ describe('fenced auth check argv', () => {
     expect(calls[1].slice(0, 2)).toEqual(['/c/claude', ['auth']])
   })
 })
+
+describe('the sign-in check and the fence (PR #294 review)', () => {
+  it('uses the tools cgroup only while EGRESS=enforce: with the fence off a process in it has no way out', async () => {
+    const { fenceCgroup } = await import('../src/infra/claude-auth.js')
+    expect(fenceCgroup('enforce', '/sys/fs/cgroup/havn-tools')).toBe('/sys/fs/cgroup/havn-tools')
+    expect(fenceCgroup('off', '/sys/fs/cgroup/havn-tools')).toBe('')
+    expect(fenceCgroup('enforce', '')).toBe('')
+  })
+})

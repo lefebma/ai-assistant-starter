@@ -122,6 +122,14 @@
         <input id="model" spellcheck="false">
       </div>
     </div>
+    <!-- The website question (egress fence). Same words as SITES_QUESTION and SITES_HINT in src/setup/wizard.ts. Moved into step 1 on a managed box. -->
+    <div id="sitesBox" class="gap">
+      <p><b>Do you need to restrict which websites your assistant can reach?</b></p>
+      <p class="hint">Most people don't: say yes only if your work requires it. You can add allowed sites later.</p>
+      <label class="choice sel"><input type="radio" name="sites" value="no" checked> <span><b>No</b></span></label>
+      <label class="choice"><input type="radio" name="sites" value="yes"> <span><b>Yes, restrict them</b></span></label>
+      <p class="hint note hidden" id="sitesNote"></p>
+    </div>
     <div class="err" id="err2" role="alert"></div>
     <div class="row"><button class="secondary" id="back2">Back</button><button class="primary" id="finish">Finish setup</button></div>
   </section>
@@ -174,10 +182,18 @@
       r.addEventListener('change', () => {
         for (const o of document.querySelectorAll('input[name="' + name + '"]')) o.closest('.choice').classList.toggle('sel', o.checked)
         if (name === 'engine') engineChanged()
+        if (name === 'sites') $('sitesNote').classList.toggle('hidden', !restrictSites())
       })
     }
   }
   radios('engine')
+  radios('sites')
+  // Only a yes sends true; the server treats anything else as no.
+  function restrictSites() { return (document.querySelector('input[name="sites"]:checked') || {}).value === 'yes' }
+  const SITES_NOTE = {
+    local: 'On your own computer this is best effort. To allow a site, add it to EGRESS_ALLOW (or EGRESS_READ for reading only) in .env and restart the assistant.',
+    hosted: 'When your assistant needs a site that is not allowed yet, it will offer to ask for it in chat.',
+  }
 
   // Sent so the assistant's clock is right from the first message; never asked for.
   let timezone = 'UTC'
@@ -281,7 +297,7 @@
     $('finish').disabled = true
     $('finish').textContent = 'Setting up…'
     try {
-      const r = await api('finish', { timezone, engine })
+      const r = await api('finish', { timezone, engine, restrictSites: restrictSites() })
       $('apiKey').value = ''
       $('openTelegram').href = 'https://t.me/' + encodeURIComponent(r.bot)
       if (!r.delivered) $('doneMsg').textContent = 'Your assistant is starting. Open your bot in Telegram and say hello in a minute. It will ask a few quick questions.'
@@ -299,7 +315,7 @@
     $('next1').disabled = true
     $('next1').textContent = 'Setting up…'
     try {
-      const r = await api('finish', { timezone, engine: { kind: 'managed' } })
+      const r = await api('finish', { timezone, engine: { kind: 'managed' }, restrictSites: restrictSites() })
       $('openTelegram').href = 'https://t.me/' + encodeURIComponent(r.bot)
       if (!r.delivered) $('doneMsg').textContent = 'Your assistant is starting. Open your bot in Telegram and say hello in a minute. It will ask a few quick questions.'
       show('done')
@@ -313,8 +329,11 @@
   api('state').then((s) => {
     state = s
     if (s.alreadySetUp) return show('already')
+    $('sitesNote').textContent = SITES_NOTE[s.mode] || SITES_NOTE.hosted
     if (s.managedAi) {
       managedAi = true
+      // One step only: the website question comes with it, before Finish setup.
+      $('step1').insertBefore($('sitesBox'), $('err1'))
       $('sub').textContent = 'One short step.'
       $('bar2').classList.add('hidden')
       $('next1').textContent = 'Finish setup'

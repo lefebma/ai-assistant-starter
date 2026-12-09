@@ -1385,6 +1385,108 @@ describe.skipIf(WIN)('importEnv', () => {
     expect(root.importEnv(deps)).toBe(true)
     expect(readFileSync(deps.paths.envFile, 'utf-8')).toBe('TELEGRAM_BOT_TOKEN=1:a\n')
   })
+
+  // ---------- the website question: setup's EGRESS=enforce reaches egress.env ----------
+
+  const FENCE_OFF = 'EGRESS=off\nEGRESS_CGROUP=/sys/fs/cgroup/havn-tools\nEGRESS_JOIN=/usr/local/lib/havn/tools-join\nEGRESS_PORTS=47000-47999\nEGRESS_ALLOW=api.partner.example\nEGRESS_READ=*.gov\nEGRESS_APPROVER=owner\n'
+  function fenceHarness(fence: string | null = FENCE_OFF) {
+    const h = envHarness()
+    const egressEnv = join(h.etc, 'egress.env')
+    if (fence !== null) {
+      writeFileSync(egressEnv, fence)
+      chmodSync(egressEnv, 0o644)
+    }
+    const logs: string[] = []
+    const deps = { ...h.deps, paths: { ...h.deps.paths, egressEnv }, rootUid: ME.uid, log: (m: string) => void logs.push(m) }
+    return { ...h, deps, egressEnv, logs }
+  }
+
+  it('EGRESS=enforce from setup turns the fence on in egress.env, keeps its lists, owner and mode, and never reaches havn.env', () => {
+    const { deps, egressEnv, chowns, logs } = fenceHarness()
+    writeFileSync(deps.paths.setupEnv, 'TIMEZONE=UTC\nEGRESS=enforce\n')
+    expect(root.importEnv(deps)).toBe(true)
+    expect(readFileSync(egressEnv, 'utf-8')).toBe(FENCE_OFF.replace('EGRESS=off', 'EGRESS=enforce'))
+    expect(lstatSync(egressEnv).mode & 0o777).toBe(0o644)
+    // egress.env root:root through the fd, then havn.env root:havn, then the marker.
+    expect(chowns).toEqual([['fd', 0, 0], ['fd', 0, 4242], ['fd', 0, 0]])
+    expect(readFileSync(deps.paths.envFile, 'utf-8')).toBe('TIMEZONE=UTC\n')
+    expect(readdirSync(dirname(egressEnv)).filter((f) => f.endsWith('.tmp'))).toEqual([])
+    expect(logs.join('\n')).toMatch(/EGRESS=enforce set in/)
+  })
+
+  it('adds the line when egress.env has no EGRESS line, and strips group or other write from its mode', () => {
+    const { deps, egressEnv } = fenceHarness('EGRESS_ALLOW=a.example\n')
+    chmodSync(egressEnv, 0o666)
+    writeFileSync(deps.paths.setupEnv, 'EGRESS=enforce\r\n')
+    expect(root.importEnv(deps)).toBe(true)
+    expect(readFileSync(egressEnv, 'utf-8')).toBe('EGRESS=enforce\nEGRESS_ALLOW=a.example\n')
+    expect(lstatSync(egressEnv).mode & 0o777).toBe(0o644)
+  })
+
+  it('may only tighten: any other EGRESS value and every EGRESS_* key are refused, egress.env untouched, havn.env never gets them', () => {
+    for (const line of ['EGRESS=off', 'EGRESS=ENFORCE', 'EGRESS="enforce"', ' EGRESS=enforce', 'EGRESS=enforce ', 'EGRESS_ALLOW=*', 'EGRESS_READ=evil.example', 'EGRESS_APPROVER=owner', 'EGRESS_CGROUP=', 'EGRESS_JOIN=/tmp/x']) {
+      const { deps, egressEnv } = fenceHarness()
+      writeFileSync(deps.paths.setupEnv, `TIMEZONE=UTC\n${line}\n`)
+      expect(root.importEnv(deps), line).toBe(true)
+      expect(readFileSync(egressEnv, 'utf-8'), line).toBe(FENCE_OFF)
+      expect(readFileSync(deps.paths.envFile, 'utf-8'), line).toBe('TIMEZONE=UTC\n')
+    }
+    // An enforce line next to looser ones still only turns the fence on: the lists are not touched.
+    const { deps, egressEnv } = fenceHarness()
+    writeFileSync(deps.paths.setupEnv, 'EGRESS=enforce\nEGRESS_ALLOW=*\nEGRESS_APPROVER=operator\n')
+    root.importEnv(deps)
+    expect(readFileSync(egressEnv, 'utf-8')).toBe(FENCE_OFF.replace('EGRESS=off', 'EGRESS=enforce'))
+    expect(readFileSync(deps.paths.envFile, 'utf-8')).not.toMatch(/EGRESS/)
+  })
+
+  it('runs on the first import only: a later setup-env asking for it changes nothing', () => {
+    const { deps, egressEnv } = fenceHarness()
+    writeFileSync(deps.paths.setupEnv, 'TIMEZONE=UTC\n')
+    expect(root.importEnv(deps)).toBe(true)
+    writeFileSync(deps.paths.setupEnv, 'EGRESS=enforce\n')
+    expect(root.importEnv(deps)).toBe('already')
+    expect(readFileSync(egressEnv, 'utf-8')).toBe(FENCE_OFF)
+  })
+
+  it('refuses an egress.env that is a link or not root\'s, imports nothing and keeps setup-env for the next try', () => {
+    const { deps, egressEnv } = fenceHarness()
+    const elsewhere = join(tmp(), 'victim')
+    writeFileSync(elsewhere, 'EGRESS=off\n')
+    rmSync(egressEnv)
+    symlinkSync(elsewhere, egressEnv)
+    writeFileSync(deps.paths.setupEnv, 'EGRESS=enforce\n')
+    expect(() => root.importEnv(deps)).toThrow()
+    expect(readFileSync(elsewhere, 'utf-8')).toBe('EGRESS=off\n')
+    expect(existsSync(deps.paths.envFile)).toBe(false)
+    expect(existsSync(deps.paths.setupImported)).toBe(false)
+    expect(existsSync(deps.paths.setupEnv)).toBe(true)
+
+    const other = fenceHarness()
+    writeFileSync(other.deps.paths.setupEnv, 'EGRESS=enforce\n')
+    expect(() => root.importEnv({ ...other.deps, rootUid: ME.uid + 1 })).toThrow()
+    expect(readFileSync(other.egressEnv, 'utf-8')).toBe(FENCE_OFF)
+  })
+
+  it('a box without the fence installed still honours the yes: a root-owned egress.env with EGRESS=enforce and no lists', () => {
+    const { deps, egressEnv, logs, chowns } = fenceHarness(null)
+    writeFileSync(deps.paths.setupEnv, 'TIMEZONE=UTC\nEGRESS=enforce\n')
+    expect(root.importEnv(deps)).toBe(true)
+    expect(readFileSync(egressEnv, 'utf-8')).toBe('EGRESS=enforce\n')
+    expect(lstatSync(egressEnv).mode & 0o777).toBe(0o644)
+    expect(chowns[0]).toEqual(['fd', 0, 0])
+    expect(readdirSync(dirname(egressEnv)).filter((f) => f.endsWith('.tmp'))).toEqual([])
+    expect(readFileSync(deps.paths.envFile, 'utf-8')).toBe('TIMEZONE=UTC\n')
+    expect(logs.join('\n')).toMatch(/npm run enable-egress/)
+  })
+
+  it('a box without the fence and a No (or anything but EGRESS=enforce) gets no egress.env', () => {
+    for (const line of ['', 'EGRESS=off\n', 'EGRESS_ALLOW=*\n']) {
+      const { deps, egressEnv } = fenceHarness(null)
+      writeFileSync(deps.paths.setupEnv, 'TIMEZONE=UTC\n' + line)
+      root.importEnv(deps)
+      expect(existsSync(egressEnv), line).toBe(false)
+    }
+  })
 })
 
 // ---------- env-set (Task 11) ----------
@@ -1527,13 +1629,16 @@ describe.skipIf(WIN)('SETUP_ENV_ALLOW', () => {
         for (const aiProvider of ['anthropic', 'openai', 'google'] as const) {
           for (const aiModel of [undefined, 'm-1']) {
             const a = {
-              platform, engine, aiProvider, aiModel, timezone: 'UTC', monthlyAudit: true,
+              platform, engine, aiProvider, aiModel, timezone: 'UTC', monthlyAudit: true, restrictSites: true,
               keys: { anthropic: 'a', openai: 'o', google: 'g' },
             } as unknown as Answers
             const env = renderEnv(a, { botToken: 't', chatId: '1', teamsAppId: 'i', teamsAppSecret: 's', teamsTenantId: 'n' })
+            // The website answer is the one line handled apart: it goes to egress.env, never havn.env.
+            expect(root.wantsEgressEnforce(env)).toBe(true)
+            expect(root.filterSetupEnv(env)).not.toMatch(/EGRESS/)
             for (const line of env.split('\n')) {
               const m = /^([A-Z][A-Z0-9_]*)=/.exec(line)
-              if (m) emitted.add(m[1])
+              if (m && m[1] !== 'EGRESS') emitted.add(m[1])
             }
           }
         }
