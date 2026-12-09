@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.100.0 - 2026-12-09
+
+- **New: the web app shows when each message was sent.** Hover a message and the time appears next to the copy button: the date and time within the last week, then "2 weeks ago" or "3 months ago".
+
 ## 1.99.1 - 2026-12-07
 
 - **Changed: the Usage page in Settings is now called Voice usage**, since it only counts voice calls.
