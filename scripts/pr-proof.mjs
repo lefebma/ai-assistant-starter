@@ -7,7 +7,8 @@
 //   1. The description is not empty and still has the template's sections.
 //   2. Exactly one door is ticked, two-way or one-way.
 //   3. A one-way door names which one, and the PR carries the marc-approved
-//      label, which only Marc adds.
+//      label. Marc approves by saying go (in chat or here); the label records
+//      that go, and only a go from Marc puts it there.
 //   4. Every line under "Proof bundle" is ticked, or unticked with "N/A" and a
 //      reason after it.
 
@@ -89,7 +90,7 @@ export function checkPrProof(body, labels) {
       const which = (one[0].split(/which one:/i)[1] ?? '').trim()
       if (!which) problems.push('Door: a one-way door must say which one ("Which one: ...").')
       if (!labels.includes(APPROVAL_LABEL)) {
-        problems.push(`Door: a one-way door needs Marc's approval. The ${APPROVAL_LABEL} label is added by Marc, never by the agent that built the change.`)
+        problems.push(`Door: a one-way door needs Marc's approval. Ask Marc; once he says go, add the ${APPROVAL_LABEL} label (never without his go).`)
       }
     }
   }

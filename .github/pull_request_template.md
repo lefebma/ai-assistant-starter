@@ -4,7 +4,7 @@
 
 ## Door
 
-<!-- Pick one and delete the other. A one-way door also needs the marc-approved label, which only Marc adds. The proof bundle check fails the PR until this is filled in. -->
+<!-- Pick one and delete the other. A one-way door also needs the marc-approved label, added once Marc says go (in chat is fine), never before. The proof bundle check fails the PR until this is filled in. -->
 
 - [ ] Two-way door: rolls back with a revert plus a patch release (UI, copy, new commands, bug fixes, tests, docs).
 - [ ] One-way door, Marc approves the merge: install and update path, sign-in relay or auth, secrets, managed AI key or billing, data migrations, hosted box upgrades, anything that sends, deletes, pays or publishes outside the owner's own systems. Which one: 

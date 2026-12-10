@@ -2,10 +2,11 @@ name: Proof bundle
 
 # Proof before merge (Marc's ship policy). Every PR describes its door (two-way
 # or one-way) and ticks its proof bundle; this check fails the PR when it does
-# not. A one-way door also needs the marc-approved label. The label is a
-# deliberate, visible act and a new push voids it, but it is a speed bump, not
-# a lock: agents push as the same GitHub account as Marc, so nothing here can
-# tell the two apart. Policy: agents never add it.
+# not. A one-way door also needs the marc-approved label. The label records
+# Marc's go: he says go in chat (or adds it himself) and the agent adds it,
+# never without that go. A new push voids it, so a change after the go needs a
+# fresh go. It is a speed bump, not a lock: agents push as the same GitHub
+# account as Marc, so nothing here can tell the two apart.
 #
 # pull_request_target runs THIS file as it is on the base branch, never the
 # copy in the PR, so a PR cannot edit the rule it is judged by. That is only
