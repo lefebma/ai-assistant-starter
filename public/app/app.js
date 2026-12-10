@@ -4,6 +4,7 @@
 import * as api from './api.js'
 import { renderMarkdown } from './markdown.js'
 import { updateInfo, RESTART_TEXT } from './update.js'
+import { orderProjects, loadEnabled as loadProjectOrder, saveEnabled as saveProjectOrder } from './project-order.js'
 import { EXPORT_NOTE, exportErrorText, exportFilename } from './export.js'
 import { totalLine, voiceMeter, formatMoney, formatMinutes, USAGE_NOTE, USAGE_EMPTY } from './usage.js'
 import { runsNow, newClientId, queueLabel } from './queue.js'
@@ -356,12 +357,19 @@ async function refreshConversations() {
 /** Most chats a sidebar section lists before the three-dots button expands it. */
 const CHAT_LIMIT = 10
 
+// General stays first. With the Settings toggle on, the project with the most recently
+// active chat follows; see project-order.js.
+let projectOrderOn = loadProjectOrder(localStorage)
+function orderedProjects() {
+  return orderProjects(state.projects, state.conversations, projectOrderOn)
+}
+
 function renderProjects() {
   const list = $('projects')
   const seen = syncSeen()
   list.replaceChildren()
   const known = new Set(state.projects.map((p) => p.id))
-  for (const p of state.projects) {
+  for (const p of orderedProjects()) {
     const open = state.expanded.has(p.id)
     const chats = state.conversations.filter((c) => c.projectId === p.id || (p.id === '' && !known.has(c.projectId)))
     const meta = [p.company, p.status].filter(Boolean).join(' \u00b7 ')
@@ -3829,6 +3837,14 @@ for (const b of document.querySelectorAll('[data-palette-choice]')) {
   b.addEventListener('click', () => applyPalette(b.dataset.paletteChoice))
 }
 applyPalette(document.documentElement.getAttribute('data-palette') || 'original')
+const projectOrderToggle = $('project-order-toggle')
+projectOrderToggle.setAttribute('aria-pressed', String(projectOrderOn))
+projectOrderToggle.addEventListener('click', () => {
+  projectOrderOn = !projectOrderOn
+  saveProjectOrder(localStorage, projectOrderOn)
+  projectOrderToggle.setAttribute('aria-pressed', String(projectOrderOn))
+  renderProjects()
+})
 // Search chat history (titles and messages). Opens the chat, then scrolls to the message.
 let searchTimer = 0
 let searchSeq = 0
