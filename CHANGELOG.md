@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.102.0 - 2026-12-10
+
+- **New: the project list shows the most recently used project first.** General stays on top, then the project whose chat was active most recently. Settings > Appearance has a "Project order" setting to turn it off (on by default, remembered per browser), with a short explanation under it.
+
 ## 1.101.0 - 2026-12-09
 
 - **Changed: restricting which websites the assistant can reach is now off by default, and setup asks.** Setup (the terminal wizard and the web setup page) asks one question, with No already picked: "Do you need to restrict which websites your assistant can reach? Most people don't: say yes only if your work requires it. You can add allowed sites later." It is asked on provider-run boxes too, since it is the owner's call.
