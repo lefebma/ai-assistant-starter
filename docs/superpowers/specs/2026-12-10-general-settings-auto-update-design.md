@@ -49,7 +49,7 @@ Owners of Havn boxes forget to update, and run old builds until they hit a fixed
 
 **Routes.** `GET/POST /api/web/general` in a new `src/web/general-routes.ts`, web session auth, main chat only, one validation function shared with any chat command. Time zone must be a valid IANA name (checked with `Intl`). Changing time zone or quiet hours takes effect on the next timer pass without a restart.
 
-**Install rules** (pure function in `src/update/auto.ts`, like `decideNotice`): install only when all hold: switch on; update available; local time inside quiet hours; no turn, queued web message or voice call running; no restart pending; no install attempted in the last 20 hours; fewer than 2 consecutive failures. Every "no" carries a reason for the log. Check cadence drops to every 30 minutes inside quiet hours, so the install lands soon after quiet hours start and finishes well before they end.
+**Install rules** (pure function in `src/update/auto.ts`, like `decideNotice`): install only when all hold: switch on; update available; local time inside quiet hours; no turn, queued web message or voice call running; no restart pending; the release is at least 48 hours old and not marked `manual update`; no install attempted in the last 20 hours; fewer than 2 consecutive failures. Every "no" carries a reason for the log. Check cadence drops to every 30 minutes inside quiet hours, so the install lands soon after quiet hours start and finishes well before they end.
 
 **Failure.** A rolled-back or failed install is recorded (version, reason, time). One retry the next night. After two failures it stops, turns nothing off, and the morning message says what failed and that `/update apply` is the manual path.
 
@@ -78,6 +78,6 @@ Unit tests for the install decision (every refusal reason), the message-once rul
 - **Morning message.** After a multi-release jump it lists up to six bullets across the skipped releases, newest first. With no user-facing bullets it sends one line, "Updated overnight to vX.Y", since the box did restart.
 - **Umi port.** Umi has the proactive quiet-hours setting (ported earlier); the builder confirms the binding before the port.
 
-## Open for Marc
+## Decided by Marc (2026-12-10)
 
-Which releases a box may install by itself (see his answer below).
+Which releases a box may install by itself: **soak plus manual flag**. A box only installs a release whose GitHub `published_at` is at least 48 hours old, and never one whose changelog section carries a `manual update` marker (data migration, layout change); for those the existing "run /update apply" notice still fires. The switch is off by default and shown on every box; no existing box is changed by this work. Both rules are checks inside the install decision function, each with its own refusal reason, and the release process doc gains a line on when to add the marker.
