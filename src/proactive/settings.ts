@@ -185,7 +185,7 @@ export interface SettingsChange {
   /** Travel messages (card #260): minutes before leave-by, how the owner travels, where they start. */
   bufferMinutes?: number
   mode?: string
-  /** Home or office address; '' clears it. Stays on this box. */
+  /** Home or office address; '' clears it. Stored here; sent to the maps source (Google) for a travel time. */
   origin?: string
   /** Timing warnings (card #261): how many hours ahead to look. */
   aheadHours?: number
@@ -312,7 +312,7 @@ export function applyChange(current: ProactiveSettings, change: SettingsChange, 
   }
   if (!travelNow && next.travel.mode !== current.travel.mode) lines.push(`Travel times are now worked out for ${MODE_WORDS[next.travel.mode]}.`)
   if (next.travel.origin !== current.travel.origin) {
-    lines.push(next.travel.origin ? `Starting address saved: ${next.travel.origin}. It stays on this assistant.` : 'Starting address cleared.')
+    lines.push(next.travel.origin ? `Starting address saved: ${next.travel.origin}. It is saved on this assistant. To work out travel times, it is sent to Google Maps.` : 'Starting address cleared.')
   }
   if (next.travel.on && (travelNow || next.travel.origin !== current.travel.origin)) {
     if (!mapsReady) lines.push('Travel times are not set up on this assistant, so travel messages give the place only, about an hour before.')
