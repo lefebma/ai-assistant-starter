@@ -2,7 +2,7 @@
 
 ## 1.102.0 - 2026-12-10
 
-- **New: the project list shows the most recently used project first.** General stays on top, then the project whose chat was active most recently. Settings > Appearance has a "Project order" setting to turn it off (on by default, remembered per browser), with a short explanation under it.
+- **Changed: the project list now shows the most recently used project first.** General stays on top, then the project whose chat was active most recently. Settings > Appearance has a "Project order" setting to turn it off (on by default, remembered per browser), with a short explanation under it.
 
 ## 1.101.0 - 2026-12-09
 
