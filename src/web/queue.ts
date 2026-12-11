@@ -168,6 +168,11 @@ export function hasQueued(conversationId: string): boolean {
   return !!db().prepare("SELECT 1 FROM web_queue WHERE conversation_id = ? AND state = 'queued' LIMIT 1").get(conversationId)
 }
 
+/** Any waiting message in any conversation of the chat. */
+export function hasQueuedForChat(chatId: string): boolean {
+  return !!db().prepare("SELECT 1 FROM web_queue WHERE chat_id = ? AND state = 'queued' LIMIT 1").get(chatId)
+}
+
 const BLANK = "text = '', attachments = '[]', pastes = '[]'"
 
 /**

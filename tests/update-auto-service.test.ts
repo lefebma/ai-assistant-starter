@@ -10,7 +10,8 @@ vi.hoisted(() => {
 
 import { initDatabase, setAppState } from '../src/db.js'
 import { setAutoUpdate, getAttempt, recordFailure, clearFailure } from '../src/update/auto-state.js'
-import { runAutoUpdateOnce, autoWillInstall, AUTO_CHECK_INTERVAL_MS, type AutoUpdateDeps } from '../src/update/auto-service.js'
+import { addItem, hasQueuedForChat } from '../src/web/queue.js'
+import { runAutoUpdateOnce, autoWillInstall, initAutoUpdate, stopAutoUpdate, AUTO_CHECK_INTERVAL_MS, type AutoUpdateDeps } from '../src/update/auto-service.js'
 import { decideNotice, type NoticeInput } from '../src/update/notice.js'
 
 const NOW = Date.parse('2026-12-10T07:00:00Z') // 02:00 Toronto
@@ -86,6 +87,38 @@ describe('runAutoUpdateOnce', () => {
   it('still reports no install (attempt kept, so the retry gap applies) when the request throws', async () => {
     const r = await runAutoUpdateOnce(deps({ requestInstall: () => { throw new Error('disk') } }))
     expect(r.install).toBe(false)
+    expect(getAttempt()).toEqual({ at: NOW, from: '1.0.0', to: '1.1.0' })
+  })
+
+  it('never rejects and never installs when a store or settings read throws', async () => {
+    const calls: string[] = []
+    const r = await runAutoUpdateOnce(deps({ quiet: () => { throw new Error('db gone') } }, calls))
+    expect(r.install).toBe(false)
+    expect(calls).toEqual([])
+  })
+
+  it('never rejects when busy() throws', async () => {
+    const r = await runAutoUpdateOnce(deps({ busy: () => { throw new Error('boom') } }))
+    expect(r.install).toBe(false)
+  })
+
+  it('a slow pass is not overlapped by the next tick', async () => {
+    vi.useFakeTimers()
+    try {
+      let release!: () => void
+      const gate = new Promise<void>((r) => { release = r })
+      let checks = 0
+      const d = deps({ check: async () => { checks++; await gate; return { currentVersion: '1.0.0', latestVersion: '1.0.0', updateAvailable: false } } })
+      initAutoUpdate(d)
+      await vi.advanceTimersByTimeAsync(AUTO_CHECK_INTERVAL_MS * 3)
+      expect(checks).toBe(1)
+      release()
+      await vi.advanceTimersByTimeAsync(AUTO_CHECK_INTERVAL_MS)
+      expect(checks).toBe(2)
+    } finally {
+      stopAutoUpdate()
+      vi.useRealTimers()
+    }
   })
 })
 
@@ -124,5 +157,15 @@ describe('decideNotice with autoWillInstall', () => {
   })
   it('announces again once auto-update will not install it', () => {
     expect(decideNotice(BASE)).toEqual({ announce: true, version: '1.1.0' })
+  })
+})
+
+describe('queued web messages count as busy', () => {
+  beforeAll(() => initDatabase())
+  it('hasQueuedForChat sees a waiting message for that chat only', () => {
+    expect(hasQueuedForChat('chat-q')).toBe(false)
+    addItem({ conversationId: 'c1', chatId: 'chat-q', clientId: 'x', text: 'hi', attachments: [], pastes: [], state: 'queued' })
+    expect(hasQueuedForChat('chat-q')).toBe(true)
+    expect(hasQueuedForChat('other')).toBe(false)
   })
 })

@@ -45,6 +45,16 @@ export function autoWillInstall(latestVersion: string, manual: boolean): boolean
 }
 
 export async function runAutoUpdateOnce(deps: AutoUpdateDeps): Promise<AutoInstallDecision> {
+  try {
+    return await passOnce(deps)
+  } catch (err) {
+    // A database or settings error must never become an unhandled rejection.
+    logger.warn({ err }, 'Auto-update: pass failed')
+    return { install: false, reason: 'auto-update pass failed' }
+  }
+}
+
+async function passOnce(deps: AutoUpdateDeps): Promise<AutoInstallDecision> {
   const no = (reason: string): AutoInstallDecision => ({ install: false, reason })
   const now = (deps.now ?? Date.now)()
   const enabled = getAutoUpdate()
@@ -96,11 +106,17 @@ export async function runAutoUpdateOnce(deps: AutoUpdateDeps): Promise<AutoInsta
 }
 
 let timer: ReturnType<typeof setInterval> | undefined
+let inFlight = false
 
 export function initAutoUpdate(deps: AutoUpdateDeps): void {
   timer = setInterval(() => {
+    // One pass at a time: a slow check must not be overlapped by the next tick.
+    if (inFlight) return
+    inFlight = true
     // Outside quiet hours the pass exits before any network call.
-    void runAutoUpdateOnce(deps)
+    runAutoUpdateOnce(deps)
+      .catch(() => {})
+      .finally(() => { inFlight = false })
   }, AUTO_CHECK_INTERVAL_MS)
   logger.info('Auto-update service started')
 }
@@ -108,4 +124,5 @@ export function initAutoUpdate(deps: AutoUpdateDeps): void {
 export function stopAutoUpdate(): void {
   if (timer) clearInterval(timer)
   timer = undefined
+  inFlight = false
 }

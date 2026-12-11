@@ -57,6 +57,7 @@ import { PROJECT_ROOT } from './env.js'
 import { onLockedLayout } from './hosted/layout.js'
 import { requestRootUpdate, watchRootUpdate } from './update/root-request.js'
 import { autoWillInstall, initAutoUpdate, stopAutoUpdate } from './update/auto-service.js'
+import { hasQueuedForChat } from './web/queue.js'
 import { isManualRelease } from './update/changelog.js'
 import { clearRestartNotice, pendingRestartNotice, restartNoticeMessage, shutdownExitCode } from './infra/restart.js'
 import { RESTART_EXIT_CODE } from './service/supervisor.js'
@@ -429,7 +430,7 @@ async function main(): Promise<void> {
       changelog: getChangelog,
       // The starter keeps no durable outbox, so unsent output is not a thing
       // to wait for; turns and scheduled runs (role obligations included) are.
-      busy: () => isChatBusy(PRIMARY_CHAT_ID) || webTurnBusy(PRIMARY_CHAT_ID) || anyScheduledRunning(),
+      busy: () => isChatBusy(PRIMARY_CHAT_ID) || webTurnBusy(PRIMARY_CHAT_ID) || hasQueuedForChat(PRIMARY_CHAT_ID) || anyScheduledRunning(),
       restartPending: () => restartPending(),
       // Locked layout: root installs. Otherwise the same in-process path as /update apply.
       requestInstall: () => {
