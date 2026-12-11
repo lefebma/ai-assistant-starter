@@ -104,18 +104,28 @@ describe('queueMorningMessage', () => {
     expect(getFailure()).toBeNull()
     expect(getAttempt()).toBeNull()
   })
-  it('failed: records the failure and stores pending with the reason', async () => {
+  it('failed: records the failure, stores pending, keeps the attempt, and a second boot does not count again', async () => {
     recordAttempt(attempt)
-    await queueMorningMessage({ status: () => st({ state: 'failed', reason: 'boom' }), runningVersion: '1.0.0', now: () => T + 5000 })
-    expect(getFailure()?.version).toBe('1.2.0')
+    const deps = { status: () => st({ state: 'failed', reason: 'boom' }), runningVersion: '1.0.0', now: () => T + 5000 }
+    await queueMorningMessage(deps)
+    expect(getFailure()?.count).toBe(1)
     expect(getPendingMorning()?.failed).toBe('boom')
-    expect(getAttempt()).toBeNull()
+    expect(getAttempt()?.at).toBe(T)
+    await queueMorningMessage(deps)
+    expect(getFailure()?.count).toBe(1)
   })
-  it('none: stores nothing and still clears a stale attempt', async () => {
+  it('none: stores nothing and keeps the attempt', async () => {
     recordAttempt(attempt)
     await queueMorningMessage({ status: () => null, runningVersion: '1.0.0', now: () => T + 5000 })
     expect(getPendingMorning()).toBeNull()
-    expect(getAttempt()).toBeNull()
+    expect(getAttempt()?.at).toBe(T)
+  })
+  it('an unsent pending keeps its earliest from', async () => {
+    recordAttempt(attempt)
+    await queueMorningMessage({ status: () => null, runningVersion: '1.2.0', now: () => T + 5000 })
+    recordAttempt({ at: T + 9000, from: '1.2.0', to: '1.3.0' })
+    await queueMorningMessage({ status: () => null, runningVersion: '1.3.0', now: () => T + 9500 })
+    expect(getPendingMorning()).toEqual({ version: '1.3.0', from: '1.0.0', at: T + 9500 })
   })
 })
 
@@ -163,7 +173,7 @@ describe('runMorningOnce', () => {
   })
   it('honours a time zone changed between queue and send', async () => {
     const sent: string[] = []
-    // 13:00Z is 08:00 in Toronto (awake) but 22:00 in Los Angeles... 05:00 there is quiet: use Asia/Tokyo 22:00 -> inside 22:00-07:00.
+    // 13:00Z is 08:00 in Toronto (awake) but 22:00 in Tokyo, inside the 22:00-07:00 quiet window.
     expect(await runMorningOnce(mk(DAY, sent, { timeZone: () => 'Asia/Tokyo' }))).toBe(false)
     expect(sent).toEqual([])
   })

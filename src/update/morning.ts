@@ -21,6 +21,7 @@ import {
   clearPendingMorning,
   getAttempt,
   getPendingMorning,
+  recordAttempt,
   recordFailure,
   setPendingMorning,
   type AutoUpdateAttempt,
@@ -37,7 +38,7 @@ export function classifyBoot(
   _now: number,
   runningVersion: string,
 ): BootOutcome {
-  if (!attempt) return { kind: 'none' }
+  if (!attempt || attempt.handled) return { kind: 'none' }
   if (runningVersion === attempt.to) return { kind: 'updated', version: attempt.to, from: attempt.from }
   if (status && (status.state === 'failed' || status.state === 'rolled_back') && status.to === attempt.to && status.at >= attempt.at) {
     return { kind: 'failed', version: attempt.to, reason: status.reason }
@@ -94,11 +95,14 @@ export async function queueMorningMessage(deps: QueueMorningDeps): Promise<void>
     if (outcome.kind === 'updated') {
       clearFailure()
       setPendingMorning({ version: outcome.version, from: outcome.from, at: now })
+      clearAttempt()
     } else if (outcome.kind === 'failed') {
       recordFailure(outcome.version, now)
       setPendingMorning({ version: outcome.version, from: attempt?.from ?? '', at: now, failed: outcome.reason ?? '' })
+      // Kept, so the retry throttle (auto-service) still sees it, but marked so
+      // a later boot does not count the same failure again.
+      if (attempt) recordAttempt({ ...attempt, handled: true })
     }
-    clearAttempt()
   } catch (err) {
     logger.warn({ err }, 'Morning message: could not classify the boot')
   }

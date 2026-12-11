@@ -55,16 +55,18 @@ export interface AutoUpdateAttempt {
   at: number
   from: string
   to: string
+  /** A failed outcome for this attempt was already processed at a boot. */
+  handled?: boolean
 }
 
 export function getAttempt(): AutoUpdateAttempt | null {
   const v = readJson(K_ATTEMPT)
   if (!v || !isNum(v.at) || !isStr(v.from) || !isStr(v.to)) return null
-  return { at: v.at, from: v.from, to: v.to }
+  return v.handled === true ? { at: v.at, from: v.from, to: v.to, handled: true } : { at: v.at, from: v.from, to: v.to }
 }
 
 export function recordAttempt(a: AutoUpdateAttempt): void {
-  setAppState(K_ATTEMPT, JSON.stringify({ at: a.at, from: a.from, to: a.to }))
+  setAppState(K_ATTEMPT, JSON.stringify(a.handled ? { at: a.at, from: a.from, to: a.to, handled: true } : { at: a.at, from: a.from, to: a.to }))
 }
 
 export function clearAttempt(): void {
@@ -87,6 +89,10 @@ export function getPendingMorning(): PendingMorning | null {
 }
 
 export function setPendingMorning(p: PendingMorning): void {
+  // An unsent message keeps its earliest `from`, so two updates before one
+  // morning read as one span of releases ending at the latest version.
+  const prev = getPendingMorning()
+  if (prev && prev.from) p = { ...p, from: prev.from }
   setAppState(K_PENDING, JSON.stringify(p))
 }
 
