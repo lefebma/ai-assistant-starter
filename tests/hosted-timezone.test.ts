@@ -7,28 +7,34 @@ describe('applyStoredTimezone', () => {
 
   it('locked with a stored value sets the override', () => {
     const getState = vi.fn(() => 'Europe/Paris')
-    applyStoredTimezone({ locked: true, getState })
+    applyStoredTimezone({ getState })
     expect(getState).toHaveBeenCalledWith('timezone')
     expect(installTimezone()).toBe('Europe/Paris')
   })
 
   it('locked without a value leaves the old order', () => {
     const before = installTimezone()
-    applyStoredTimezone({ locked: true, getState: () => null })
+    applyStoredTimezone({ getState: () => null })
     expect(installTimezone()).toBe(before)
   })
 
-  it('unlocked never reads the store', () => {
+  it('unlocked reads the store too, since General settings can set it', () => {
     const getState = vi.fn(() => 'Europe/Paris')
-    applyStoredTimezone({ locked: false, getState })
-    expect(getState).not.toHaveBeenCalled()
-    expect(installTimezone()).not.toBe('Europe/Paris')
+    applyStoredTimezone({ getState })
+    expect(getState).toHaveBeenCalledWith('timezone')
+    expect(installTimezone()).toBe('Europe/Paris')
+  })
+
+  it('unlocked without a value leaves the .env order', () => {
+    const before = installTimezone()
+    applyStoredTimezone({ getState: () => null })
+    expect(installTimezone()).toBe(before)
   })
 
   it('a throwing store is swallowed', () => {
     const before = installTimezone()
     expect(() =>
-      applyStoredTimezone({ locked: true, getState: () => { throw new Error('no table') } }),
+      applyStoredTimezone({ getState: () => { throw new Error('no table') } }),
     ).not.toThrow()
     expect(installTimezone()).toBe(before)
   })
