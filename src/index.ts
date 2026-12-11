@@ -451,7 +451,8 @@ async function main(): Promise<void> {
       requestInstall: makeInstaller({
         locked: () => onLockedLayout(),
         requestRoot: () => requestRootUpdate(STORE_DIR),
-        apply: () => applyUpdate(),
+        apply: (version) => applyUpdate({ version }),
+        busy: () => autoUpdateBusy(),
         restart: () => {
           requestRestart()
           logger.info('Auto-update: restarting to activate the update')

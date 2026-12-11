@@ -12,8 +12,8 @@
  * get one, so /update could not even reach its first step there.
  */
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync, cpSync, rmSync } from 'node:fs'
-import { resolve, dirname } from 'node:path'
+import { readFileSync, writeFileSync, mkdirSync, existsSync, cpSync, rmSync, readdirSync } from 'node:fs'
+import { resolve, dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { logger } from './logger.js'
 import { PROJECT_ROOT } from './env.js'
@@ -149,6 +149,38 @@ async function latestReleaseTag(f: typeof fetch): Promise<string> {
   return (await latestReleaseInfo(f)).tag
 }
 const GITHUB_TARBALL_URL = `https://github.com/${GITHUB_REPO}/archive/refs/heads/main.tar.gz`
+
+const PLAIN_VERSION = /^\d+\.\d+\.\d+$/
+
+/**
+ * The source archive of one release tag. Used by overnight auto-install, which
+ * must put exactly the approved release live: main often carries merged,
+ * unreleased work under the old VERSION. Throws on anything but a plain X.Y.Z.
+ */
+export function sourceArchiveUrl(version: string): string {
+  const v = version.replace(/^v/, '')
+  if (!PLAIN_VERSION.test(v) || !RELEASE_TAG.test(`v${v}`)) throw new Error(`not a release version: ${version}`)
+  return `https://github.com/${GITHUB_REPO}/archive/refs/tags/v${v}.tar.gz`
+}
+
+/** The one directory an archive unpacked to (GitHub names it after the repo and ref). */
+export function findExtractedRoot(tempDir: string): string {
+  const dirs = readdirSync(tempDir, { withFileTypes: true }).filter((e) => e.isDirectory())
+  if (dirs.length !== 1) throw new Error('Extracted directory not found')
+  return join(tempDir, dirs[0]!.name)
+}
+
+/** Throws unless the unpacked tree's VERSION is exactly the approved one. */
+export function checkExtractedVersion(dir: string, version: string): void {
+  let got = ''
+  try {
+    got = readFileSync(join(dir, 'VERSION'), 'utf-8').trim()
+  } catch {
+    got = '(none)'
+  }
+  const want = version.replace(/^v/, '')
+  if (got !== want) throw new Error(`the downloaded release says ${got}, not ${want}`)
+}
 
 /** Auth headers, only when GITHUB_TOKEN is set (a private fork). The public repo needs none. */
 function githubHeaders(extra: Record<string, string> = {}): Record<string, string> {
@@ -345,7 +377,15 @@ type SwapPhase = 'fetch' | 'stash' | 'apply'
 
 // ── Apply update ──
 
-export async function applyUpdate(): Promise<UpdateResult> {
+/**
+ * Without options: the manual /update apply path, unchanged. With `version`
+ * (overnight auto-install only): exactly that release and nothing else. The
+ * source install takes the tag's archive, the bundle install that tag's
+ * asset, and either fails with nothing swapped when the unpacked VERSION is
+ * not the approved one.
+ */
+export async function applyUpdate(opts: { version?: string } = {}): Promise<UpdateResult> {
+  if (opts.version !== undefined) return applyPinnedUpdate(opts.version)
   const currentVersion = getCurrentVersion()
   const status = await checkForUpdate(false)
   const kind = detectInstallKind(currentEnvironment())
@@ -380,6 +420,26 @@ export async function applyUpdate(): Promise<UpdateResult> {
     : applySourceUpdate(currentVersion, targetVersion)
 }
 
+async function applyPinnedUpdate(version: string): Promise<UpdateResult> {
+  const currentVersion = getCurrentVersion()
+  const target = version.replace(/^v/, '')
+  const fail = (message: string): UpdateResult => ({ success: false, fromVersion: currentVersion, toVersion: target, message })
+  let url: string
+  try {
+    url = sourceArchiveUrl(target)
+  } catch (err) {
+    return fail(`Update refused: ${err instanceof Error ? err.message : String(err)}.`)
+  }
+  if (target === currentVersion) return fail(`Already on ${currentVersion}.`)
+  if (detectInstallKind(currentEnvironment()) === 'bundle') {
+    // resolveBundleAsset looks the release up by its tag, so the asset is pinned too.
+    const assetUrl = await resolveBundleAsset(target)
+    if (!assetUrl) return fail(`No installer package is published for ${target} on this platform. Nothing was changed.`)
+    return applyBundleUpdate(currentVersion, target, assetUrl, true)
+  }
+  return applySourceUpdate(currentVersion, target, url)
+}
+
 /**
  * Bundle path: fetch the published payload and swap it in. No npm, no tsc, no
  * compile step — the payload is already built against the pinned runtime.
@@ -387,7 +447,9 @@ export async function applyUpdate(): Promise<UpdateResult> {
 async function applyBundleUpdate(
   currentVersion: string,
   targetVersion: string,
-  assetUrl: string
+  assetUrl: string,
+  /** Auto-install: refuse a payload whose VERSION is not targetVersion. */
+  pinned = false,
 ): Promise<UpdateResult> {
   const backupDir = resolve(PROJECT_ROOT, 'store', `backup-v${currentVersion}-${Date.now()}`)
   const tempDir = resolve(PROJECT_ROOT, 'store', 'update-temp')
@@ -407,6 +469,7 @@ async function applyBundleUpdate(
     if (!existsSync(payloadDir)) {
       throw new Error('Release payload has no app/ directory')
     }
+    if (pinned) checkExtractedVersion(payloadDir, targetVersion)
 
     // Rename, never delete: this process still has native addons mapped from
     // node_modules, and Windows refuses to unlink those (issue #27).
@@ -470,7 +533,12 @@ async function applyBundleUpdate(
 }
 
 /** Source path: fetch the repo, replace engine files, reinstall and rebuild. */
-async function applySourceUpdate(currentVersion: string, targetVersion: string): Promise<UpdateResult> {
+async function applySourceUpdate(
+  currentVersion: string,
+  targetVersion: string,
+  /** Auto-install: this release tag's archive, checked to hold targetVersion. Absent: main, as before. */
+  pinnedUrl?: string,
+): Promise<UpdateResult> {
   const backupDir = resolve(PROJECT_ROOT, 'store', `backup-v${currentVersion}-${Date.now()}`)
   const tempDir = resolve(PROJECT_ROOT, 'store', 'update-temp')
   let phase: SwapPhase = 'fetch'
@@ -482,14 +550,17 @@ async function applySourceUpdate(currentVersion: string, targetVersion: string):
     mkdirSync(tempDir, { recursive: true })
 
     const archivePath = resolve(tempDir, 'update.tar.gz')
-    await download(GITHUB_TARBALL_URL, archivePath)
+    await download(pinnedUrl ?? GITHUB_TARBALL_URL, archivePath)
     extractTarGz(archivePath, tempDir)
 
-    const extractedDir = resolve(tempDir, 'ai-assistant-starter-main')
+    // A tag archive unpacks to ai-assistant-starter-<version>; main to ai-assistant-starter-main.
+    const extractedDir = pinnedUrl ? findExtractedRoot(tempDir) : resolve(tempDir, 'ai-assistant-starter-main')
 
     if (!existsSync(extractedDir)) {
       throw new Error('Extracted directory not found')
     }
+    // Still in the fetch phase: a mismatch fails with nothing moved.
+    if (pinnedUrl) checkExtractedVersion(extractedDir, targetVersion)
 
     // 4. Move current engine files aside (same rename-based swap as the
     // bundle path; engine files are not memory-mapped, but one mechanism

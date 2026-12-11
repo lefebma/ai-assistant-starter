@@ -38,7 +38,7 @@ export interface AutoUpdateDeps {
    * in-process install says how it went; a root request returns nothing and
    * reports through root's status file.
    */
-  requestInstall: () => void | InstallOutcome | Promise<void | InstallOutcome>
+  requestInstall: (version: string) => void | InstallOutcome | Promise<void | InstallOutcome>
   /** Root's status file, read each pass so a failure that left this process running is counted. */
   rootStatus?: () => RootUpdateStatus | null
   now?: () => number
@@ -160,7 +160,7 @@ async function passOnce(deps: AutoUpdateDeps): Promise<AutoInstallDecision> {
   logger.info({ from: status.currentVersion, to: decision.version }, 'Auto-update: installing')
   let outcome: void | InstallOutcome
   try {
-    outcome = await deps.requestInstall()
+    outcome = await deps.requestInstall(decision.version)
   } catch (err) {
     logger.warn({ err }, 'Auto-update: could not request the install')
     settleFailure(attempt, 'the install could not be started', now)
@@ -188,20 +188,32 @@ export function installBlockedReason(p: { locked: boolean; canSelfRestart: boole
 export interface InstallerDeps {
   locked: () => boolean
   requestRoot: () => void
-  apply: () => Promise<{ success: boolean; message: string }>
+  /** Install exactly this release in process (applyUpdate({ version })). */
+  apply: (version: string) => Promise<{ success: boolean; message: string }>
   /** Restart through the normal shutdown path, as /update apply does. */
   restart: () => void
+  /** Checked again after the install: work that started meanwhile holds the restart. */
+  busy: () => boolean
 }
 
-/** The install request: root on the locked layout, otherwise /update apply's in-process path plus its restart. */
-export function makeInstaller(d: InstallerDeps): () => Promise<void | InstallOutcome> {
-  return async () => {
+/**
+ * The install request. Locked layout: root, which only installs a published
+ * release (the pass re-checked the latest one just before). Otherwise the
+ * approved release in process, then /update apply's restart, unless something
+ * started running during the install: then the new version waits for the next
+ * restart (restartPending stays true, so no further install is tried).
+ */
+export function makeInstaller(d: InstallerDeps): (version: string) => Promise<void | InstallOutcome> {
+  return async (version: string) => {
     if (d.locked()) {
       d.requestRoot()
       return
     }
-    const r = await d.apply()
-    if (r.success) d.restart()
+    const r = await d.apply(version)
+    if (r.success) {
+      if (d.busy()) logger.info({ version }, 'Auto-update: installed; restart held until the work in progress is done')
+      else d.restart()
+    }
     return { success: r.success, reason: r.message }
   }
 }

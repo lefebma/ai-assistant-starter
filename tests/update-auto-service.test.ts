@@ -211,6 +211,12 @@ describe('install path safety (final review fixes 1, 5, 6)', () => {
     expect(getAttempt()).toEqual({ at: NOW, from: '1.0.0', to: '1.1.0', handled: true })
   })
 
+  it('passes the approved version to the install request', async () => {
+    const got: unknown[] = []
+    await runAutoUpdateOnce(deps({ requestInstall: async (v) => { got.push(v); return { success: true } } }))
+    expect(got).toEqual(['1.1.0'])
+  })
+
   it('an install that succeeds leaves the attempt for the boot to classify', async () => {
     const r = await runAutoUpdateOnce(deps({ requestInstall: async () => ({ success: true }) }))
     expect(r).toEqual({ install: true, version: '1.1.0' })
@@ -273,40 +279,39 @@ describe('install path safety (final review fixes 1, 5, 6)', () => {
 })
 
 describe('makeInstaller and installBlockedReason (final review fix 1)', () => {
+  const mk = (calls: string[], over: Record<string, unknown> = {}) => makeInstaller({
+    locked: () => false,
+    requestRoot: () => { calls.push('root') },
+    apply: async (v: string) => { calls.push(`apply ${v}`); return { success: true, message: 'ok' } },
+    restart: () => { calls.push('restart') },
+    busy: () => false,
+    ...over,
+  })
+
   it('locked layout: asks root and nothing else', async () => {
     const calls: string[] = []
-    const install = makeInstaller({
-      locked: () => true,
-      requestRoot: () => calls.push('root'),
-      apply: async () => { calls.push('apply'); return { success: true, message: '' } },
-      restart: () => calls.push('restart'),
-    })
-    expect(await install()).toBeUndefined()
+    expect(await mk(calls, { locked: () => true })('1.1.0')).toBeUndefined()
     expect(calls).toEqual(['root'])
   })
 
-  it('unlocked layout: applies in process and restarts on success', async () => {
+  it('unlocked layout: applies exactly the approved version in process and restarts on success', async () => {
     const calls: string[] = []
-    const install = makeInstaller({
-      locked: () => false,
-      requestRoot: () => calls.push('root'),
-      apply: async () => { calls.push('apply'); return { success: true, message: 'ok' } },
-      restart: () => calls.push('restart'),
-    })
-    expect(await install()).toEqual({ success: true, reason: 'ok' })
-    expect(calls).toEqual(['apply', 'restart'])
+    expect(await mk(calls)('1.1.0')).toEqual({ success: true, reason: 'ok' })
+    expect(calls).toEqual(['apply 1.1.0', 'restart'])
   })
 
   it('unlocked layout: a failed apply does not restart and reports the reason', async () => {
     const calls: string[] = []
-    const install = makeInstaller({
-      locked: () => false,
-      requestRoot: () => calls.push('root'),
-      apply: async () => { calls.push('apply'); return { success: false, message: 'download failed' } },
-      restart: () => calls.push('restart'),
-    })
-    expect(await install()).toEqual({ success: false, reason: 'download failed' })
-    expect(calls).toEqual(['apply'])
+    const r = await mk(calls, { apply: async (v: string) => { calls.push(`apply ${v}`); return { success: false, message: 'download failed' } } })('1.1.0')
+    expect(r).toEqual({ success: false, reason: 'download failed' })
+    expect(calls).toEqual(['apply 1.1.0'])
+  })
+
+  it('unlocked layout: work that started during the install holds the restart (it waits for the next boot)', async () => {
+    const calls: string[] = []
+    const r = await mk(calls, { busy: () => true })('1.1.0')
+    expect(r).toEqual({ success: true, reason: 'ok' })
+    expect(calls).toEqual(['apply 1.1.0'])
   })
 
   it('an unlocked box that cannot restart itself is blocked; a locked one never is', () => {
