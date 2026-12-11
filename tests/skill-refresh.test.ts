@@ -4,11 +4,11 @@
  * installs only: havn-test kept telling its owner that the starting address
  * stays on the machine, after the release that corrected it.
  */
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { recordCurrent } from '../scripts/update-skill-history.js'
+import { recordCurrent, recordVersion } from '../scripts/update-skill-history.js'
 import { applyPlan } from '../src/setup/execute.js'
 import { buildSkillPlan, type Answers } from '../src/setup/plan.js'
 import { saveSetupAnswers } from '../src/setup/saved.js'
@@ -155,6 +155,107 @@ describe('a skill nobody edited', () => {
     const result = refresh(root)
     expect(result.edited).toEqual([])
     expect(result.refreshed).toEqual(expect.arrayContaining(['web-research', 'wordpress']))
+  })
+
+  it.each([
+    ['plain city', { city: 'St. Louis' }],
+    ['city with brackets', { city: 'Victoria (BC)' }],
+    ['no coordinates', { city: 'Washington, D.C.', latitude: '', longitude: '' }],
+  ])('recognises unusual answers setup accepts: %s', (_, place) => {
+    const odd = {
+      ...place,
+      gmailAddress: "o'brien@example.com",
+      keys: { wpSiteUrl: 'bücher.example/?site=1', wpUsername: 'Mary Lee', obsidianVaultPath: '~/not made yet' },
+    }
+    // Version 2 of the weather skill is the first with a home line.
+    const root = install((n) => Math.min(1, n - 1), odd)
+    update(root)
+    expect(refresh(root).edited).toEqual([])
+  })
+
+  it('recognises an install from before setup kept its answers', () => {
+    const root = install(oldest, { ownerBio: '' })
+    rmSync(join(root, 'store', 'setup-answers.json'))
+    update(root)
+    const result = refresh(root)
+    expect(result.edited).toEqual([])
+    expect(result.refreshed).toContain('gmail')
+  })
+
+  it('tries again after the backup itself could not be written', () => {
+    const root = install(oldest)
+    update(root)
+    // A full backup and no journal: what a full disk or a crash leaves there.
+    cpSync(join(root, 'skills', 'proactive'), join(root, 'store', 'skill-backups', 'proactive'), { recursive: true })
+    expect(refresh(root).refreshed).toContain('proactive')
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps the permissions each file had', () => {
+    const root = install(oldest)
+    const path = join(root, 'skills', 'proactive', 'SKILL.md')
+    chmodSync(path, 0o664)
+    update(root)
+    refresh(root)
+    expect(statSync(path).mode & 0o777).toBe(0o664)
+  })
+
+  describe('over several releases', () => {
+    /** Ship made-up versions of one skill, one release at a time. */
+    function shipped(root: string, versions: Array<Record<string, string>>): void {
+      rmSync(join(root, 'templates'), { recursive: true, force: true })
+      const history: SkillHistory = { version: 1, texts: {}, skills: {} }
+      for (const files of versions) recordVersion(history, 'demo', files)
+      for (const [file, text] of Object.entries(versions.at(-1)!)) {
+        const path = join(root, 'templates', 'skills', 'demo', file)
+        mkdirSync(dirname(path), { recursive: true })
+        writeFileSync(path, text)
+      }
+      writeFileSync(join(root, 'templates', 'skill-history.json'), JSON.stringify(history))
+    }
+    function box(): { root: string; dir: string } {
+      const root = mkdtempSync(join(tmpdir(), 'skill-refresh-'))
+      made.push(root)
+      const dir = join(root, 'skills', 'demo')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'SKILL.md'), 'one')
+      return { root, dir }
+    }
+    const v1 = { 'SKILL.md': 'one' }
+    const v2 = { 'SKILL.md': 'one', 'references/a.md': 'a' }
+    const v3 = { 'SKILL.md': 'three', 'references/a.md': 'a' }
+
+    it('a release that only adds a file does not block the next', () => {
+      const { root, dir } = box()
+      shipped(root, [v1, v2])
+      expect(refresh(root).refreshed).toEqual(['demo'])
+      shipped(root, [v1, v2, v3])
+      expect(refresh(root).refreshed).toEqual(['demo'])
+      expect(readFileSync(join(dir, 'SKILL.md'), 'utf-8')).toBe('three')
+    })
+
+    it('one put back stays put back, with files added since still there', () => {
+      const { root, dir } = box()
+      shipped(root, [v1, v3])
+      refresh(root)
+      cpSync(join(root, 'store', 'skill-backups', 'demo'), dir, { recursive: true })
+      shipped(root, [v1, v3, { 'SKILL.md': 'four' }])
+      expect(refresh(root).edited).toEqual(['demo'])
+      expect(readFileSync(join(dir, 'SKILL.md'), 'utf-8')).toBe('one')
+    })
+
+    it('adds nothing through a folder the owner linked, or over a file of theirs', () => {
+      const { root, dir } = box()
+      const elsewhere = `${root}-mine`
+      made.push(elsewhere)
+      mkdirSync(elsewhere)
+      symlinkSync(elsewhere, join(dir, 'references'), 'junction')
+      shipped(root, [v1, v3])
+      expect(refresh(root).edited).toEqual(['demo'])
+      expect(readdirSync(elsewhere)).toEqual([])
+      rmSync(join(dir, 'references'), { recursive: true })
+      writeFileSync(join(dir, 'references'), 'a file')
+      expect(refresh(root)).toMatchObject({ edited: ['demo'], errors: [] })
+    })
   })
 
   it('is recognised when CLAUDE.md no longer says the name setup was given', () => {
@@ -340,6 +441,8 @@ describe('when something is missing', () => {
       const now = readFileSync(manifest, 'utf-8')
       files['manifest.json'] = { before: now, after: `${now} ` }
       writeFileSync(journal, JSON.stringify({ files }))
+      // Written last, so a run that was cut off has none.
+      rmSync(journal.replace('in-progress', 'done'))
       return { root, skill }
     }
 
@@ -361,7 +464,7 @@ describe('when something is missing', () => {
 })
 
 describe('matchTemplate', () => {
-  const ctx = { ownerNames: ['Ann'], ownerBio: '', isFolder: () => false, isThisInstall: (p: string) => p === '/box' }
+  const ctx = { ownerNames: ['Ann'], known: {}, isFolder: () => false, isThisInstall: (p: string) => p === '/box' }
   it('ignores line endings', () => expect(matchTemplate('a\n{{EMAIL_ADDRESS}}\n', 'a\r\nx@y.z\r\n', ctx)).toEqual({ EMAIL_ADDRESS: 'x@y.z' }))
   it('accepts a placeholder that was never filled, or blanked', () => {
     expect(matchTemplate('Hi {{OWNER_NAME}}.', 'Hi {{OWNER_NAME}}.', ctx)).toEqual({})

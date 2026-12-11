@@ -16,12 +16,13 @@
  * leave newer skills behind.
  */
 import { randomBytes } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { logger } from '../logger.js'
 import { PROJECT_ROOT } from '../env.js'
-import { loadSetupAnswers } from '../setup/saved.js'
+import { weatherHome } from '../setup/plan.js'
+import { loadSetupAnswers, type SavedSetup } from '../setup/saved.js'
 import { extractOwnerName } from './sync.js'
 import { fillTemplate, matchTemplate, normalizeEol, type Bindings, type MatchContext } from './template-match.js'
 
@@ -89,13 +90,28 @@ function loadHistory(root: string): SkillHistory | null {
   return parsed
 }
 
+/** What setup was told, for the placeholders it fills. The defaults it offers count too. */
+function knownValues(saved: SavedSetup | null): Record<string, string[]> {
+  const texts = (...values: unknown[]): string[] => values.filter((v): v is string => typeof v === 'string' && v !== '')
+  const home =
+    typeof saved?.city === 'string' ? weatherHome({ city: saved.city, latitude: saved.latitude ?? '', longitude: saved.longitude ?? '' }) : undefined
+  return {
+    OWNER_BIO: texts(saved?.ownerBio),
+    EMAIL_ADDRESS: texts(saved?.gmailAddress, saved?.gmailAddress2, saved?.outlookAddress, saved?.outlookAddress2),
+    WP_SITE_URL: texts(saved?.skillConfig?.wpSiteUrl),
+    WP_USERNAME: texts(saved?.skillConfig?.wpUsername),
+    OBSIDIAN_VAULT_PATH: texts(saved?.skillConfig?.obsidianVaultPath, '~/Documents/Knowledge'),
+    WEATHER_HOME: texts(home),
+  }
+}
+
 function matchContext(root: string, ownerName: string): MatchContext {
   const real = realpathSync(root)
   const saved = loadSetupAnswers(root)
   const savedName = typeof saved?.ownerName === 'string' ? saved.ownerName : ''
   return {
     ownerNames: [...new Set([ownerName, savedName, 'User'])].filter(Boolean),
-    ownerBio: typeof saved?.ownerBio === 'string' ? saved.ownerBio : '',
+    known: knownValues(saved),
     isFolder: (path) =>
       statSync(path.replace(/^~(?=[\\/]|$)/, homedir()), { throwIfNoEntry: false })?.isDirectory() ?? false,
     // A box moved to another folder keeps the old path as a link to the new one.
@@ -107,6 +123,19 @@ function matchContext(root: string, ownerName: string): MatchContext {
       }
     },
   }
+}
+
+/** Whether a new file can go there without crossing a link or a file of the owner's. */
+function isFree(dir: string, file: string): boolean {
+  const parts = file.split('/')
+  let at = dir
+  for (const part of parts.slice(0, -1)) {
+    at = join(at, part)
+    const st = lstatSync(at, { throwIfNoEntry: false })
+    if (!st) return true
+    if (!st.isDirectory()) return false
+  }
+  return !lstatSync(join(dir, file), { throwIfNoEntry: false })
 }
 
 /** A regular file reached without following a link, or undefined. */
@@ -147,7 +176,8 @@ function replaceFile(path: string, text: string, mode?: number): void {
   const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`
   try {
     // wx: create it or fail, never write through something already there.
-    writeFileSync(tmp, text, { flag: 'wx', ...(mode === undefined ? {} : { mode: mode & 0o777 }) })
+    writeFileSync(tmp, text, { flag: 'wx' })
+    if (mode !== undefined) chmodSync(tmp, mode & 0o777)
     renameSync(tmp, path)
   } finally {
     rmSync(tmp, { force: true })
@@ -162,6 +192,8 @@ interface Journal {
 
 const backupDir = (root: string, id: string): string => resolve(root, 'store', 'skill-backups', id)
 const journalPath = (root: string, id: string): string => resolve(root, 'store', 'skill-backups', `${id}.in-progress.json`)
+/** The journal of the last refresh that finished. */
+const donePath = (root: string, id: string): string => resolve(root, 'store', 'skill-backups', `${id}.done.json`)
 
 /** Put a skill back as the journal found it, and forget the attempt. */
 function undo(root: string, id: string, journal: Journal): void {
@@ -171,7 +203,6 @@ function undo(root: string, id: string, journal: Journal): void {
     if (before === null) rmSync(path, { force: true })
     else if (readOwn(dir, file) !== before) replaceFile(path, before, statSync(path, { throwIfNoEntry: false })?.mode)
   }
-  // The backup goes too: it marks a version the owner chose to go back to.
   rmSync(backupDir(root, id), { recursive: true, force: true })
   rmSync(journalPath(root, id), { force: true })
 }
@@ -198,13 +229,21 @@ function recover(root: string, id: string): void {
   else rmSync(path, { force: true })
 }
 
-/** True when the skill is, word for word, the copy we last replaced: the owner put it back. */
+/**
+ * True when the owner put back what the last finished refresh replaced: every
+ * file it changed reads as before. Files it only added do not count, since
+ * copying the backup over does not remove them.
+ */
 function wasPutBack(root: string, id: string): boolean {
-  const backup = backupDir(root, id)
-  if (!existsSync(backup)) return false
-  const files = listSkillFiles(backup)
+  let done: Journal
+  try {
+    done = JSON.parse(readFileSync(donePath(root, id), 'utf-8')) as Journal
+  } catch {
+    return false
+  }
+  const replaced = Object.entries(done.files).filter(([, { before }]) => before !== null)
   const dir = resolve(root, 'skills', id)
-  return files.length > 0 && files.every((f) => readOwn(dir, f) === readFileSync(join(backup, f), 'utf-8'))
+  return replaced.length > 0 && replaced.every(([file, { before }]) => readOwn(dir, file) === before)
 }
 
 function refreshOne(
@@ -237,7 +276,7 @@ function refreshOne(
     const next = new Map<string, string>()
     for (const [file, text] of shipped) {
       // A file we are adding, where the owner already has one of their own.
-      if (!(file in version) && lstatSync(join(dir, file), { throwIfNoEntry: false })) return 'edited'
+      if (!(file in version) && !isFree(dir, file)) return 'edited'
       // Forward slashes: they work on Windows too, and these land in JSON.
       const filled = fillTemplate(text, { ...values, OWNER_NAME: ownerName, PROJECT_PATH: root.replace(/\\/g, '/') })
       if (filled === null) return 'needSetup'
@@ -251,6 +290,7 @@ function refreshOne(
       if (before === null || after === null || normalizeEol(before) !== normalizeEol(after)) journal.files[file] = { before, after }
     }
     const backup = backupDir(root, id)
+    rmSync(donePath(root, id), { force: true })
     rmSync(backup, { recursive: true, force: true })
     for (const file of Object.keys(version)) replaceFile(join(backup, file), readOwn(dir, file) ?? '', statSync(join(dir, file)).mode)
     replaceFile(journalPath(root, id), JSON.stringify(journal))
@@ -264,7 +304,7 @@ function refreshOne(
       undo(root, id, journal)
       throw err
     }
-    rmSync(journalPath(root, id), { force: true })
+    renameSync(journalPath(root, id), donePath(root, id))
     return 'refreshed'
   }
   return 'edited'

@@ -186,11 +186,11 @@ async function main(): Promise<void> {
     try {
       const refresh = refreshUneditedSkills()
       if (refresh.refreshed.length > 0) {
-        // `/skill disable` lives in memory only; a reload must not undo one
-        // sent in the last few minutes.
-        const off = getSkills().filter((s) => !s.manifest.enabled).map((s) => s.manifest.id)
+        // `/skill enable` and `disable` live in memory only; a reload must
+        // not undo one sent in the last few minutes.
+        const switches = getSkills().map((s) => [s.manifest.id, s.manifest.enabled] as const)
         reloadSkills()
-        for (const id of off) setSkillEnabled(id, false)
+        for (const [id, enabled] of switches) setSkillEnabled(id, enabled)
       }
       if (refresh.errors.length > 0) logger.warn({ errors: refresh.errors }, 'Some skills could not be updated')
     } catch (err) {
