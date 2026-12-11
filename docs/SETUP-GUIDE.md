@@ -432,6 +432,12 @@ Example `manifest.json`:
 }
 ```
 
+### What an update does to your skills
+
+A skill that came with the assistant and that you never changed gets the newer version the first time the assistant starts after an update. Your name, accounts and folders are kept in it. Change anything in a skill, even one word, and it is yours: updates leave the whole skill as it is. Skills you made yourself are never touched.
+
+The copy that was replaced is kept in `store/skill-backups/<skill>/`. To go back to it, copy it over and change something in it, or the next start brings it up to date again.
+
 ## Step 5: Configure Your Assistant
 
 1. Copy the templates:

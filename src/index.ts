@@ -23,6 +23,7 @@ import { stopChrome, isCdpAvailable } from './browser.js'
 import { runBestEffortCleanup, withTimeout } from './infra/cleanup.js'
 import { createAdapter, detectPlatform } from './platform/index.js'
 import { syncAlwaysOnSkills } from './skills/sync.js'
+import { refreshUneditedSkills } from './skills/refresh.js'
 import { reloadSkills } from './skills/index.js'
 import { interviewGreeting, markInterviewOffered, shouldOfferInterview } from './onboarding/interview-offer.js'
 import { markWelcomeGreeted, shouldGreetWelcome, welcomeGreeting } from './onboarding/welcome.js'
@@ -177,6 +178,15 @@ async function main(): Promise<void> {
     }
   } catch (err) {
     logger.warn({ err }, 'Always-on skill sync at boot failed; continuing')
+  }
+
+  // Skills nobody edited follow the release; edited ones stay the owner's.
+  try {
+    const refresh = refreshUneditedSkills()
+    if (refresh.refreshed.length > 0) reloadSkills()
+    if (refresh.errors.length > 0) logger.warn({ errors: refresh.errors }, 'Some skills could not be updated')
+  } catch (err) {
+    logger.warn({ err }, 'Updating unedited skills at boot failed; continuing')
   }
 
   // Create platform adapter

@@ -26,6 +26,7 @@
     "guard-replay": "node dist/scripts/guard-replay.js",
     "status": "tsx scripts/status.ts",
     "schedule": "node dist/src/schedule-cli.js",
+    "skill-history": "tsx scripts/update-skill-history.ts",
     "seed-jobs": "tsx src/seed-jobs.ts",
     "dream": "node dist/src/dreaming/index.js",
     "dream:dev": "tsx src/dreaming/index.ts",
