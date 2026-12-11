@@ -47,6 +47,9 @@ describe('decideAutoInstall', () => {
   it('refuses with no quiet hours set', () => {
     expect(refusal({ quiet: null })).toContain('no quiet hours')
   })
+  it('reads identical start and end as no quiet hours', () => {
+    expect(refusal({ quiet: { start: '22:00', end: '22:00' } })).toContain('no quiet hours')
+  })
   it('refuses a quiet window under 2 hours', () => {
     expect(refusal({ quiet: { start: '02:30', end: '03:30' } })).toContain('quiet window shorter than 2 hours')
   })

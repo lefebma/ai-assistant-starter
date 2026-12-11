@@ -57,7 +57,7 @@ export function decideAutoInstall(i: AutoInstallInput): AutoInstallDecision {
   const no = (reason: string): AutoInstallDecision => ({ install: false, reason })
   if (!i.enabled) return no('auto-update is off')
   if (!i.updateAvailable || !i.latestVersion) return no('no update available')
-  if (!i.quiet) return no('no quiet hours set')
+  if (!i.quiet || quietWindowHours(i.quiet) === 0) return no('no quiet hours set')
   if (!inQuietHours(new Date(i.now), i.timeZone, i.quiet.start, i.quiet.end)) return no('not in quiet hours')
   if (quietWindowHours(i.quiet) < MIN_WINDOW_HOURS) return no(`quiet window shorter than ${MIN_WINDOW_HOURS} hours`)
   if (i.busy) return no('busy with a turn or task')
