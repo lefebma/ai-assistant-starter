@@ -169,6 +169,11 @@ export function hasQueued(conversationId: string): boolean {
 }
 
 /** Any waiting message in any conversation of the chat. */
+/** A message waits in any chat's queue. */
+export function hasAnyQueued(): boolean {
+  return !!db().prepare("SELECT 1 FROM web_queue WHERE state = 'queued' LIMIT 1").get()
+}
+
 export function hasQueuedForChat(chatId: string): boolean {
   return !!db().prepare("SELECT 1 FROM web_queue WHERE chat_id = ? AND state = 'queued' LIMIT 1").get(chatId)
 }

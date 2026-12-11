@@ -14,16 +14,30 @@ import { inQuietHours } from '../email-alerts/rules.js'
 import { decideAutoInstall, MAX_FAILURES, type AutoInstallDecision } from './auto.js'
 import { getAutoUpdate, getAttempt, getFailure, recordAttempt } from './auto-state.js'
 import { isManualRelease } from './changelog.js'
+import { settleFailure } from './morning.js'
+
+/** What an in-process install reported. Root installs report through the status file instead. */
+export interface InstallOutcome {
+  success: boolean
+  reason?: string
+}
 
 export interface AutoUpdateDeps {
   check: () => Promise<{ currentVersion: string; latestVersion: string | null; updateAvailable: boolean }>
-  release: () => Promise<{ publishedAt: number | null }>
+  /** The latest GitHub release: its tag and when it was published. */
+  release: () => Promise<{ tag: string; publishedAt: number | null }>
   changelog: (version: string) => Promise<string | null>
-  /** A turn, a scheduled run or a web turn is in flight. */
+  /** Any turn, queued web message, scheduled run or voice call, in any chat. */
   busy: () => boolean
   restartPending: () => boolean
-  /** Ask for the install. The process is expected to be restarted by it. */
-  requestInstall: () => void
+  /** Why this box cannot install by itself (see installBlockedReason), or null. */
+  installBlocked?: () => string | null
+  /**
+   * Ask for the install. On success the process is restarted by it. An
+   * in-process install says how it went; a root request returns nothing and
+   * reports through root's status file.
+   */
+  requestInstall: () => void | InstallOutcome | Promise<void | InstallOutcome>
   now?: () => number
   timeZone?: () => string
   quiet?: () => QuietHours | null
@@ -63,20 +77,26 @@ async function passOnce(deps: AutoUpdateDeps): Promise<AutoInstallDecision> {
   const quiet = (deps.quiet ?? getQuietHours)()
   const timeZone = (deps.timeZone ?? installTimezone)()
   if (!quiet || !inQuietHours(new Date(now), timeZone, quiet.start, quiet.end)) return no('not in quiet hours')
+  const blocked = deps.installBlocked?.() ?? null
+  if (blocked) return no(blocked)
 
   let decision: AutoInstallDecision
   let status: Awaited<ReturnType<AutoUpdateDeps['check']>>
+  let release: { tag: string; publishedAt: number | null } | null = null
   try {
     status = await deps.check()
-    const release = status.updateAvailable && status.latestVersion ? await deps.release() : { publishedAt: null }
-    const section = status.updateAvailable && status.latestVersion ? await deps.changelog(status.latestVersion).catch(() => null) : null
+    const offered = status.updateAvailable && status.latestVersion ? status.latestVersion : null
+    release = offered ? await deps.release() : null
+    // Unreadable notes are null, not "not manual": the gate refuses on null.
+    const section = offered ? await deps.changelog(offered).catch(() => null) : null
     decision = decideAutoInstall({
       enabled,
       currentVersion: status.currentVersion,
       latestVersion: status.latestVersion,
       updateAvailable: status.updateAvailable,
-      publishedAt: release.publishedAt,
-      manual: isManualRelease(section),
+      publishedAt: release?.publishedAt ?? null,
+      manual: section === null ? null : isManualRelease(section),
+      releaseMatches: !!offered && !!release && sameVersion(release.tag, offered),
       now,
       timeZone,
       quiet,
@@ -93,16 +113,69 @@ async function passOnce(deps: AutoUpdateDeps): Promise<AutoInstallDecision> {
     logger.debug({ reason: decision.reason }, 'Auto-update: not installing')
     return decision
   }
-  // Written first: the install restarts this process.
-  recordAttempt({ at: now, from: status.currentVersion, to: decision.version })
-  logger.info({ from: status.currentVersion, to: decision.version }, 'Auto-update: installing')
+  // Root installs whatever is latest when it runs, so look again right before
+  // asking: a release that landed while deciding has not soaked.
   try {
-    deps.requestInstall()
+    const again = await deps.check()
+    const releaseAgain = await deps.release()
+    if (again.latestVersion !== decision.version || !sameVersion(releaseAgain.tag, decision.version) || releaseAgain.publishedAt !== release?.publishedAt) {
+      logger.info({ decided: decision.version, now: again.latestVersion }, 'Auto-update: the latest release changed, not installing')
+      return no('the latest release changed while deciding')
+    }
+  } catch (err) {
+    logger.debug({ err }, 'Auto-update: re-check failed')
+    return no('could not check for an update')
+  }
+  // Written first: the install restarts this process.
+  const attempt = { at: now, from: status.currentVersion, to: decision.version }
+  recordAttempt(attempt)
+  logger.info({ from: status.currentVersion, to: decision.version }, 'Auto-update: installing')
+  let outcome: void | InstallOutcome
+  try {
+    outcome = await deps.requestInstall()
   } catch (err) {
     logger.warn({ err }, 'Auto-update: could not request the install')
+    settleFailure(attempt, 'the install could not be started', now)
     return no('could not request the install')
   }
+  if (outcome && !outcome.success) {
+    logger.warn({ reason: outcome.reason }, 'Auto-update: install failed')
+    settleFailure(attempt, outcome.reason ?? '', now)
+    return no('install failed')
+  }
   return decision
+}
+
+const sameVersion = (tag: string, version: string): boolean => tag.replace(/^v/, '') === version.replace(/^v/, '')
+
+/**
+ * An unlocked box installs in this process and only runs the new code after a
+ * restart. Without a supervisor to bring it back, an install would leave old
+ * code running over new files, so it does not install by itself at all.
+ */
+export function installBlockedReason(p: { locked: boolean; canSelfRestart: boolean }): string | null {
+  return !p.locked && !p.canSelfRestart ? 'cannot restart itself after an update' : null
+}
+
+export interface InstallerDeps {
+  locked: () => boolean
+  requestRoot: () => void
+  apply: () => Promise<{ success: boolean; message: string }>
+  /** Restart through the normal shutdown path, as /update apply does. */
+  restart: () => void
+}
+
+/** The install request: root on the locked layout, otherwise /update apply's in-process path plus its restart. */
+export function makeInstaller(d: InstallerDeps): () => Promise<void | InstallOutcome> {
+  return async () => {
+    if (d.locked()) {
+      d.requestRoot()
+      return
+    }
+    const r = await d.apply()
+    if (r.success) d.restart()
+    return { success: r.success, reason: r.message }
+  }
 }
 
 let timer: ReturnType<typeof setInterval> | undefined

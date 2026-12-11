@@ -904,8 +904,12 @@ function trackWebTurn(key: string, chatId: string): () => void {
   }
 }
 
-/** A web turn of this chat is running or waiting. Web turns have their own lane, so isChatBusy misses them. */
-export function webTurnBusy(chatId: string): boolean {
+/**
+ * A web turn of this chat (or, with no chat, of any chat) is running or
+ * waiting. Web turns have their own lane, so isChatBusy misses them.
+ */
+export function webTurnBusy(chatId?: string): boolean {
+  if (chatId === undefined) return webTurnChats.size > 0
   return [...webTurnChats.values()].some((e) => e.chatId === chatId)
 }
 

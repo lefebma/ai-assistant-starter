@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { extractChangelogSection } from '../src/update/changelog.js'
+import { extractChangelogSection, isManualRelease } from '../src/update/changelog.js'
 
 const CHANGELOG = `# Changelog
 
@@ -48,5 +48,18 @@ describe('extractChangelogSection', () => {
   it('handles CRLF line endings', () => {
     const out = extractChangelogSection(CHANGELOG.replace(/\n/g, '\r\n'), '1.22.0')
     expect(out).toContain('reply context')
+  })
+})
+
+describe('isManualRelease with list markers and emphasis (final review fix 5)', () => {
+  it('matches a bulleted, bold marker', () => {
+    expect(isManualRelease('## 1.2.0\n\n- **Manual update:** run the installer.')).toBe(true)
+  })
+  it('matches underscore emphasis and a star bullet', () => {
+    expect(isManualRelease('## 1.2.0\n\n__Manual update__ needed.')).toBe(true)
+    expect(isManualRelease('## 1.2.0\n\n* _manual update_ needed.')).toBe(true)
+  })
+  it('still ignores a mid-sentence mention', () => {
+    expect(isManualRelease('## 1.2.0\n\n- No manual update needed this time.')).toBe(false)
   })
 })

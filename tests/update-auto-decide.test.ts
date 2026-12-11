@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { decideAutoInstall, quietWindowHours, type AutoInstallInput } from '../src/update/auto.js'
+import { decideAutoInstall, quietWindowHours, AUTO_INSTALL_REASONS, type AutoInstallInput } from '../src/update/auto.js'
 
 const H = 3600_000
 // 03:00 in Toronto (EST, UTC-5) on 2026-12-10
@@ -13,6 +13,7 @@ function input(over: Partial<AutoInstallInput> = {}): AutoInstallInput {
     updateAvailable: true,
     publishedAt: NOW - 72 * H,
     manual: false,
+    releaseMatches: true,
     now: NOW,
     timeZone: 'America/Toronto',
     quiet: { start: '22:00', end: '07:00' },
@@ -68,6 +69,36 @@ describe('decideAutoInstall', () => {
   })
   it('refuses a release marked manual', () => {
     expect(refusal({ manual: true })).toContain('manual update')
+  })
+  it('refuses when the release notes could not be read (manual marker unknown)', () => {
+    expect(refusal({ manual: null })).toBe('could not read release notes')
+  })
+  it('refuses when the GitHub release does not match the offered version', () => {
+    expect(refusal({ releaseMatches: false })).toBe('latest release does not match the offered version')
+  })
+  it('refuses with under 60 minutes of quiet hours left', () => {
+    // 06:01 Toronto, quiet hours end at 07:00
+    expect(refusal({ now: Date.UTC(2026, 11, 10, 11, 1, 0) })).toBe('less than 60 minutes of quiet hours left')
+    // 06:00 exactly: an hour is left
+    expect(decideAutoInstall(input({ now: Date.UTC(2026, 11, 10, 11, 0, 0) })).install).toBe(true)
+  })
+  it('lists every refusal reason in a fixed order', () => {
+    expect(AUTO_INSTALL_REASONS).toEqual([
+      'auto-update is off',
+      'no update available',
+      'no quiet hours set',
+      'not in quiet hours',
+      'quiet window shorter than 2 hours',
+      'less than 60 minutes of quiet hours left',
+      'busy with a turn or task',
+      'restart pending',
+      'latest release does not match the offered version',
+      'release too new (under 48 hours old)',
+      'could not read release notes',
+      'release is marked as a manual update',
+      'tried recently',
+      'failed twice, leaving it for the owner',
+    ])
   })
   it('refuses within 20 hours of the last attempt', () => {
     expect(refusal({ lastAttemptAt: NOW - 19 * H })).toContain('tried recently')

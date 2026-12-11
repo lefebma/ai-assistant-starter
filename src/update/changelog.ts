@@ -30,10 +30,14 @@ function finish(section: string[]): string | null {
   return `${section[0].trim()}\n\n${body}`
 }
 
-/** True when a line of the section, ignoring case and surrounding `**`, starts with "manual update". */
+/**
+ * True when a line of the section starts with "manual update", ignoring case,
+ * a leading list marker and emphasis (`- **Manual update:**`, `__Manual update__`).
+ * A mention mid-sentence does not count.
+ */
 export function isManualRelease(section: string | null): boolean {
   if (!section) return false
-  return section.split(/\r?\n/).some((line) => /^manual update/i.test(line.trim().replace(/^\*+/, '').trim()))
+  return section.split(/\r?\n/).some((line) => /^manual update/i.test(line.replace(/^[\s\-*_]+/, '')))
 }
 
 /** Top-level `-` or `*` bullets of a section, trimmed, emphasis kept, at most `max`. */

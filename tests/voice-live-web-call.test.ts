@@ -114,6 +114,16 @@ describe('createLiveSession for a web call', () => {
     expect(live.liveStatus().active).toBe(0)
   })
 
+  it('anyLiveVoiceActive is true while a call is open and false once it ends (final review fix 4)', async () => {
+    expect(live.anyLiveVoiceActive()).toBe(false)
+    const result = (await live.createLiveSession('v=0 offer', undefined, '4242')) as { session: { id: string } }
+    expect(live.anyLiveVoiceActive()).toBe(true)
+    FakeSocket.all[0]!.emit('open', {})
+    live.endLiveSession(result.session.id, '4242')
+    FakeSocket.all[0]!.event({ type: 'session.closed' })
+    expect(live.anyLiveVoiceActive()).toBe(false)
+  })
+
   it('a dropped sideband still ends the call and runs the hook', async () => {
     const ended: unknown[] = []
     await live.createLiveSession('v=0 offer', undefined, '4242', undefined, { onEnded: (c) => ended.push(c) })

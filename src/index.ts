@@ -9,7 +9,7 @@ import { initDatabase } from './db.js'
 import { runDecaySweep } from './memory.js'
 import { cleanupOldUploads } from './media.js'
 import { abortAllRuns, createBot } from './bot.js'
-import { anyScheduledRunning, initScheduler, stopScheduler } from './scheduler.js'
+import { initScheduler, stopScheduler } from './scheduler.js'
 import { AiPausedError, managedEngine, managedKeyName } from './ai-limit.js'
 import { startAiRecovery } from './ai-recovery.js'
 import { reconcileManagedKey } from './managed-ai-cli.js'
@@ -56,12 +56,12 @@ import { getAgentRuntime } from './runtime/index.js'
 import { PROJECT_ROOT } from './env.js'
 import { onLockedLayout } from './hosted/layout.js'
 import { readRootUpdateStatus, requestRootUpdate, watchRootUpdate } from './update/root-request.js'
-import { autoWillInstall, initAutoUpdate, stopAutoUpdate } from './update/auto-service.js'
+import { autoWillInstall, initAutoUpdate, installBlockedReason, makeInstaller, stopAutoUpdate } from './update/auto-service.js'
+import { autoUpdateBusy } from './update/busy.js'
 import { initMorningMessage, queueMorningMessage, stopMorningMessage, versionsBetween } from './update/morning.js'
-import { hasQueuedForChat } from './web/queue.js'
 import { isManualRelease } from './update/changelog.js'
-import { clearRestartNotice, pendingRestartNotice, restartNoticeMessage, shutdownExitCode } from './infra/restart.js'
-import { RESTART_EXIT_CODE } from './service/supervisor.js'
+import { clearRestartNotice, pendingRestartNotice, requestRestart, restartNoticeMessage, shutdownExitCode } from './infra/restart.js'
+import { RESTART_EXIT_CODE, canSelfRestart } from './service/supervisor.js'
 import { logger } from './logger.js'
 import { markShuttingDown } from './shutdown-state.js'
 import { installEpipeGuard } from './infra/epipe-guard.js'
@@ -427,17 +427,26 @@ async function main(): Promise<void> {
     // switch in General settings is on; every rule lives in update/auto.ts.
     initAutoUpdate({
       check: () => checkForUpdate(false),
-      release: async () => ({ publishedAt: (await latestReleaseInfo()).publishedAt }),
+      release: () => latestReleaseInfo(),
       changelog: getChangelog,
-      // The starter keeps no durable outbox, so unsent output is not a thing
-      // to wait for; turns and scheduled runs (role obligations included) are.
-      busy: () => isChatBusy(PRIMARY_CHAT_ID) || webTurnBusy(PRIMARY_CHAT_ID) || hasQueuedForChat(PRIMARY_CHAT_ID) || anyScheduledRunning(),
+      // Any chat, not just this one: a restart ends every turn, queued web
+      // message, scheduled run (role obligations included) and voice call.
+      // The starter keeps no durable outbox, so there is no unsent output to wait for.
+      busy: () => autoUpdateBusy(),
       restartPending: () => restartPending(),
-      // Locked layout: root installs. Otherwise the same in-process path as /update apply.
-      requestInstall: () => {
-        if (onLockedLayout()) requestRootUpdate(STORE_DIR)
-        else void applyUpdate().catch((err) => logger.warn({ err }, 'Auto-update: install failed'))
-      },
+      installBlocked: () => installBlockedReason({ locked: onLockedLayout(), canSelfRestart: canSelfRestart() }),
+      // Locked layout: root installs. Otherwise /update apply's in-process path,
+      // including its restart, so the new code actually runs.
+      requestInstall: makeInstaller({
+        locked: () => onLockedLayout(),
+        requestRoot: () => requestRootUpdate(STORE_DIR),
+        apply: () => applyUpdate(),
+        restart: () => {
+          requestRestart()
+          logger.info('Auto-update: restarting to activate the update')
+          process.kill(process.pid, 'SIGTERM')
+        },
+      }),
     })
     // What the overnight install did, said once after quiet hours end.
     void queueMorningMessage({ status: () => readRootUpdateStatus(), runningVersion: getCurrentVersion() })

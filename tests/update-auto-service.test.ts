@@ -9,9 +9,9 @@ vi.hoisted(() => {
 })
 
 import { initDatabase, setAppState } from '../src/db.js'
-import { setAutoUpdate, getAttempt, recordFailure, clearFailure } from '../src/update/auto-state.js'
+import { setAutoUpdate, getAttempt, recordFailure, clearFailure, getFailure, getPendingMorning, clearPendingMorning } from '../src/update/auto-state.js'
 import { addItem, hasQueuedForChat } from '../src/web/queue.js'
-import { runAutoUpdateOnce, autoWillInstall, initAutoUpdate, stopAutoUpdate, AUTO_CHECK_INTERVAL_MS, type AutoUpdateDeps } from '../src/update/auto-service.js'
+import { runAutoUpdateOnce, autoWillInstall, initAutoUpdate, stopAutoUpdate, AUTO_CHECK_INTERVAL_MS, makeInstaller, installBlockedReason, type AutoUpdateDeps } from '../src/update/auto-service.js'
 import { decideNotice, type NoticeInput } from '../src/update/notice.js'
 
 const NOW = Date.parse('2026-12-10T07:00:00Z') // 02:00 Toronto
@@ -20,7 +20,7 @@ const PUBLISHED = NOW - 72 * 3600_000
 function deps(over: Partial<AutoUpdateDeps> = {}, calls: string[] = []): AutoUpdateDeps {
   return {
     check: async () => ({ currentVersion: '1.0.0', latestVersion: '1.1.0', updateAvailable: true }),
-    release: async () => ({ publishedAt: PUBLISHED }),
+    release: async () => ({ tag: 'v1.1.0', publishedAt: PUBLISHED }),
     changelog: async () => '## 1.1.0\n\nNice.',
     busy: () => false,
     restartPending: () => false,
@@ -37,6 +37,7 @@ describe('runAutoUpdateOnce', () => {
   beforeEach(() => {
     setAutoUpdate(true)
     clearFailure()
+    clearPendingMorning()
     setAppState('general.autoUpdateAttempt', 'null')
   })
 
@@ -63,7 +64,7 @@ describe('runAutoUpdateOnce', () => {
     ['busy', () => {}, { busy: () => true }],
     ['restart pending', () => {}, { restartPending: () => true }],
     ['no update', () => {}, { check: async () => ({ currentVersion: '1.1.0', latestVersion: '1.1.0', updateAvailable: false }) }],
-    ['too new', () => {}, { release: async () => ({ publishedAt: NOW - 3600_000 }) }],
+    ['too new', () => {}, { release: async () => ({ tag: 'v1.1.0', publishedAt: NOW - 3600_000 }) }],
     ['manual release', () => {}, { changelog: async () => '## 1.1.0\n\nManual update: run the installer.' }],
     ['outside quiet hours', () => {}, { now: () => Date.parse('2026-12-10T17:00:00Z') }],
     ['no quiet hours', () => {}, { quiet: () => null }],
@@ -84,10 +85,12 @@ describe('runAutoUpdateOnce', () => {
     expect(calls).toEqual([])
   })
 
-  it('still reports no install (attempt kept, so the retry gap applies) when the request throws', async () => {
+  it('counts a request that throws as a failure: attempt kept and handled, failed message queued', async () => {
     const r = await runAutoUpdateOnce(deps({ requestInstall: () => { throw new Error('disk') } }))
     expect(r.install).toBe(false)
-    expect(getAttempt()).toEqual({ at: NOW, from: '1.0.0', to: '1.1.0' })
+    expect(getAttempt()).toEqual({ at: NOW, from: '1.0.0', to: '1.1.0', handled: true })
+    expect(getFailure()).toEqual({ version: '1.1.0', count: 1, at: NOW })
+    expect(getPendingMorning()).toMatchObject({ version: '1.1.0', failed: expect.any(String) })
   })
 
   it('never rejects and never installs when a store or settings read throws', async () => {
@@ -167,5 +170,127 @@ describe('queued web messages count as busy', () => {
     addItem({ conversationId: 'c1', chatId: 'chat-q', clientId: 'x', text: 'hi', attachments: [], pastes: [], state: 'queued' })
     expect(hasQueuedForChat('chat-q')).toBe(true)
     expect(hasQueuedForChat('other')).toBe(false)
+  })
+})
+
+describe('install path safety (final review fixes 1, 5, 6)', () => {
+  beforeAll(() => initDatabase())
+  beforeEach(() => {
+    setAutoUpdate(true)
+    clearFailure()
+    clearPendingMorning()
+    setAppState('general.autoUpdateAttempt', 'null')
+  })
+
+  it('an install that reports failure is counted, queued for the morning and marked handled', async () => {
+    const r = await runAutoUpdateOnce(deps({ requestInstall: async () => ({ success: false, reason: 'npm ci failed' }) }))
+    expect(r.install).toBe(false)
+    expect(getFailure()).toEqual({ version: '1.1.0', count: 1, at: NOW })
+    expect(getPendingMorning()).toEqual({ version: '1.1.0', from: '1.0.0', at: NOW, failed: 'npm ci failed' })
+    expect(getAttempt()).toEqual({ at: NOW, from: '1.0.0', to: '1.1.0', handled: true })
+  })
+
+  it('an install that succeeds leaves the attempt for the boot to classify', async () => {
+    const r = await runAutoUpdateOnce(deps({ requestInstall: async () => ({ success: true }) }))
+    expect(r).toEqual({ install: true, version: '1.1.0' })
+    expect(getFailure()).toBeNull()
+    expect(getAttempt()).toEqual({ at: NOW, from: '1.0.0', to: '1.1.0' })
+  })
+
+  it('never installs, and never touches anything, when the box cannot install by itself', async () => {
+    const calls: string[] = []
+    let checked = false
+    const r = await runAutoUpdateOnce(deps({
+      installBlocked: () => 'cannot restart itself after an update',
+      check: async () => { checked = true; return { currentVersion: '1.0.0', latestVersion: '1.1.0', updateAvailable: true } },
+    }, calls))
+    expect(r).toEqual({ install: false, reason: 'cannot restart itself after an update' })
+    expect(calls).toEqual([])
+    expect(checked).toBe(false)
+    expect(getAttempt()).toBeNull()
+  })
+
+  it('refuses when the release notes cannot be read', async () => {
+    const calls: string[] = []
+    const r = await runAutoUpdateOnce(deps({ changelog: async () => null }, calls))
+    expect(r).toEqual({ install: false, reason: 'could not read release notes' })
+    expect(calls).toEqual([])
+    const r2 = await runAutoUpdateOnce(deps({ changelog: async () => { throw new Error('offline') } }, calls))
+    expect(r2).toEqual({ install: false, reason: 'could not read release notes' })
+    expect(calls).toEqual([])
+  })
+
+  it('refuses when the latest GitHub release is not the offered version (unreleased main)', async () => {
+    const calls: string[] = []
+    const r = await runAutoUpdateOnce(deps({ release: async () => ({ tag: 'v1.0.5', publishedAt: PUBLISHED }) }, calls))
+    expect(r).toEqual({ install: false, reason: 'latest release does not match the offered version' })
+    expect(calls).toEqual([])
+  })
+
+  it('refuses when a newer release lands between the decision and the install', async () => {
+    const calls: string[] = []
+    let n = 0
+    const r = await runAutoUpdateOnce(deps({
+      check: async () => (++n === 1
+        ? { currentVersion: '1.0.0', latestVersion: '1.1.0', updateAvailable: true }
+        : { currentVersion: '1.0.0', latestVersion: '1.2.0', updateAvailable: true }),
+    }, calls))
+    expect(r).toEqual({ install: false, reason: 'the latest release changed while deciding' })
+    expect(calls).toEqual([])
+    expect(getAttempt()).toBeNull()
+  })
+
+  it('refuses when the release publish time changes between the decision and the install', async () => {
+    const calls: string[] = []
+    let n = 0
+    const r = await runAutoUpdateOnce(deps({
+      release: async () => ({ tag: 'v1.1.0', publishedAt: ++n === 1 ? PUBLISHED : PUBLISHED + 1000 }),
+    }, calls))
+    expect(r).toEqual({ install: false, reason: 'the latest release changed while deciding' })
+    expect(calls).toEqual([])
+  })
+})
+
+describe('makeInstaller and installBlockedReason (final review fix 1)', () => {
+  it('locked layout: asks root and nothing else', async () => {
+    const calls: string[] = []
+    const install = makeInstaller({
+      locked: () => true,
+      requestRoot: () => calls.push('root'),
+      apply: async () => { calls.push('apply'); return { success: true, message: '' } },
+      restart: () => calls.push('restart'),
+    })
+    expect(await install()).toBeUndefined()
+    expect(calls).toEqual(['root'])
+  })
+
+  it('unlocked layout: applies in process and restarts on success', async () => {
+    const calls: string[] = []
+    const install = makeInstaller({
+      locked: () => false,
+      requestRoot: () => calls.push('root'),
+      apply: async () => { calls.push('apply'); return { success: true, message: 'ok' } },
+      restart: () => calls.push('restart'),
+    })
+    expect(await install()).toEqual({ success: true, reason: 'ok' })
+    expect(calls).toEqual(['apply', 'restart'])
+  })
+
+  it('unlocked layout: a failed apply does not restart and reports the reason', async () => {
+    const calls: string[] = []
+    const install = makeInstaller({
+      locked: () => false,
+      requestRoot: () => calls.push('root'),
+      apply: async () => { calls.push('apply'); return { success: false, message: 'download failed' } },
+      restart: () => calls.push('restart'),
+    })
+    expect(await install()).toEqual({ success: false, reason: 'download failed' })
+    expect(calls).toEqual(['apply'])
+  })
+
+  it('an unlocked box that cannot restart itself is blocked; a locked one never is', () => {
+    expect(installBlockedReason({ locked: false, canSelfRestart: false })).toBe('cannot restart itself after an update')
+    expect(installBlockedReason({ locked: false, canSelfRestart: true })).toBeNull()
+    expect(installBlockedReason({ locked: true, canSelfRestart: false })).toBeNull()
   })
 })

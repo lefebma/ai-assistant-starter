@@ -27,6 +27,17 @@ import {
   type AutoUpdateAttempt,
 } from './auto-state.js'
 
+/**
+ * An automatic install that did not go through: counted once, told once in
+ * the morning, and the attempt kept (so the retry gap still applies) but
+ * marked handled so nothing counts it again.
+ */
+export function settleFailure(attempt: AutoUpdateAttempt, reason: string, now: number): void {
+  recordFailure(attempt.to, now)
+  setPendingMorning({ version: attempt.to, from: attempt.from, at: now, failed: reason })
+  recordAttempt({ ...attempt, handled: true })
+}
+
 export type BootOutcome =
   | { kind: 'none' }
   | { kind: 'updated'; version: string; from: string }
@@ -96,12 +107,8 @@ export async function queueMorningMessage(deps: QueueMorningDeps): Promise<void>
       clearFailure()
       setPendingMorning({ version: outcome.version, from: outcome.from, at: now })
       clearAttempt()
-    } else if (outcome.kind === 'failed') {
-      recordFailure(outcome.version, now)
-      setPendingMorning({ version: outcome.version, from: attempt?.from ?? '', at: now, failed: outcome.reason ?? '' })
-      // Kept, so the retry throttle (auto-service) still sees it, but marked so
-      // a later boot does not count the same failure again.
-      if (attempt) recordAttempt({ ...attempt, handled: true })
+    } else if (outcome.kind === 'failed' && attempt) {
+      settleFailure(attempt, outcome.reason ?? '', now)
     }
   } catch (err) {
     logger.warn({ err }, 'Morning message: could not classify the boot')
