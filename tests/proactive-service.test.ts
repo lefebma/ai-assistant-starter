@@ -617,7 +617,7 @@ describe('travel messages (card #260)', () => {
     expect(await ctl.runControl(['buffer', '90'], c)).toBe('Give the buffer in minutes, from 0 to 60.')
     expect(await ctl.runControl(['mode', 'transit'], c)).toBe('Travel times are now worked out for transit.')
     expect(await ctl.runControl(['mode', 'boat'], c)).toBe('Travel can be by drive, transit or walk.')
-    expect(await ctl.runControl(['from', '200', 'Bay', 'St,', 'Toronto'], c)).toContain('Starting address saved: 200 Bay St, Toronto.')
+    expect(await ctl.runControl(['from', '200', 'Bay', 'St,', 'Toronto'], c)).toContain('Starting address saved: 200 Bay St, Toronto. It is saved on this assistant. To work out travel times, it is sent to Google Maps.')
     expect(st.getSettings().travel).toMatchObject({ bufferMinutes: 20, mode: 'transit', origin: '200 Bay St, Toronto' })
     expect(await ctl.runControl(['status'], c)).toContain('about 20 minutes before you need to leave, with travel times for transit from 200 Bay St, Toronto.')
     expect(await ctl.runControl(['from', 'off'], c)).toContain('Starting address cleared.')

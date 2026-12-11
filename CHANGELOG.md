@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.102.1 - 2026-12-10
+
+- **Fixed: the starting address for travel messages no longer claims to stay on the assistant.** Working out a travel time sends it to Google Maps, through Havn's maps service on a hosted assistant. The chat reply, the web settings hint and the assistant's own instructions now say it is saved on the assistant, and sent to Google Maps to work out travel times. What is sent has not changed.
+
 ## 1.102.0 - 2026-12-10
 
 - **Changed: the project list now shows the most recently used project first.** General stays on top, then the project whose chat was active most recently. Settings > Appearance has a "Project order" setting to turn it off (on by default, remembered per browser), with a short explanation under it.

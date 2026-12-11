@@ -75,8 +75,8 @@ The same settings are in the web app, under Settings, Proactive messages.
   owner's call. Do not change these settings unless they asked.
 - Turning a kind on replies with which calendars and mailboxes it reads.
   Pass that on; it is how the owner knows what they agreed to.
-- The starting address is personal. It stays on this assistant and is only
-  sent to the maps source to work out a travel time. Never repeat it to
+- The starting address is personal. It is saved on this assistant and sent to
+  Google Maps only to work out a travel time. Never repeat it to
   anyone but the owner.
 - Briefings, travel messages and timing warnings are read-only. Never reply
   to, send, accept, decline, move or change anything because of one. If the owner asks to act on a briefing, do it as a

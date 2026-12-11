@@ -3623,7 +3623,7 @@ function renderProactive(v) {
     $('pro-mode').value = t.mode
     $('pro-origin').value = t.origin
     $('pro-maps-hint').textContent = t.mapsReady
-      ? 'The trip starts at your previous meeting when you come straight from one, else at this address. It stays on this assistant.'
+      ? 'The trip starts at your previous meeting when you come straight from one, else at this address. It is saved on this assistant. To work out travel times, it is sent to Google Maps.'
       : 'Travel times are not set up on this assistant, so travel messages give the place only.'
   }
   show(document.querySelector('.pro-timing'), Boolean(v.timing))
