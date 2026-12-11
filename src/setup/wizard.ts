@@ -322,46 +322,6 @@ export function liveNodeNote(nodeVersion: string): string {
   )
 }
 
-/** The optional-skill questions, asked only when the owner opts in. */
-async function askOptionalSkills(p: Prompter, skills: Answers['skills'], keys: Answers['keys'], managedAi = false): Promise<void> {
-  p.say('Web research (Perplexity): three-tier research with citations. Key: https://www.perplexity.ai/settings/api')
-  skills.webResearch = await p.yesNo('Enable web-research skill?')
-  if (skills.webResearch) keys.perplexity = await p.ask('Perplexity API key (leave blank to fill in later)', '')
-
-  p.say('Apollo.io: company/person lookups and sequence reports. Key: https://app.apollo.io/#/settings/integrations/api')
-  skills.apollo = await p.yesNo('Enable Apollo skill?')
-  if (skills.apollo) keys.apollo = await p.ask('Apollo API key (leave blank to fill in later)', '')
-
-  // Wordsmith is always on — it writes directly using the configured LLM,
-  // no separate API key needed. The skill template is copied unconditionally
-  // by buildPlanActions.
-
-  p.say('Anti-library: structured wiki in an Obsidian vault.')
-  skills.antilibrary = await p.yesNo('Enable Anti-library skill?')
-  if (skills.antilibrary) keys.obsidianVaultPath = await p.ask('Obsidian vault path (full path)', '~/Documents/Knowledge')
-
-  p.say('Notion: read/search/create pages and databases. Token: https://www.notion.so/profile/integrations')
-  skills.notion = await p.yesNo('Enable Notion skill?')
-  if (skills.notion) keys.notion = await p.ask('Notion integration token (leave blank to fill in later)', '')
-
-  p.say('Kanban Zone: board state and card CRUD via the public API.')
-  skills.kanbanzone = await p.yesNo('Enable Kanban Zone skill?')
-  if (skills.kanbanzone) {
-    keys.kanbanzone = await p.ask('Kanban Zone API key (leave blank to fill in later)', '')
-    keys.kzBoardId = await p.ask('Default board ID (optional)', '')
-  }
-
-  if (!managedAi) await askVoice(p, keys)
-
-  p.say('WordPress (drafts-only): reads content, drafts posts, never publishes.')
-  skills.wordpress = await p.yesNo('Enable WordPress skill?')
-  if (skills.wordpress) {
-    keys.wpSiteUrl = await p.ask('WordPress site URL (no trailing slash)', 'https://example.com')
-    keys.wpUsername = await p.ask('WordPress username')
-    keys.wpAppPassword = await p.ask('Application Password (leave blank to fill in later)', '')
-  }
-}
-
 export async function runWizard(
   p: Prompter,
   projectPath: string,
@@ -418,16 +378,17 @@ export async function runWizard(
     wordpress: false,
   }
 
-  const skillsQuestion = saved
-    ? 'Change optional skills?'
-    : 'Set up optional skills now (web research, Apollo, Anti-library, Notion, Kanban Zone, voice, WordPress)?'
-  if (await p.yesNo(skillsQuestion)) {
-    await askOptionalSkills(p, skills, keys, managed)
-  } else if (saved) {
-    // The skills stay on with their non-secret config (site URL, vault path).
-    // Their keys are already on disk from the last run and are not asked again.
+  // Setup asks about no optional skill: which ones an owner needs is worked out
+  // with them afterwards, then added (docs/SETUP-GUIDE.md, "Skills added later").
+  if (saved) {
+    // Ones an earlier setup turned on stay on with their non-secret config (site
+    // URL, vault path). Their keys are already on disk and are not asked again.
     Object.assign(skills, saved.skills)
     Object.assign(keys, answersFromSaved(saved, projectPath).keys)
+  } else if (!managed && !opts.legacyInstall) {
+    // Not on an older install: its .env is never rewritten, so a key given here
+    // would go nowhere.
+    await askVoice(p, keys)
   }
 
   // After the tools it would limit, before the closing steps.

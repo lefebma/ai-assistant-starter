@@ -28,13 +28,13 @@ Ships with these skills. The always-on ones need no key and no decision at setup
 | **browse** | Reads live web pages with the bundled browser: pages that need JavaScript, pages behind a click, screenshots | Nothing (always on) |
 | **gmail** | Read inbox, search, calendar via `gog` CLI | Gmail address (up to 2 accounts) |
 | **outlook** | Microsoft 365 / Outlook.com mail and calendar via Microsoft Graph: inbox, search, read, drafts and reply drafts, today and date ranges, create events. Sends only an existing draft, only with the owner's approval | A one-time Microsoft sign-in per mailbox (up to 2 accounts); setup prints the command |
-| **web-research** | Three-tier Perplexity research with citations | Perplexity API key |
-| **apollo** | Apollo.io lookups + sequence reports | Apollo API key |
+| **web-research** | Three-tier Perplexity research with citations. Added after setup | Perplexity API key |
+| **apollo** | Apollo.io lookups + sequence reports. Added after setup | Apollo API key |
 | **wordsmith** | Drafts prose in a focused writing call on your configured provider | Nothing (always on) |
-| **antilibrary** | LLM-maintained Obsidian knowledge base | Obsidian vault path |
-| **notion** | Read/search/create pages and databases | Notion integration token |
-| **kanbanzone** | Generic Kanban Zone board CLI | Kanban Zone API key |
-| **wordpress** | Drafts-only WP REST helper (no publish) | Site URL + Application Password |
+| **antilibrary** | LLM-maintained Obsidian knowledge base. Added after setup | Obsidian vault path |
+| **notion** | Read/search/create pages and databases. Added after setup | Notion integration token |
+| **kanbanzone** | Generic Kanban Zone board CLI. Added after setup | Kanban Zone API key |
+| **wordpress** | Drafts-only WP REST helper (no publish). Added after setup | Site URL + Application Password |
 | **slack** | Posts and reads in your Slack workspace as the assistant's own bot (its own name, not yours). Optional, installed by hand | A Slack app and its bot token, see `templates/skills/slack/SKILL.md` |
 
 Adding more is one folder away — see [Adding Skills](#adding-skills).
@@ -84,7 +84,7 @@ npm install
 npm run setup
 ```
 
-The setup wizard asks for your messaging platform, then AI access, then two optional questions that default to no (email and optional skills), then your bot credentials, walking you through Telegram bot creation, and optionally installs a background service. Your name, the assistant's name, tone and city are asked in your first chat, and the time zone and weather location come from your city. Prefer a browser? `npm run setup:web` asks only for your Telegram bot and AI access, then the assistant asks the rest in your first chat.
+The setup wizard asks for your messaging platform, then AI access, then three questions that default to no (email, voice, and whether to restrict websites), then your bot credentials, walking you through Telegram bot creation, and optionally installs a background service. Your name, the assistant's name, tone and city are asked in your first chat, and the time zone and weather location come from your city. Prefer a browser? `npm run setup:web` asks only for your Telegram bot and AI access, then the assistant asks the rest in your first chat.
 
 ### Step 4: Create your Telegram bot
 
