@@ -7,7 +7,8 @@
  *   2. On bot startup — catches clients who upgraded from a version that didn't
  *      install always-on skills automatically. Idempotent.
  *
- * Only installs skills that are MISSING. Never overwrites a user-customized skill.
+ * Only installs skills that are MISSING. Bringing installed ones up to date, when
+ * nobody edited them, is refresh.ts.
  */
 
 import { readFileSync, writeFileSync, mkdirSync, existsSync, cpSync, readdirSync, statSync } from 'node:fs'

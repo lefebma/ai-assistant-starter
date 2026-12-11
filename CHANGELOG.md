@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.103.0 - 2026-12-10
+
+- **Changed: updates now bring improved skills to assistants that already have them.** Until now an update only added skills that were missing, so a correction to one we ship reached new installs only (the starting-address wording in 1.102.1, for example). A few minutes after it starts, the assistant now compares each installed skill with every version we have shipped. One that was never edited gets the current version, with its name, accounts and paths kept. One with any change in it, including being switched off in its manifest, is left exactly as it is, and so are skills and files you added yourself. The replaced copy is kept in `store/skill-backups/`.
+  - To keep the older version of a skill, copy it back from `store/skill-backups/`. It then stays.
+  - When it cannot be sure, it leaves the skill alone. That includes a weather skill from before 1.41 (the new one needs an answer the old one never held, so run setup again), and skills that still carry a name or description of you that you have since changed.
+  - After changing anything in `templates/skills/`, run `npm run skill-history`; a test fails until you do.
+
 ## 1.102.1 - 2026-12-10
 
 - **Fixed: the starting address for travel messages no longer claims to stay on the assistant.** Working out a travel time sends it to Google Maps, through Havn's maps service on a hosted assistant. The chat reply, the web settings hint and the assistant's own instructions now say it is saved on the assistant, and sent to Google Maps to work out travel times. What is sent has not changed.
