@@ -13,7 +13,7 @@ import { logger } from '../logger.js'
 import { installTimezone } from '../env.js'
 import { getQuietHours, quietUntil } from '../proactive/settings.js'
 import type { QuietHours } from '../proactive/settings.js'
-import { userFacingBullets } from './changelog.js'
+import { compareVersions as cmp, userFacingBullets } from './changelog.js'
 import { safeReason, type RootUpdateStatus } from './root-request.js'
 import {
   clearAttempt,
@@ -102,27 +102,8 @@ export function renderMorning(p: { version: string; bullets: string[]; failed?: 
   return `${head}${list}\n\n${FOOTER}`
 }
 
-const VERSION_HEADING = /^## v?(\d+)\.(\d+)\.(\d+)\s*(?:-\s+\S+)?\s*$/
-const parts = (v: string): number[] => v.replace(/^v/, '').split('.').map((n) => Number(n))
-function cmp(a: string, b: string): number {
-  const x = parts(a)
-  const y = parts(b)
-  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0)
-  return 0
-}
-
-/** Release headings in CHANGELOG text with from < v <= to, newest first. Falls back to the target alone. */
-export function versionsBetween(changelogText: string, from: string, to: string): string[] {
-  const found: string[] = []
-  for (const line of changelogText.split(/\r?\n/)) {
-    const m = VERSION_HEADING.exec(line)
-    if (!m) continue
-    const v = `${m[1]}.${m[2]}.${m[3]}`
-    if (cmp(v, from) > 0 && cmp(v, to) <= 0) found.push(v)
-  }
-  if (!found.includes(to)) found.push(to)
-  return found.sort((a, b) => cmp(b, a))
-}
+// The version list and comparison live in changelog.ts, shared with the manual-update gate.
+export { versionsBetween } from './changelog.js'
 
 export interface QueueMorningDeps {
   status: () => RootUpdateStatus | null

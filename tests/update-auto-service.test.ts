@@ -21,7 +21,7 @@ function deps(over: Partial<AutoUpdateDeps> = {}, calls: string[] = []): AutoUpd
   return {
     check: async () => ({ currentVersion: '1.0.0', latestVersion: '1.1.0', updateAvailable: true }),
     release: async () => ({ tag: 'v1.1.0', publishedAt: PUBLISHED }),
-    changelog: async () => '## 1.1.0\n\nNice.',
+    changelogText: async () => '## 1.1.0\n\nNice.',
     busy: () => false,
     restartPending: () => false,
     requestInstall: () => { calls.push('install') },
@@ -65,7 +65,7 @@ describe('runAutoUpdateOnce', () => {
     ['restart pending', () => {}, { restartPending: () => true }],
     ['no update', () => {}, { check: async () => ({ currentVersion: '1.1.0', latestVersion: '1.1.0', updateAvailable: false }) }],
     ['too new', () => {}, { release: async () => ({ tag: 'v1.1.0', publishedAt: NOW - 3600_000 }) }],
-    ['manual release', () => {}, { changelog: async () => '## 1.1.0\n\nManual update: run the installer.' }],
+    ['manual release', () => {}, { changelogText: async () => '## 1.1.0\n\nManual update: run the installer.' }],
     ['outside quiet hours', () => {}, { now: () => Date.parse('2026-12-10T17:00:00Z') }],
     ['no quiet hours', () => {}, { quiet: () => null }],
     ['failed twice', () => { recordFailure('1.1.0', NOW - 1); recordFailure('1.1.0', NOW) }, {}],
@@ -239,10 +239,10 @@ describe('install path safety (final review fixes 1, 5, 6)', () => {
 
   it('refuses when the release notes cannot be read', async () => {
     const calls: string[] = []
-    const r = await runAutoUpdateOnce(deps({ changelog: async () => null }, calls))
+    const r = await runAutoUpdateOnce(deps({ changelogText: async () => null }, calls))
     expect(r).toEqual({ install: false, reason: 'could not read release notes' })
     expect(calls).toEqual([])
-    const r2 = await runAutoUpdateOnce(deps({ changelog: async () => { throw new Error('offline') } }, calls))
+    const r2 = await runAutoUpdateOnce(deps({ changelogText: async () => { throw new Error('offline') } }, calls))
     expect(r2).toEqual({ install: false, reason: 'could not read release notes' })
     expect(calls).toEqual([])
   })
@@ -383,5 +383,30 @@ describe('a held restart is retried on the next quiet pass', () => {
     setAppState('general.autoUpdateAttempt', JSON.stringify({ at: NOW - 1800_000, from: '1.0.0', to: '1.1.0' }))
     await runAutoUpdateOnce(deps(base, calls))
     expect(calls).toEqual([])
+  })
+})
+
+describe('every skipped release is checked for a manual-update marker', () => {
+  beforeAll(() => initDatabase())
+  beforeEach(() => {
+    setAutoUpdate(true)
+    clearFailure()
+    clearPendingMorning()
+    setAppState('general.autoUpdateAttempt', 'null')
+  })
+  const LOG = '# Changelog\n\n## 1.1.0 - 2026-12-01\n\n- Nice.\n\n## 1.0.5 - 2026-11-20\n\n- **Manual update:** moves the store.\n\n## 1.0.0\n\n- Old.\n'
+
+  it('refuses when a release between the current and the latest is manual', async () => {
+    const calls: string[] = []
+    const asked: string[] = []
+    const r = await runAutoUpdateOnce(deps({ changelogText: async (v) => { asked.push(v); return LOG } }, calls))
+    expect(r).toEqual({ install: false, reason: 'release is marked as a manual update' })
+    expect(asked).toEqual(['1.1.0'])
+    expect(calls).toEqual([])
+  })
+
+  it('installs when no release in the span is manual', async () => {
+    const r = await runAutoUpdateOnce(deps({ changelogText: async () => LOG.replace('**Manual update:** moves the store.', 'Smaller.') }))
+    expect(r).toEqual({ install: true, version: '1.1.0' })
   })
 })

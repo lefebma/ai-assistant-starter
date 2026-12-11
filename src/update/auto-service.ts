@@ -13,7 +13,7 @@ import type { QuietHours } from '../proactive/settings.js'
 import { inQuietHours } from '../email-alerts/rules.js'
 import { decideAutoInstall, MAX_FAILURES, MIN_WINDOW_HOURS, SOAK_MS, quietWindowHours, type AutoInstallDecision } from './auto.js'
 import { getAutoUpdate, getAttempt, getFailure, recordAttempt } from './auto-state.js'
-import { isManualRelease } from './changelog.js'
+import { manualInSpan } from './changelog.js'
 import { getCurrentVersion } from '../updater.js'
 import { settleFailure, settleRootFailure } from './morning.js'
 import type { RootUpdateStatus } from './root-request.js'
@@ -30,7 +30,8 @@ export interface AutoUpdateDeps {
   check: () => Promise<{ currentVersion: string; latestVersion: string | null; updateAvailable: boolean }>
   /** The latest GitHub release: its tag and when it was published. */
   release: () => Promise<{ tag: string; publishedAt: number | null }>
-  changelog: (version: string) => Promise<string | null>
+  /** The whole CHANGELOG.md at the latest release's tag; null when it cannot be read. */
+  changelogText: (version: string) => Promise<string | null>
   /** Any turn, queued web message, scheduled run or voice call, in any chat. */
   busy: () => boolean
   restartPending: () => boolean
@@ -131,15 +132,16 @@ async function passOnce(deps: AutoUpdateDeps): Promise<AutoInstallDecision> {
     status = await deps.check()
     const offered = status.updateAvailable && status.latestVersion ? status.latestVersion : null
     release = offered ? await deps.release() : null
+    // Every release the install skips over is checked, not only the target.
     // Unreadable notes are null, not "not manual": the gate refuses on null.
-    const section = offered ? await deps.changelog(offered).catch(() => null) : null
+    const notes = offered ? await deps.changelogText(offered).catch(() => null) : null
     decision = decideAutoInstall({
       enabled,
       currentVersion: status.currentVersion,
       latestVersion: status.latestVersion,
       updateAvailable: status.updateAvailable,
       publishedAt: release?.publishedAt ?? null,
-      manual: section === null ? null : isManualRelease(section),
+      manual: offered ? manualInSpan(notes, status.currentVersion, offered) : null,
       releaseMatches: !!offered && !!release && sameVersion(release.tag, offered),
       now,
       timeZone,

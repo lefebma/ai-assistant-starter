@@ -16,7 +16,7 @@ import { reconcileManagedKey } from './managed-ai-cli.js'
 import { getSecret } from './vault/index.js'
 import { sendTextWithFiles } from './outbound-delivery.js'
 import { initUpdateNotice, stopUpdateNotice } from './update/notice-service.js'
-import { applyUpdate, checkForUpdate, getChangelog, latestReleaseInfo, getCurrentVersion, restartPending, syncReplyConventions } from './updater.js'
+import { applyUpdate, checkForUpdate, getChangelog, getChangelogText, latestReleaseInfo, getCurrentVersion, restartPending, syncReplyConventions } from './updater.js'
 import { startHttpServer, stopHttpServer } from './http-server.js'
 import { pruneVoiceTranscripts } from './voice-history.js'
 import { stopChrome, isCdpAvailable } from './browser.js'
@@ -58,8 +58,8 @@ import { onLockedLayout } from './hosted/layout.js'
 import { readRootUpdateStatus, requestRootUpdate, watchRootUpdate } from './update/root-request.js'
 import { autoWillInstall, initAutoUpdate, installBlockedReason, makeInstaller, stopAutoUpdate } from './update/auto-service.js'
 import { autoUpdateBusy } from './update/busy.js'
-import { initMorningMessage, queueMorningMessage, stopMorningMessage, versionsBetween } from './update/morning.js'
-import { isManualRelease } from './update/changelog.js'
+import { initMorningMessage, queueMorningMessage, stopMorningMessage } from './update/morning.js'
+import { manualInSpan, versionsBetween } from './update/changelog.js'
 import { clearRestartNotice, pendingRestartNotice, requestRestart, restartNoticeMessage, shutdownExitCode } from './infra/restart.js'
 import { RESTART_EXIT_CODE, canSelfRestart } from './service/supervisor.js'
 import { logger } from './logger.js'
@@ -419,12 +419,13 @@ async function main(): Promise<void> {
       changelog: getChangelog,
       restartPending: () => restartPending(),
       autoWillInstall: async (version) => {
-        const notes = await getChangelog(version).catch(() => null)
+        // Every release between this box and the offered one, not only the target.
+        const notes = await getChangelogText(version).catch(() => null)
         // Only the release that carries this version's tag says how old it is.
         const rel = await latestReleaseInfo().catch(() => null)
         return autoWillInstall({
           version,
-          manual: notes === null ? null : isManualRelease(notes),
+          manual: manualInSpan(notes, getCurrentVersion(), version),
           publishedAt: rel && rel.tag.replace(/^v/, '') === version ? rel.publishedAt : null,
           blocked: installBlockedReason({ locked: onLockedLayout(), canSelfRestart: canSelfRestart() }) !== null,
         })
@@ -443,7 +444,7 @@ async function main(): Promise<void> {
     initAutoUpdate({
       check: () => checkForUpdate(false),
       release: () => latestReleaseInfo(),
-      changelog: getChangelog,
+      changelogText: (version) => getChangelogText(version),
       // Any chat, not just this one: a restart ends every turn, queued web
       // message, scheduled run (role obligations included) and voice call.
       // The starter keeps no durable outbox, so there is no unsent output to wait for.

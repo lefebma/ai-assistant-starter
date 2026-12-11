@@ -676,6 +676,23 @@ async function applySourceUpdate(
  * the GitHub release body for the tag. Null when neither has anything, which
  * the caller must treat as "no notes", not as a blank to fill.
  */
+/**
+ * The whole CHANGELOG.md at a release's tag, for the manual-update gate, which
+ * reads every release in the span from it. Null on any failure: no release-body
+ * fallback here, since a body is not where the marker is kept.
+ */
+export async function getChangelogText(version: string, deps: Pick<ReleaseSourceDeps, 'fetch'> = {}): Promise<string | null> {
+  const f = deps.fetch ?? fetch
+  const v = version.replace(/^v/, '')
+  if (!RELEASE_TAG.test(`v${v}`)) return null
+  try {
+    const resp = await f(`${GITHUB_RAW}/v${v}/CHANGELOG.md`, { headers: githubHeaders() })
+    return resp.ok ? await resp.text() : null
+  } catch {
+    return null
+  }
+}
+
 export async function getChangelog(version: string, deps: ReleaseSourceDeps = {}): Promise<string | null> {
   const f = deps.fetch ?? fetch
   const v = version.replace(/^v/, '')
