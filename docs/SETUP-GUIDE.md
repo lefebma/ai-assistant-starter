@@ -424,12 +424,14 @@ Setup does not ask about these. Decide with the owner which ones help, then add 
 
 | Skill | Other placeholders | Key file |
 |-------|--------------------|----------|
-| `web-research` | `{{OWNER_BIO}}`: a line about the owner | `~/.perplexity-api-key` |
+| `web-research` | `{{OWNER_BIO}}`: exactly the `ownerBio` in `store/setup-answers.json`, or nothing. Any other text counts as your own edit, so updates would leave the skill as it is | `~/.perplexity-api-key` |
 | `apollo` | | `~/.apollo-api-key` |
 | `antilibrary` | `{{OBSIDIAN_VAULT_PATH}}`: the vault's folder | None |
 | `notion` | | `~/.config/notion/api_key` |
 | `kanbanzone` | | `~/.config/kanbanzone/config.json`, as `{"api_key": "...", "default_board_id": "..."}` (the board is optional) |
 | `wordpress` | `{{WP_SITE_URL}}` (no trailing slash), `{{WP_USERNAME}}` | `~/.config/wordpress/app_password` |
+
+Running setup again leaves a skill added this way alone. It does drop it from the "Installed skills" line in `CLAUDE.md`, which changes nothing: the assistant finds its skills in `skills/`.
 
 ### Creating Custom Skills
 ```
@@ -454,7 +456,7 @@ Example `manifest.json`:
 
 A skill that came with the assistant and that you never changed gets the newer version a few minutes after the assistant starts on the update. Your name, accounts and folders are kept in it. Change anything in a skill, even one word, and it is yours: updates leave the whole skill as it is. Skills you made yourself are never touched.
 
-When the assistant cannot tell, it leaves the skill alone. That happens, for example, with a skill that still carries a name or description of you that you have since changed, and with a weather skill from before 1.41. Running setup again brings those up to date, but it replaces every skill that came with the assistant, the ones you edited too, so copy those somewhere first.
+When the assistant cannot tell, it leaves the skill alone. That happens, for example, with a skill that still carries a name or description of you that you have since changed, and with a weather skill from before 1.41. Running setup again brings those up to date, but it replaces every skill setup installed, the ones you edited too, so copy those somewhere first.
 
 The copy that was replaced is kept in `store/skill-backups/<skill>/`. To go back to it, copy its files over the ones in `skills/<skill>/`. The assistant sees you did that and keeps it.
 

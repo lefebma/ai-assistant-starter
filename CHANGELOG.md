@@ -2,7 +2,7 @@
 
 ## 1.105.0 - 2026-12-11
 
-- **Changed: setup no longer asks about optional skills.** Web research, Apollo, Anti-library, Notion, Kanban Zone and WordPress are still included, but `npm run setup` does not offer them: which ones help is worked out with each owner after setup. "Skills added later" in the setup guide says how to add one. The voice question stays, and is now asked on its own on a first setup. Running setup again keeps the optional skills an earlier setup turned on.
+- **Changed: setup no longer asks about optional skills.** Web research, Apollo, Anti-library, Notion, Kanban Zone and WordPress are still included, but `npm run setup` does not offer them: which ones help is worked out with each owner after setup. "Skills added later" in the setup guide says how to add one. The voice question stays, and is now asked on its own on a first setup. Running setup again leaves optional skills that are already installed in place.
 
 ## 1.104.0 - 2026-12-10
 
