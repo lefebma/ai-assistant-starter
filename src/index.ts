@@ -418,7 +418,17 @@ async function main(): Promise<void> {
       check: () => checkForUpdate(false),
       changelog: getChangelog,
       restartPending: () => restartPending(),
-      autoWillInstall: async (version) => autoWillInstall(version, isManualRelease(await getChangelog(version))),
+      autoWillInstall: async (version) => {
+        const notes = await getChangelog(version).catch(() => null)
+        // Only the release that carries this version's tag says how old it is.
+        const rel = await latestReleaseInfo().catch(() => null)
+        return autoWillInstall({
+          version,
+          manual: notes === null ? null : isManualRelease(notes),
+          publishedAt: rel && rel.tag.replace(/^v/, '') === version ? rel.publishedAt : null,
+          blocked: installBlockedReason({ locked: onLockedLayout(), canSelfRestart: canSelfRestart() }) !== null,
+        })
+      },
       notify: async (text) => {
         await adapter.sendMessage(PRIMARY_CHAT_ID, adapter.formatText(text))
       },

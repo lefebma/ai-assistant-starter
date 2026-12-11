@@ -131,29 +131,50 @@ describe('autoWillInstall (notice suppression gate)', () => {
     setAutoUpdate(true)
     clearFailure()
   })
+  const QUIET = { start: '22:00', end: '07:00' }
+  const will = (over: Partial<Parameters<typeof autoWillInstall>[0]> = {}) =>
+    autoWillInstall({ version: '1.1.0', manual: false, publishedAt: PUBLISHED, now: NOW, quiet: QUIET, ...over })
 
   it('is true while the switch is on, the release is not manual and failures are under the limit', () => {
-    expect(autoWillInstall('1.1.0', false)).toBe(true)
+    expect(will()).toBe(true)
     recordFailure('1.1.0', NOW)
-    expect(autoWillInstall('1.1.0', false)).toBe(true)
+    expect(will()).toBe(true)
   })
 
   it('is false when off, manual, or after two failures of that version', () => {
     setAutoUpdate(false)
-    expect(autoWillInstall('1.1.0', false)).toBe(false)
+    expect(will()).toBe(false)
     setAutoUpdate(true)
-    expect(autoWillInstall('1.1.0', true)).toBe(false)
+    expect(will({ manual: true })).toBe(false)
     recordFailure('1.1.0', NOW)
     recordFailure('1.1.0', NOW)
-    expect(autoWillInstall('1.1.0', false)).toBe(false)
-    expect(autoWillInstall('1.2.0', false)).toBe(true)
+    expect(will()).toBe(false)
+    expect(will({ version: '1.2.0' })).toBe(true)
+  })
+
+  it('is false with no quiet hours, or quiet hours too short to install in (final review fix 3)', () => {
+    expect(will({ quiet: null })).toBe(false)
+    expect(will({ quiet: { start: '02:00', end: '03:00' } })).toBe(false)
+    expect(will({ quiet: { start: '01:00', end: '03:00' } })).toBe(true)
+  })
+
+  it('is false once the release has sat 72 hours past its soak without installing (final review fix 3)', () => {
+    const soakEnd = NOW - 48 * 3600_000
+    expect(will({ publishedAt: soakEnd - 72 * 3600_000 })).toBe(true)
+    expect(will({ publishedAt: soakEnd - 72 * 3600_000 - 1 })).toBe(false)
+  })
+
+  it('is false when the box cannot install it: unknown age, unreadable notes, or blocked', () => {
+    expect(will({ publishedAt: null })).toBe(false)
+    expect(will({ manual: null })).toBe(false)
+    expect(will({ blocked: true })).toBe(false)
   })
 })
 
 describe('decideNotice with autoWillInstall', () => {
   const BASE: NoticeInput = {
     currentVersion: '1.0.0', latestVersion: '1.1.0', updateAvailable: true,
-    localHour: 10, restartPending: false, state: { announced: '' }, autoWillInstall: false,
+    inQuietHours: false, restartPending: false, state: { announced: '' }, autoWillInstall: false,
   }
   it('stays quiet while auto-update will install it', () => {
     expect(decideNotice({ ...BASE, autoWillInstall: true })).toEqual({ announce: false, reason: 'auto-update will install it' })

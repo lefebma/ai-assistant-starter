@@ -11,7 +11,7 @@ import { installTimezone } from '../env.js'
 import { getQuietHours } from '../proactive/settings.js'
 import type { QuietHours } from '../proactive/settings.js'
 import { inQuietHours } from '../email-alerts/rules.js'
-import { decideAutoInstall, MAX_FAILURES, type AutoInstallDecision } from './auto.js'
+import { decideAutoInstall, MAX_FAILURES, MIN_WINDOW_HOURS, SOAK_MS, quietWindowHours, type AutoInstallDecision } from './auto.js'
 import { getAutoUpdate, getAttempt, getFailure, recordAttempt } from './auto-state.js'
 import { isManualRelease } from './changelog.js'
 import { settleFailure, settleRootFailure } from './morning.js'
@@ -49,16 +49,38 @@ export interface AutoUpdateDeps {
 /** Half-hourly: the window is hours long and the check is one small request. */
 export const AUTO_CHECK_INTERVAL_MS = 30 * 60_000
 
+/** After the soak, how long a release may wait for an overnight install before the notice speaks again. */
+export const NOTICE_GRACE_MS = 72 * 3600_000
+
+export interface WillInstallInput {
+  version: string
+  /** The manual marker; null when the notes could not be read (then it will not install). */
+  manual: boolean | null
+  /** When the GitHub release with this version's tag was published; null when unknown. */
+  publishedAt: number | null
+  now?: number
+  quiet?: QuietHours | null
+  /** The box cannot install by itself (see installBlockedReason). */
+  blocked?: boolean
+}
+
 /**
  * Whether auto-update is going to install this version by itself, which is
  * the only time the "a new version is out" notice should stay quiet. Looks at
- * the switch, the manual marker and the failure count; not the clock or load,
- * since those pass by themselves.
+ * the switch, the quiet window's length, the manual marker, the failure count
+ * and the release's age; not the clock or load, since those pass by
+ * themselves. A release that has waited 72 hours past its soak without
+ * installing is one the box is evidently not getting to, so the owner hears
+ * about it.
  */
-export function autoWillInstall(latestVersion: string, manual: boolean): boolean {
-  if (!getAutoUpdate() || manual) return false
+export function autoWillInstall(i: WillInstallInput): boolean {
+  if (!getAutoUpdate() || i.manual !== false || i.blocked) return false
+  const quiet = i.quiet === undefined ? getQuietHours() : i.quiet
+  if (quietWindowHours(quiet) < MIN_WINDOW_HOURS) return false
+  if (i.publishedAt === null) return false
+  if ((i.now ?? Date.now()) - i.publishedAt > SOAK_MS + NOTICE_GRACE_MS) return false
   const failure = getFailure()
-  return !(failure && failure.version === latestVersion && failure.count >= MAX_FAILURES)
+  return !(failure && failure.version === i.version && failure.count >= MAX_FAILURES)
 }
 
 export async function runAutoUpdateOnce(deps: AutoUpdateDeps): Promise<AutoInstallDecision> {

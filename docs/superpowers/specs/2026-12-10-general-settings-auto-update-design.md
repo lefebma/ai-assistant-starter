@@ -81,3 +81,8 @@ Unit tests for the install decision (every refusal reason), the message-once rul
 ## Decided by Marc (2026-12-10)
 
 Which releases a box may install by itself: **soak plus manual flag**. A box only installs a release whose GitHub `published_at` is at least 48 hours old, and never one whose changelog section carries a `manual update` marker (data migration, layout change); for those the existing "run /update apply" notice still fires. The switch is off by default and shown on every box; no existing box is changed by this work. Both rules are checks inside the install decision function, each with its own refusal reason, and the release process doc gains a line on when to add the marker.
+
+## Follow-ups and notes (final review, 2026-12-10)
+
+- **Time zone precedence on unlocked boxes.** The store (`app_state`, key `timezone`) is the one source of truth on every layout. On an unlocked box, after the first time zone change made in General settings or through the profile, the stored zone beats a `TIMEZONE` later edited by hand in `.env`. The profile path still keeps the `.env` line in step; General does not write `.env`. To move the zone, change it in General settings.
+- **Parked (not fixed in this release):** quiet-window length is measured on the wall clock, so a DST spring-forward night is an hour shorter than it looks; a corrupt auto-update state JSON reads as absent (fails open on the retry gap and failure count); a `* * *` rule line in a changelog section can read as a bullet; time zone validation accepts `Intl` aliases such as `EST`.

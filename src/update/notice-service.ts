@@ -9,10 +9,10 @@
  */
 import { logger } from '../logger.js'
 import { installTimezone } from '../env.js'
+import { getQuietHours, quietUntil, type QuietHours } from '../proactive/settings.js'
 import {
   decideNotice,
   loadNoticeState,
-  localHour,
   renderNotice,
   saveNoticeState,
   type NoticeState,
@@ -29,6 +29,8 @@ export interface UpdateNoticeDeps {
   notify: (text: string) => Promise<void>
   now?: () => Date
   timeZone?: () => string
+  /** The owner's quiet hours (the one setting); null for none. */
+  quiet?: () => QuietHours | null
   loadState?: () => NoticeState
   saveState?: (state: NoticeState) => void
 }
@@ -70,7 +72,7 @@ export async function runUpdateNoticeOnce(deps: UpdateNoticeDeps): Promise<boole
     currentVersion: status.currentVersion,
     latestVersion: status.latestVersion,
     updateAvailable: status.updateAvailable,
-    localHour: localHour(now, (deps.timeZone ?? installTimezone)()),
+    inQuietHours: quietUntil(now.getTime(), (deps.timeZone ?? installTimezone)(), (deps.quiet ?? getQuietHours)()) !== null,
     restartPending: deps.restartPending(),
     state,
     autoWillInstall: auto,
