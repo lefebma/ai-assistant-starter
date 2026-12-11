@@ -5,27 +5,27 @@ import { applyStoredTimezone } from '../src/hosted/timezone.js'
 describe('applyStoredTimezone', () => {
   afterEach(() => setTimezoneOverride(null))
 
-  it('locked with a stored value sets the override', () => {
+  it('a stored value sets the override', () => {
     const getState = vi.fn(() => 'Europe/Paris')
     applyStoredTimezone({ getState })
     expect(getState).toHaveBeenCalledWith('timezone')
     expect(installTimezone()).toBe('Europe/Paris')
   })
 
-  it('locked without a value leaves the old order', () => {
+  it('no stored value leaves the old order', () => {
     const before = installTimezone()
     applyStoredTimezone({ getState: () => null })
     expect(installTimezone()).toBe(before)
   })
 
-  it('unlocked reads the store too, since General settings can set it', () => {
+  it('a stored value applies on an unlocked box too', () => {
     const getState = vi.fn(() => 'Europe/Paris')
     applyStoredTimezone({ getState })
     expect(getState).toHaveBeenCalledWith('timezone')
     expect(installTimezone()).toBe('Europe/Paris')
   })
 
-  it('unlocked without a value leaves the .env order', () => {
+  it('no stored value on an unlocked box leaves the .env order', () => {
     const before = installTimezone()
     applyStoredTimezone({ getState: () => null })
     expect(installTimezone()).toBe(before)

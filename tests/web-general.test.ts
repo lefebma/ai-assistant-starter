@@ -55,6 +55,15 @@ const post = (body: unknown, chat = '4242') =>
   fetch(url(), { method: 'POST', headers: { Cookie: cookies[chat]!, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
 describe('GET /api/web/general', () => {
+  // First on purpose: afterEach resets quiet hours, so only this test sees a pristine store.
+  it('returns defaults', async () => {
+    const j = await (await get('4242')).json()
+    expect(j.autoUpdate).toEqual({ on: false, available: true, warning: null })
+    expect(j.timeFormat24h).toBe(false)
+    expect(typeof j.timeZone).toBe('string')
+    expect(j.quietHours).toEqual({ start: '22:00', end: '07:00' })
+  })
+
   it('needs a session', async () => {
     expect((await get(null)).status).toBe(401)
   })
@@ -62,14 +71,6 @@ describe('GET /api/web/general', () => {
   it('is primary chat only', async () => {
     expect((await get('777')).status).toBe(403)
     expect((await post({ autoUpdate: true }, '777')).status).toBe(403)
-  })
-
-  it('returns defaults', async () => {
-    const j = await (await get('4242')).json()
-    expect(j.autoUpdate).toEqual({ on: false, available: true, warning: WARNING })
-    expect(j.timeFormat24h).toBe(false)
-    expect(typeof j.timeZone).toBe('string')
-    expect(j.quietHours).toBeNull()
   })
 })
 

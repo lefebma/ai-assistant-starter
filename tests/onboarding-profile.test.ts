@@ -9,7 +9,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { setTimezoneOverride } from '../src/env.js'
+import { installTimezone, setTimezoneOverride } from '../src/env.js'
 import { applyProfile, skipProfile, RESTART_AFTER_REPLY_KEY, TIMEZONE_STATE_KEY } from '../src/onboarding/profile.js'
 import { InputError } from '../src/setup/web/answers.js'
 import type { Fetch } from '../src/setup/web/telegram.js'
@@ -104,6 +104,20 @@ describe('applyProfile', () => {
     expect(RESTART_AFTER_REPLY_KEY).toBe('restart_after_reply')
     expect(res.timezoneChanged).toBe(true)
     expect(res.timezone).toBe('Europe/London')
+  })
+
+  it('unlocked also stores the timezone and applies it, so a General settings value cannot go stale', async () => {
+    const { root, home } = project()
+    writeFileSync(join(root, '.env'), 'TIMEZONE=America/New_York\nFOO=1\n')
+    const setState = vi.fn()
+    try {
+      await applyProfile(root, home, FULL, { fetch: fakeFetch(), setState, locked: false })
+      expect(read(root, '.env')).toBe('TIMEZONE=Europe/London\nFOO=1\n')
+      expect(setState).toHaveBeenCalledWith(TIMEZONE_STATE_KEY, 'Europe/London')
+      expect(installTimezone()).toBe('Europe/London')
+    } finally {
+      setTimezoneOverride(null)
+    }
   })
 
   it('locked layout stores the timezone and leaves .env alone', async () => {
