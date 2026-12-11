@@ -233,6 +233,38 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
   </button>
   <div id="settings-body" class="settings-body">
+    <section id="general-section" data-page="general" aria-labelledby="general-title" hidden>
+      <div class="settings-row-head">
+        <h3 id="general-title">General</h3>
+      </div>
+      <div class="general-group" role="group" aria-labelledby="general-updates-label">
+        <h4 id="general-updates-label">Updates</h4>
+        <label class="pro-check pro-row"><input type="checkbox" role="switch" id="general-autoupdate"> Install updates overnight</label>
+        <p id="general-autoupdate-help" class="pro-hint"></p>
+      </div>
+      <div class="general-group" role="group" aria-labelledby="general-time-label">
+        <h4 id="general-time-label">Time</h4>
+        <label class="pro-check pro-row"><input type="checkbox" role="switch" id="general-24h"> 24-hour time</label>
+      </div>
+      <div class="general-group" role="group" aria-labelledby="general-region-label">
+        <h4 id="general-region-label">Region</h4>
+        <div class="pro-row">
+          <label for="general-tz" id="general-tz-label">Time zone</label>
+          <input type="search" id="general-tz-search" placeholder="Search" aria-label="Search time zones" autocomplete="off">
+          <select id="general-tz" aria-labelledby="general-tz-label"></select>
+        </div>
+        <div class="pro-row">
+          <label class="pro-check"><input type="checkbox" role="switch" id="general-quiet"> Quiet hours</label>
+          <span class="pro-times">
+            <input type="time" id="general-quiet-start" aria-label="Quiet hours start">
+            <span>to</span>
+            <input type="time" id="general-quiet-end" aria-label="Quiet hours end">
+          </span>
+        </div>
+        <p class="pro-hint">Quiet hours also hold proactive messages and email alerts. Quiet hours need different start and end times.</p>
+      </div>
+      <p id="general-note" class="pro-note" role="status" hidden></p>
+    </section>
     <section id="update-section" data-page="update" aria-labelledby="update-title" hidden>
       <div class="settings-row-head">
         <h3 id="update-title">Update</h3>

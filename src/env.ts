@@ -40,8 +40,12 @@ let cachedTimezone: string | null = null
 let timezoneOverride: string | null = null
 
 /**
- * On a locked box .env is root-owned, so the owner's timezone lives in the
- * store and boot hands it here. It wins over TIMEZONE; null undoes it.
+ * The owner's timezone from the store, handed here at boot. It wins over
+ * TIMEZONE; null undoes it. On a locked box .env is root-owned, so the store
+ * is the only place it can live. On an unlocked box the store is written too,
+ * by General settings and by a profile change: from the first such change on,
+ * the stored zone beats a TIMEZONE edited by hand in .env. To go back to .env,
+ * change the zone in General settings (or clear the `timezone` app_state row).
  */
 export function setTimezoneOverride(tz: string | null): void {
   timezoneOverride = tz?.trim() || null

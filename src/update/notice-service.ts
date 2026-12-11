@@ -9,10 +9,10 @@
  */
 import { logger } from '../logger.js'
 import { installTimezone } from '../env.js'
+import { getQuietHours, quietUntil, type QuietHours } from '../proactive/settings.js'
 import {
   decideNotice,
   loadNoticeState,
-  localHour,
   renderNotice,
   saveNoticeState,
   type NoticeState,
@@ -24,9 +24,13 @@ export interface UpdateNoticeDeps {
   /** The release's changelog section, for the one-line summary. */
   changelog: (version: string) => Promise<string | null>
   restartPending: () => boolean
+  /** True when auto-update will install this version itself (switch on, not manual, not failed twice). */
+  autoWillInstall?: (version: string) => Promise<boolean> | boolean
   notify: (text: string) => Promise<void>
   now?: () => Date
   timeZone?: () => string
+  /** The owner's quiet hours (the one setting); null for none. */
+  quiet?: () => QuietHours | null
   loadState?: () => NoticeState
   saveState?: (state: NoticeState) => void
 }
@@ -56,13 +60,22 @@ export async function runUpdateNoticeOnce(deps: UpdateNoticeDeps): Promise<boole
     return false
   }
 
+  let auto = false
+  if (status.updateAvailable && status.latestVersion && deps.autoWillInstall) {
+    try {
+      auto = await deps.autoWillInstall(status.latestVersion)
+    } catch {
+      auto = false
+    }
+  }
   const decision = decideNotice({
     currentVersion: status.currentVersion,
     latestVersion: status.latestVersion,
     updateAvailable: status.updateAvailable,
-    localHour: localHour(now, (deps.timeZone ?? installTimezone)()),
+    inQuietHours: quietUntil(now.getTime(), (deps.timeZone ?? installTimezone)(), (deps.quiet ?? getQuietHours)()) !== null,
     restartPending: deps.restartPending(),
     state,
+    autoWillInstall: auto,
   })
   if (!decision.announce) {
     logger.debug({ reason: decision.reason }, 'Update notice: staying quiet')

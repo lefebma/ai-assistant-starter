@@ -16,6 +16,7 @@ import './export-routes.js'
 import './dictation-routes.js'
 import './voice-chat-routes.js'
 import './proactive-routes.js'
+import './general-routes.js'
 import './tips-routes.js'
 
 export { handleWebRequest, webPathFor } from './http.js'

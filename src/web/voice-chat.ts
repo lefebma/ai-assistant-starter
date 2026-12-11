@@ -215,6 +215,12 @@ function fileCall(call: WebCall, ended: EndedCall): void {
   }
 }
 
+/** Whether any web voice call is open or being started, in any chat. */
+export function anyWebCallActive(): boolean {
+  for (const c of calls.values()) if (!c.finished) return true
+  return false
+}
+
 /** Whether a conversation has a call open, or one being started. */
 export function activeCallFor(chatId: string, conversationId: string): boolean {
   for (const c of calls.values()) if (!c.finished && c.chatId === chatId && c.conversationId === conversationId) return true

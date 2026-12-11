@@ -357,6 +357,13 @@ describe('POST /api/web/voice/end', () => {
     return { convId: c.id, sessionId: ((await r.json()) as { sessionId: string }).sessionId }
   }
 
+  it('anyWebCallActive sees an open call in any conversation, and not one that ended (final review fix 4)', async () => {
+    const { sessionId } = await startCall()
+    expect(voice.anyWebCallActive()).toBe(true)
+    await post('/api/web/voice/end', { sessionId, wait: true })
+    expect(voice.anyWebCallActive()).toBe(false)
+  })
+
   it('refuses a caller with no session, and another chat, without ending the call', async () => {
     const { sessionId } = await startCall()
     expect((await post('/api/web/voice/end', { sessionId }, null)).status).toBe(401)

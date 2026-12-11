@@ -17,9 +17,10 @@ const BASE: NoticeInput = {
   currentVersion: '1.28.0',
   latestVersion: '1.28.2',
   updateAvailable: true,
-  localHour: 10,
+  inQuietHours: false,
   restartPending: false,
   state: { announced: '' },
+  autoWillInstall: false,
 }
 
 describe('decideNotice', () => {
@@ -38,13 +39,10 @@ describe('decideNotice', () => {
     expect(d).toEqual({ announce: true, version: '1.29.0' })
   })
 
-  it('stays quiet overnight rather than buzzing a phone at 4am', () => {
-    for (const hour of [0, 4, 7, 21, 23]) {
-      expect(decideNotice({ ...BASE, localHour: hour })).toMatchObject({ announce: false })
-    }
-    for (const hour of [8, 12, 20]) {
-      expect(decideNotice({ ...BASE, localHour: hour })).toMatchObject({ announce: true })
-    }
+  it("stays quiet inside the owner's quiet hours rather than buzzing a phone at 4am", () => {
+    const d = decideNotice({ ...BASE, inQuietHours: true })
+    expect(d).toEqual({ announce: false, reason: 'quiet hours' })
+    expect(decideNotice({ ...BASE, inQuietHours: false })).toMatchObject({ announce: true })
   })
 
   it('does not nag someone who has already updated and owes a restart', () => {
@@ -124,12 +122,22 @@ function harness(over: Partial<UpdateNoticeDeps> = {}, state: NoticeState = { an
     notify: async (t) => void sent.push(t),
     now: () => new Date('2026-09-30T14:00:00Z'),
     timeZone: () => 'America/Toronto',
+    quiet: () => ({ start: '22:00', end: '07:00' }),
     loadState: () => state,
     saveState: (s) => void saved.push(s),
     ...over,
   }
   return { deps, sent, saved }
 }
+
+describe('runUpdateNoticeOnce with auto-update', () => {
+  it('stays quiet while auto-update will install the release, speaks when it will not', async () => {
+    const quiet = harness({ autoWillInstall: () => true })
+    expect(await runUpdateNoticeOnce(quiet.deps)).toBe(false)
+    const loud = harness({ autoWillInstall: () => false })
+    expect(await runUpdateNoticeOnce(loud.deps)).toBe(true)
+  })
+})
 
 describe('runUpdateNoticeOnce', () => {
   it('sends once and records the version so the next pass is quiet', async () => {
@@ -165,11 +173,26 @@ describe('runUpdateNoticeOnce', () => {
     expect(h.sent[0]).toContain('/update apply')
   })
 
-  it('holds the notice outside waking hours', async () => {
-    // 06:00 in Toronto.
+  it("holds the notice inside the owner's quiet hours", async () => {
+    // 06:00 in Toronto, inside 22:00 to 07:00.
     const h = harness({ now: () => new Date('2026-09-30T10:00:00Z') })
     expect(await runUpdateNoticeOnce(h.deps)).toBe(false)
     expect(h.sent).toHaveLength(0)
     expect(h.saved).toHaveLength(0)
+  })
+
+  it('follows the quiet hours setting, not fixed hours (final review fix 8)', async () => {
+    // 07:30 in Toronto: after quiet hours end at 07:00, so it speaks (the old fixed window waited until 08:00).
+    const early = harness({ now: () => new Date('2026-09-30T11:30:00Z') })
+    expect(await runUpdateNoticeOnce(early.deps)).toBe(true)
+    // 20:30 in Toronto, inside quiet hours that start at 20:00.
+    const evening = harness({ now: () => new Date('2026-10-01T00:30:00Z'), quiet: () => ({ start: '20:00', end: '07:00' }) })
+    expect(await runUpdateNoticeOnce(evening.deps)).toBe(false)
+  })
+
+  it('with no quiet hours set, the notice may go out at any hour', async () => {
+    // 03:00 in Toronto.
+    const h = harness({ now: () => new Date('2026-09-30T07:00:00Z'), quiet: () => null })
+    expect(await runUpdateNoticeOnce(h.deps)).toBe(true)
   })
 })

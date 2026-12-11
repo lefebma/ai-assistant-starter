@@ -11,6 +11,7 @@ import { runsNow, newClientId, queueLabel } from './queue.js'
 import { historyFrom, createRecall, copyLabel, sentLabel } from './history.js'
 import { dictationMode, createDictation, insertAtCursor, formatElapsed, micProblem } from './dictation.js'
 import { kindFromName } from './filekind.js'
+import { timeFormatLabel, quietSummary, quietPayload, quietProblem, updateHelp } from './general.js'
 import { navItems, pickPage, stepPage } from './settings-nav.js'
 import { viewerPlan, detailLines } from './viewer.js'
 import { STORAGE_KEY, pickerOptions, showPicker, resolveSource, viewFor, accountOf, needsMore, driveListUrl, driveRawUrl, driveOpenUrl, downloadName, errorText, drivePreviewPlan, safeSignInUrl, previewBlobType, foldersUrl, browseUrl, isChoosable, toggleChoice, sameChoice, choiceSummary, PICKER_ROOTS, PROMPT_TEXT, MAX_FOLDERS } from './sources.js'
@@ -35,6 +36,7 @@ const ICON = {
   // Settings page icons (white glyph on a tinted tile).
   'page-connections': '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5"/></svg>',
   'page-appearance': '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16a8 8 0 0 0 0-16z" fill="currentColor"/></svg>',
+  'page-general': '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>',
   'page-proactive': '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></svg>',
   'page-usage': '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V12M12 20V5M19 20v-9"/></svg>',
   'page-export': '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
@@ -202,7 +204,7 @@ async function start() {
   setupDictation()
   setupVoiceCall()
   if (!narrow.matches && window.innerWidth >= 1280) setFilesOpen(true)
-  await Promise.all([loadProjects(), loadGoals(), loadStatus(), loadDefaults(), loadTip()])
+  await Promise.all([loadProjects(), loadGoals(), loadStatus(), loadDefaults(), loadTip(), loadGeneral()])
   $('input').focus()
 }
 
@@ -1390,7 +1392,7 @@ function copyButton(text, sentAt) {
       setIcon('copy')
     }, 1500)
   })
-  const when = sentLabel(sentAt)
+  const when = sentLabel(sentAt, Date.now(), state.general ? state.general.timeFormat24h : undefined)
   const stamp = when
     ? h('time', { class: 'msg-time', datetime: new Date(sentAt).toISOString(), title: new Date(sentAt).toLocaleString(), text: when })
     : null
@@ -3600,6 +3602,90 @@ async function loadDevices() {
   }
 }
 
+// General settings. Primary chat only; the server says 403 otherwise. Each control posts only its own field.
+function generalNote(text, warn) {
+  note($('general-note'), text)
+  $('general-note').classList.toggle('warn', Boolean(warn))
+}
+
+function fillTimeZones(selected, query = '') {
+  const sel = $('general-tz')
+  let zones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : []
+  if (selected && !zones.includes(selected)) zones = [selected, ...zones]
+  const q = query.trim().toLowerCase().replace(/ /g, '_')
+  const shown = zones.filter((z) => z === selected || !q || z.toLowerCase().includes(q))
+  sel.replaceChildren(...shown.map((z) => h('option', { value: z, text: z.replace(/_/g, ' ') })))
+  sel.value = selected
+}
+
+function renderGeneral(g) {
+  const before = state.general ? state.general.timeFormat24h : undefined
+  state.general = g
+  if (before !== g.timeFormat24h) renderMessages() // sent times follow the clock setting, also on first load
+  $('general-autoupdate').checked = Boolean(g.autoUpdate && g.autoUpdate.on)
+  $('general-autoupdate').disabled = !(g.autoUpdate && g.autoUpdate.available)
+  const help = $('general-autoupdate-help')
+  help.textContent = updateHelp(g, g.timeFormat24h)
+  help.classList.toggle('warn', Boolean(g.autoUpdate && g.autoUpdate.warning))
+  $('general-24h').checked = Boolean(g.timeFormat24h)
+  $('general-tz-search').value = ''
+  fillTimeZones(g.timeZone)
+  $('general-quiet').checked = Boolean(g.quietHours)
+  if (g.quietHours) {
+    $('general-quiet-start').value = g.quietHours.start
+    $('general-quiet-end').value = g.quietHours.end
+  } else if (!$('general-quiet-start').value) {
+    $('general-quiet-start').value = '22:00'
+    $('general-quiet-end').value = '07:00'
+  }
+  syncGeneralQuiet()
+}
+
+function syncGeneralQuiet() {
+  const on = $('general-quiet').checked
+  $('general-quiet-start').disabled = !on
+  $('general-quiet-end').disabled = !on
+}
+
+async function loadGeneral() {
+  generalNote('')
+  if (!state.me || !state.me.isPrimary) return show($('general-section'), false)
+  try {
+    renderGeneral(await api.get('/api/web/general'))
+    show($('general-section'), true)
+  } catch (err) {
+    // A transient failure keeps the last good state; only a refusal (403) hides the page.
+    if (!state.general || (err && err.status === 403)) show($('general-section'), false)
+  }
+}
+
+async function saveGeneral(change) {
+  generalNote('')
+  try {
+    const r = await api.post('/api/web/general', change)
+    renderGeneral(r)
+  } catch (err) {
+    generalNote((err && err.body && err.body.message) || friendly(err, 'Could not save.'), true)
+    try {
+      renderGeneral(await api.get('/api/web/general'))
+    } catch {}
+  }
+}
+
+$('general-autoupdate').addEventListener('change', (e) => saveGeneral({ autoUpdate: e.target.checked }))
+$('general-24h').addEventListener('change', (e) => saveGeneral({ timeFormat24h: e.target.checked }))
+$('general-tz').addEventListener('change', (e) => saveGeneral({ timeZone: e.target.value }))
+$('general-tz-search').addEventListener('input', (e) => fillTimeZones($('general-tz').value, e.target.value))
+function saveGeneralQuiet() {
+  syncGeneralQuiet()
+  const problem = quietProblem($('general-quiet').checked, $('general-quiet-start').value, $('general-quiet-end').value)
+  if (problem) return generalNote(problem, true) // keep the switch on; nothing is saved until the times differ
+  saveGeneral({ quietHours: quietPayload($('general-quiet').checked, $('general-quiet-start').value, $('general-quiet-end').value) })
+}
+$('general-quiet').addEventListener('change', saveGeneralQuiet)
+$('general-quiet-start').addEventListener('change', saveGeneralQuiet)
+$('general-quiet-end').addEventListener('change', saveGeneralQuiet)
+
 // Proactive messages (card #262). Primary chat only; the server says 403 otherwise.
 function renderProactive(v) {
   const box = $('pro-kinds')
@@ -3810,6 +3896,7 @@ function openSettings(page) {
   showSettingsPage(typeof page === 'string' ? page : undefined)
   $('settings').showModal()
   loadConnections(false)
+  loadGeneral()
   loadProactive()
   loadUsage()
   loadExport()

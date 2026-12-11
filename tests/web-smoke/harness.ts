@@ -174,6 +174,7 @@ export function expectLoc(l: Locator) {
     toBeVisible: () => poll(`${l} visible`, () => l.first().isVisible()),
     toBeHidden: () => poll(`${l} hidden`, async () => !(await l.first().isVisible())),
     toHaveValue: (want: string) => poll(`${l} to have value ${want}`, async () => (await l.inputValue()) === want),
+    toBeChecked: () => poll(`${l} checked`, () => l.isChecked()),
     toHaveCount: (n: number) => poll(`${l} count ${n}`, async () => (await l.count()) === n),
     toContainText: (want: string | RegExp) => poll(`${l} to contain ${want}`, async () => matches(await allText(l), want)),
     toHaveText: (want: string | RegExp) =>
@@ -182,6 +183,7 @@ export function expectLoc(l: Locator) {
         return typeof want === 'string' ? t === want : want.test(t)
       }),
     not: {
+      toBeChecked: () => poll(`${l} not checked`, async () => !(await l.isChecked())),
       toHaveText: (want: string) => poll(`${l} not text ${want}`, async () => (await allText(l)).trim() !== want),
       // Holds for a short settle window rather than passing on the first look.
       toContainText: async (want: string | RegExp) => {

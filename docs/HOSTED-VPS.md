@@ -438,6 +438,8 @@ status older than 60 minutes counts as stale (root died) and no longer blocks
 the next `/update`. `journalctl -u havn-update` has root's side of any run;
 `cat /run/havn-update/status.json` is the last result.
 
+**Release process.** Add a `**Manual update:** <reason>` line to the changelog section of any release with a data migration or layout change; boxes will not install it by themselves.
+
 **Roll back by hand** from `/var/backups/havn`. Each directory
 `v<version>-<time>` holds the code a swap replaced, with a `.havn-swap.json`
 record. As `havn-admin`, take the newest one (`sudo ls -t /var/backups/havn`),

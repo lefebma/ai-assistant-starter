@@ -5,7 +5,7 @@
  * Old layout and desktop installs keep reading main.
  */
 import { describe, expect, it } from 'vitest'
-import { checkForUpdate, getChangelog, getCurrentVersion } from '../src/updater.js'
+import { checkForUpdate, getChangelog, getChangelogText, getCurrentVersion } from '../src/updater.js'
 
 type Call = { url: string }
 function fakeFetch(routes: Record<string, { status?: number; body: string }>) {
@@ -79,5 +79,25 @@ describe('getChangelog', () => {
   it('elsewhere reads main as before', async () => {
     const { f } = fakeFetch({ [`${RAW}/main/CHANGELOG.md`]: { body: log('99.1.0', '- from main') } })
     expect(await getChangelog('99.1.0', { locked: false, fetch: f })).toContain('from main')
+  })
+})
+
+describe('getChangelogText (manual-update gate)', () => {
+  it("reads the whole CHANGELOG.md at the release's tag", async () => {
+    const { f, calls } = fakeFetch({ [`${RAW}/v99.1.0/CHANGELOG.md`]: { body: '## 99.1.0\n\n- x\n' } })
+    expect(await getChangelogText('99.1.0', { fetch: f })).toBe('## 99.1.0\n\n- x\n')
+    expect(calls.map((c) => c.url)).toEqual([`${RAW}/v99.1.0/CHANGELOG.md`])
+  })
+  it('is null when the fetch fails, and never falls back to the release body', async () => {
+    const { f, calls } = fakeFetch({
+      'https://api.github.com/repos/lefebma/ai-assistant-starter/releases/tags/v99.1.0': { body: JSON.stringify({ body: 'Manual update? no' }) },
+    })
+    expect(await getChangelogText('99.1.0', { fetch: f })).toBeNull()
+    expect(calls.some((c) => c.url.includes('/releases/'))).toBe(false)
+  })
+  it('refuses a version that is not plain', async () => {
+    const { f, calls } = fakeFetch({})
+    expect(await getChangelogText('main', { fetch: f })).toBeNull()
+    expect(calls).toEqual([])
   })
 })

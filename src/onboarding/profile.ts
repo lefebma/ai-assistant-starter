@@ -247,13 +247,12 @@ export async function applyProfile(projectRoot: string, home: string, input: Pro
   const locked = deps.locked ?? onLockedLayout()
   let timezoneChanged = false
   if (merged.timezone !== old.timezone) {
-    if (locked) {
-      setState(TIMEZONE_STATE_KEY, merged.timezone)
-      setTimezoneOverride(merged.timezone)
-      timezoneChanged = true
-    } else {
-      timezoneChanged = writeEnvTimezone(projectRoot, merged.timezone)
-    }
+    // The store is the one source of truth (General settings writes it too and
+    // it beats .env at boot), so it is written on every layout. An unlocked
+    // box keeps its .env line in step as well.
+    setState(TIMEZONE_STATE_KEY, merged.timezone)
+    setTimezoneOverride(merged.timezone)
+    timezoneChanged = locked ? true : writeEnvTimezone(projectRoot, merged.timezone)
   }
   saveSetupAnswers(projectRoot, merged, false)
   // Only once the answers are saved, so a failed save cannot leave a restart

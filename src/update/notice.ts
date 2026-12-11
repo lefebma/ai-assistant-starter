@@ -12,8 +12,10 @@
  * - **Once per version.** Ignoring a release is a decision. The announcement
  *   is not repeated, and a box that has already announced 1.28.2 stays quiet
  *   about 1.28.2 forever, including across restarts.
- * - **Not in the middle of the night.** A push notification at 04:00 for
+ * - **Not in the owner's quiet hours.** A push notification at 04:00 for
  *   something that can wait until morning is a reason to mute the assistant.
+ *   The hours are the owner's one quiet-hours setting (General and Proactive
+ *   show the same value); with none set, any hour is fine.
  * - **Not while a restart is already pending.** The owner has updated and has
  *   not restarted yet; telling them to update again is noise about work they
  *   have done.
@@ -21,10 +23,6 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { PROJECT_ROOT } from '../env.js'
-
-/** Waking hours in the owner's timezone; outside them the notice waits. */
-export const QUIET_BEFORE_HOUR = 8
-export const QUIET_AFTER_HOUR = 21
 
 /** What the last announcement was, so it is never made twice. */
 export interface NoticeState {
@@ -38,11 +36,13 @@ export interface NoticeInput {
   currentVersion: string
   latestVersion: string | null
   updateAvailable: boolean
-  /** Hour 0-23 in the owner's timezone. */
-  localHour: number
+  /** Now is inside the owner's quiet hours. */
+  inQuietHours: boolean
   /** An update already applied and waiting for a restart. */
   restartPending: boolean
   state: NoticeState
+  /** Auto-update is on and will install this release by itself, so there is nothing to announce. */
+  autoWillInstall: boolean
 }
 
 export type NoticeDecision =
@@ -59,10 +59,9 @@ export function decideNotice(input: NoticeInput): NoticeDecision {
   if (input.state.announced === input.latestVersion) {
     return { announce: false, reason: `already announced ${input.latestVersion}` }
   }
+  if (input.autoWillInstall) return { announce: false, reason: 'auto-update will install it' }
   if (input.restartPending) return { announce: false, reason: 'an update is already waiting for a restart' }
-  if (input.localHour < QUIET_BEFORE_HOUR || input.localHour >= QUIET_AFTER_HOUR) {
-    return { announce: false, reason: `quiet hours (local hour ${input.localHour})` }
-  }
+  if (input.inQuietHours) return { announce: false, reason: 'quiet hours' }
   return { announce: true, version: input.latestVersion }
 }
 

@@ -12,8 +12,8 @@
  * get one, so /update could not even reach its first step there.
  */
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync, cpSync, rmSync } from 'node:fs'
-import { resolve, dirname } from 'node:path'
+import { readFileSync, writeFileSync, mkdirSync, existsSync, cpSync, rmSync, readdirSync } from 'node:fs'
+import { resolve, dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { logger } from './logger.js'
 import { PROJECT_ROOT } from './env.js'
@@ -30,6 +30,7 @@ import {
   SOURCE_ENGINE_PATHS,
   SOURCE_INSTALL_ARGS,
   type InstallEnvironment,
+  type InstallKind,
 } from './update/plan.js'
 import { carryOver, moveAside, moveInto, restoreBackup } from './update/swap.js'
 import { ensureFileMarkerSection, ensureRequestSection } from './update/conventions.js'
@@ -128,17 +129,59 @@ export interface ReleaseSourceDeps {
   fetch?: typeof fetch
 }
 
-/** The latest release's tag, checked to be a plain vX.Y.Z before it goes in a URL. */
-async function latestReleaseTag(f: typeof fetch): Promise<string> {
+/**
+ * The latest release's tag (checked to be a plain vX.Y.Z before it goes in a URL)
+ * and when GitHub published it, as epoch ms (null when absent or unparsable).
+ */
+export async function latestReleaseInfo(f: typeof fetch = fetch): Promise<{ tag: string; publishedAt: number | null }> {
   const resp = await f(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
     headers: githubHeaders({ Accept: 'application/vnd.github+json' }),
   })
   if (!resp.ok) throw new Error(`GitHub returned ${resp.status}`)
-  const tag = ((await resp.json()) as { tag_name?: unknown }).tag_name
+  const body = (await resp.json()) as { tag_name?: unknown; published_at?: unknown }
+  const tag = body.tag_name
   if (typeof tag !== 'string' || !RELEASE_TAG.test(tag)) throw new Error('the latest release has no plain version tag')
-  return tag
+  const parsed = typeof body.published_at === 'string' ? Date.parse(body.published_at) : NaN
+  return { tag, publishedAt: Number.isFinite(parsed) ? parsed : null }
+}
+
+/** The latest release's tag, checked to be a plain vX.Y.Z before it goes in a URL. */
+async function latestReleaseTag(f: typeof fetch): Promise<string> {
+  return (await latestReleaseInfo(f)).tag
 }
 const GITHUB_TARBALL_URL = `https://github.com/${GITHUB_REPO}/archive/refs/heads/main.tar.gz`
+
+const PLAIN_VERSION = /^\d+\.\d+\.\d+$/
+
+/**
+ * The source archive of one release tag. Used by overnight auto-install, which
+ * must put exactly the approved release live: main often carries merged,
+ * unreleased work under the old VERSION. Throws on anything but a plain X.Y.Z.
+ */
+export function sourceArchiveUrl(version: string): string {
+  const v = version.replace(/^v/, '')
+  if (!PLAIN_VERSION.test(v) || !RELEASE_TAG.test(`v${v}`)) throw new Error(`not a release version: ${version}`)
+  return `https://github.com/${GITHUB_REPO}/archive/refs/tags/v${v}.tar.gz`
+}
+
+/** The one directory an archive unpacked to (GitHub names it after the repo and ref). */
+export function findExtractedRoot(tempDir: string): string {
+  const dirs = readdirSync(tempDir, { withFileTypes: true }).filter((e) => e.isDirectory())
+  if (dirs.length !== 1) throw new Error('Extracted directory not found')
+  return join(tempDir, dirs[0]!.name)
+}
+
+/** Throws unless the unpacked tree's VERSION is exactly the approved one. */
+export function checkExtractedVersion(dir: string, version: string): void {
+  let got = ''
+  try {
+    got = readFileSync(join(dir, 'VERSION'), 'utf-8').trim()
+  } catch {
+    got = '(none)'
+  }
+  const want = version.replace(/^v/, '')
+  if (got !== want) throw new Error(`the downloaded release says ${got}, not ${want}`)
+}
 
 /** Auth headers, only when GITHUB_TOKEN is set (a private fork). The public repo needs none. */
 function githubHeaders(extra: Record<string, string> = {}): Record<string, string> {
@@ -335,7 +378,23 @@ type SwapPhase = 'fetch' | 'stash' | 'apply'
 
 // ── Apply update ──
 
-export async function applyUpdate(): Promise<UpdateResult> {
+/**
+ * Without options: the manual /update apply path, unchanged. With `version`
+ * (overnight auto-install only): exactly that release and nothing else. The
+ * source install takes the tag's archive, the bundle install that tag's
+ * asset, and either fails with nothing swapped when the unpacked VERSION is
+ * not the approved one.
+ */
+export interface PinnedUpdateOptions {
+  version?: string
+  /** Tests only: where the download is unpacked (default store/update-temp). */
+  workDir?: string
+  /** Tests only: the install kind, instead of detecting it from the tree. */
+  kind?: InstallKind
+}
+
+export async function applyUpdate(opts: PinnedUpdateOptions = {}): Promise<UpdateResult> {
+  if (opts.version !== undefined) return applyPinnedUpdate(opts.version, opts)
   const currentVersion = getCurrentVersion()
   const status = await checkForUpdate(false)
   const kind = detectInstallKind(currentEnvironment())
@@ -370,6 +429,26 @@ export async function applyUpdate(): Promise<UpdateResult> {
     : applySourceUpdate(currentVersion, targetVersion)
 }
 
+async function applyPinnedUpdate(version: string, opts: PinnedUpdateOptions): Promise<UpdateResult> {
+  const currentVersion = getCurrentVersion()
+  const target = version.replace(/^v/, '')
+  const fail = (message: string): UpdateResult => ({ success: false, fromVersion: currentVersion, toVersion: target, message })
+  let url: string
+  try {
+    url = sourceArchiveUrl(target)
+  } catch (err) {
+    return fail(`Update refused: ${err instanceof Error ? err.message : String(err)}.`)
+  }
+  if (target === currentVersion) return fail(`Already on ${currentVersion}.`)
+  if ((opts.kind ?? detectInstallKind(currentEnvironment())) === 'bundle') {
+    // resolveBundleAsset looks the release up by its tag, so the asset is pinned too.
+    const assetUrl = await resolveBundleAsset(target)
+    if (!assetUrl) return fail(`No installer package is published for ${target} on this platform. Nothing was changed.`)
+    return applyBundleUpdate(currentVersion, target, assetUrl, true, opts.workDir)
+  }
+  return applySourceUpdate(currentVersion, target, url, opts.workDir)
+}
+
 /**
  * Bundle path: fetch the published payload and swap it in. No npm, no tsc, no
  * compile step — the payload is already built against the pinned runtime.
@@ -377,10 +456,13 @@ export async function applyUpdate(): Promise<UpdateResult> {
 async function applyBundleUpdate(
   currentVersion: string,
   targetVersion: string,
-  assetUrl: string
+  assetUrl: string,
+  /** Auto-install: refuse a payload whose VERSION is not targetVersion. */
+  pinned = false,
+  workDir?: string,
 ): Promise<UpdateResult> {
   const backupDir = resolve(PROJECT_ROOT, 'store', `backup-v${currentVersion}-${Date.now()}`)
-  const tempDir = resolve(PROJECT_ROOT, 'store', 'update-temp')
+  const tempDir = workDir ?? resolve(PROJECT_ROOT, 'store', 'update-temp')
   let phase: SwapPhase = 'fetch'
 
   try {
@@ -397,6 +479,7 @@ async function applyBundleUpdate(
     if (!existsSync(payloadDir)) {
       throw new Error('Release payload has no app/ directory')
     }
+    if (pinned) checkExtractedVersion(payloadDir, targetVersion)
 
     // Rename, never delete: this process still has native addons mapped from
     // node_modules, and Windows refuses to unlink those (issue #27).
@@ -460,9 +543,15 @@ async function applyBundleUpdate(
 }
 
 /** Source path: fetch the repo, replace engine files, reinstall and rebuild. */
-async function applySourceUpdate(currentVersion: string, targetVersion: string): Promise<UpdateResult> {
+async function applySourceUpdate(
+  currentVersion: string,
+  targetVersion: string,
+  /** Auto-install: this release tag's archive, checked to hold targetVersion. Absent: main, as before. */
+  pinnedUrl?: string,
+  workDir?: string,
+): Promise<UpdateResult> {
   const backupDir = resolve(PROJECT_ROOT, 'store', `backup-v${currentVersion}-${Date.now()}`)
-  const tempDir = resolve(PROJECT_ROOT, 'store', 'update-temp')
+  const tempDir = workDir ?? resolve(PROJECT_ROOT, 'store', 'update-temp')
   let phase: SwapPhase = 'fetch'
 
   try {
@@ -472,14 +561,17 @@ async function applySourceUpdate(currentVersion: string, targetVersion: string):
     mkdirSync(tempDir, { recursive: true })
 
     const archivePath = resolve(tempDir, 'update.tar.gz')
-    await download(GITHUB_TARBALL_URL, archivePath)
+    await download(pinnedUrl ?? GITHUB_TARBALL_URL, archivePath)
     extractTarGz(archivePath, tempDir)
 
-    const extractedDir = resolve(tempDir, 'ai-assistant-starter-main')
+    // A tag archive unpacks to ai-assistant-starter-<version>; main to ai-assistant-starter-main.
+    const extractedDir = pinnedUrl ? findExtractedRoot(tempDir) : resolve(tempDir, 'ai-assistant-starter-main')
 
     if (!existsSync(extractedDir)) {
       throw new Error('Extracted directory not found')
     }
+    // Still in the fetch phase: a mismatch fails with nothing moved.
+    if (pinnedUrl) checkExtractedVersion(extractedDir, targetVersion)
 
     // 4. Move current engine files aside (same rename-based swap as the
     // bundle path; engine files are not memory-mapped, but one mechanism
@@ -584,6 +676,23 @@ async function applySourceUpdate(currentVersion: string, targetVersion: string):
  * the GitHub release body for the tag. Null when neither has anything, which
  * the caller must treat as "no notes", not as a blank to fill.
  */
+/**
+ * The whole CHANGELOG.md at a release's tag, for the manual-update gate, which
+ * reads every release in the span from it. Null on any failure: no release-body
+ * fallback here, since a body is not where the marker is kept.
+ */
+export async function getChangelogText(version: string, deps: Pick<ReleaseSourceDeps, 'fetch'> = {}): Promise<string | null> {
+  const f = deps.fetch ?? fetch
+  const v = version.replace(/^v/, '')
+  if (!RELEASE_TAG.test(`v${v}`)) return null
+  try {
+    const resp = await f(`${GITHUB_RAW}/v${v}/CHANGELOG.md`, { headers: githubHeaders() })
+    return resp.ok ? await resp.text() : null
+  } catch {
+    return null
+  }
+}
+
 export async function getChangelog(version: string, deps: ReleaseSourceDeps = {}): Promise<string | null> {
   const f = deps.fetch ?? fetch
   const v = version.replace(/^v/, '')

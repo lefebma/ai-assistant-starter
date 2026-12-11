@@ -16,7 +16,7 @@ import { reconcileManagedKey } from './managed-ai-cli.js'
 import { getSecret } from './vault/index.js'
 import { sendTextWithFiles } from './outbound-delivery.js'
 import { initUpdateNotice, stopUpdateNotice } from './update/notice-service.js'
-import { checkForUpdate, getChangelog, getCurrentVersion, restartPending, syncReplyConventions } from './updater.js'
+import { applyUpdate, checkForUpdate, getChangelog, getChangelogText, latestReleaseInfo, getCurrentVersion, restartPending, syncReplyConventions } from './updater.js'
 import { startHttpServer, stopHttpServer } from './http-server.js'
 import { pruneVoiceTranscripts } from './voice-history.js'
 import { stopChrome, isCdpAvailable } from './browser.js'
@@ -55,9 +55,13 @@ import { bumpCallCount, callCount } from './proactive/store.js'
 import { getAgentRuntime } from './runtime/index.js'
 import { PROJECT_ROOT } from './env.js'
 import { onLockedLayout } from './hosted/layout.js'
-import { watchRootUpdate } from './update/root-request.js'
-import { clearRestartNotice, pendingRestartNotice, restartNoticeMessage, shutdownExitCode } from './infra/restart.js'
-import { RESTART_EXIT_CODE } from './service/supervisor.js'
+import { readRootUpdateStatus, requestRootUpdate, watchRootUpdate } from './update/root-request.js'
+import { autoWillInstall, initAutoUpdate, installBlockedReason, makeInstaller, stopAutoUpdate } from './update/auto-service.js'
+import { autoUpdateBusy } from './update/busy.js'
+import { initMorningMessage, queueMorningMessage, stopMorningMessage } from './update/morning.js'
+import { manualInSpan, versionsBetween } from './update/changelog.js'
+import { clearRestartNotice, pendingRestartNotice, requestRestart, restartNoticeMessage, shutdownExitCode } from './infra/restart.js'
+import { RESTART_EXIT_CODE, canSelfRestart } from './service/supervisor.js'
 import { logger } from './logger.js'
 import { markShuttingDown } from './shutdown-state.js'
 import { installEpipeGuard } from './infra/epipe-guard.js'
@@ -414,6 +418,64 @@ async function main(): Promise<void> {
       check: () => checkForUpdate(false),
       changelog: getChangelog,
       restartPending: () => restartPending(),
+      autoWillInstall: async (version) => {
+        // Every release between this box and the offered one, not only the target.
+        const notes = await getChangelogText(version).catch(() => null)
+        // Only the release that carries this version's tag says how old it is.
+        const rel = await latestReleaseInfo().catch(() => null)
+        return autoWillInstall({
+          version,
+          manual: manualInSpan(notes, getCurrentVersion(), version),
+          publishedAt: rel && rel.tag.replace(/^v/, '') === version ? rel.publishedAt : null,
+          blocked: installBlockedReason({ locked: onLockedLayout(), canSelfRestart: canSelfRestart() }) !== null,
+        })
+      },
+      notify: async (text) => {
+        await adapter.sendMessage(PRIMARY_CHAT_ID, adapter.formatText(text))
+      },
+    })
+    // Overnight auto-install, inside the owner's quiet hours. Off until the
+    // switch in General settings is on; every rule lives in update/auto.ts.
+    const restartForUpdate = (): void => {
+      requestRestart()
+      logger.info('Auto-update: restarting to activate the update')
+      process.kill(process.pid, 'SIGTERM')
+    }
+    initAutoUpdate({
+      check: () => checkForUpdate(false),
+      release: () => latestReleaseInfo(),
+      changelogText: (version) => getChangelogText(version),
+      // Any chat, not just this one: a restart ends every turn, queued web
+      // message, scheduled run (role obligations included) and voice call.
+      // The starter keeps no durable outbox, so there is no unsent output to wait for.
+      busy: () => autoUpdateBusy(),
+      restartPending: () => restartPending(),
+      installBlocked: () => installBlockedReason({ locked: onLockedLayout(), canSelfRestart: canSelfRestart() }),
+      // Locked layout: root installs. Otherwise /update apply's in-process path,
+      // including its restart, so the new code actually runs.
+      rootStatus: () => readRootUpdateStatus(),
+      // Shared by the installer and a held restart finished on a later pass.
+      restart: restartForUpdate,
+      requestInstall: makeInstaller({
+        locked: () => onLockedLayout(),
+        requestRoot: () => requestRootUpdate(STORE_DIR),
+        apply: (version) => applyUpdate({ version }),
+        busy: () => autoUpdateBusy(),
+        restart: restartForUpdate,
+      }),
+    })
+    // What the overnight install did, said once after quiet hours end.
+    void queueMorningMessage({ status: () => readRootUpdateStatus(), runningVersion: getCurrentVersion() })
+    initMorningMessage({
+      changelog: getChangelog,
+      status: () => readRootUpdateStatus(),
+      versions: (from, to) => {
+        try {
+          return versionsBetween(readFileSync(resolve(PROJECT_ROOT, 'CHANGELOG.md'), 'utf-8'), from, to)
+        } catch {
+          return [to]
+        }
+      },
       notify: async (text) => {
         await adapter.sendMessage(PRIMARY_CHAT_ID, adapter.formatText(text))
       },
@@ -513,6 +575,8 @@ async function main(): Promise<void> {
     })
     await runBestEffortCleanup({ name: 'scheduler.stop', cleanup: () => stopScheduler() })
     await runBestEffortCleanup({ name: 'updateNotice.stop', cleanup: () => stopUpdateNotice() })
+    await runBestEffortCleanup({ name: 'autoUpdate.stop', cleanup: () => stopAutoUpdate() })
+    await runBestEffortCleanup({ name: 'morningMessage.stop', cleanup: () => stopMorningMessage() })
     if (await isCdpAvailable()) {
       await runBestEffortCleanup({ name: 'chrome.stop', cleanup: async () => stopChrome() })
     }

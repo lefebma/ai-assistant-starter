@@ -552,6 +552,17 @@ function sweepBridges(): void {
 }
 
 /**
+ * Any live voice call open or being created, from the voice page or the web
+ * chat, or a lookup a call handed off still running.
+ */
+export function anyLiveVoiceActive(): boolean {
+  sweepBridges()
+  if (activeSessions.size > 0 || pendingCreates > 0) return true
+  for (const b of bridges.values()) if (b.bridge.busy()) return true
+  return false
+}
+
+/**
  * /cancel for one chat: end its open calls and stop the lookups they handed
  * to the assistant, including one still running after its call ended.
  */

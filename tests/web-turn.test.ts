@@ -15,7 +15,7 @@ vi.mock('../src/memory.js', async (orig) => ({
   saveConversationTurn: h.saveTurn,
 }))
 
-import { runWebTurn, cancelWebTurn, turnsIdle } from '../src/bot.js'
+import { runWebTurn, cancelWebTurn, turnsIdle, webTurnBusy } from '../src/bot.js'
 import { getSession, setSession, initDatabase } from '../src/db.js'
 import { setAgentRuntime } from '../src/runtime/index.js'
 import { readAiLimit, writeAiLimit, clearAiLimit, FIRST_REPLY, REPEAT_REPLY } from '../src/ai-limit.js'
@@ -81,6 +81,19 @@ describe('runWebTurn', () => {
     expect(aheadSeen).toEqual([1])
     release()
     await Promise.all([first, second])
+  })
+
+  it('webTurnBusy() with no chat sees a web turn in any chat (final review fix 4)', async () => {
+    expect(webTurnBusy()).toBe(false)
+    let release!: () => void
+    rt.gate = new Promise<void>((r) => { release = r })
+    const p = runWebTurn({ chatId: 'someone-else', conversationId: 'busy-any', text: 'hi' })
+    await vi.waitFor(() => expect(rt.calls).toHaveLength(1))
+    expect(webTurnBusy()).toBe(true)
+    expect(webTurnBusy('owner')).toBe(false)
+    release()
+    await p
+    expect(webTurnBusy()).toBe(false)
   })
 
   it('cancelWebTurn while running gives cancelled and saves no memory', async () => {

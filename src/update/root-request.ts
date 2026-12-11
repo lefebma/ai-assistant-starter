@@ -68,6 +68,11 @@ const PLAIN_VERSION = /^\d+\.\d+\.\d+$/
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
 
+/** A failure reason fit to show the owner: short, non-empty, no control characters. Otherwise null. */
+export function safeReason(reason: string | undefined): string | null {
+  return typeof reason === 'string' && reason.length > 0 && reason.length <= 200 && !CONTROL_CHARS.test(reason) ? reason : null
+}
+
 /**
  * What to tell the owner. Root wrote the status, but nothing in it is echoed
  * unless it looks like what it should be: versions are plain, a reason is short
@@ -87,8 +92,7 @@ export function rootUpdateNotice(s: RootUpdateStatus): string | null {
         ? `v${s.to} did not start, so I went back to v${s.from}.`
         : 'The update did not start, so I went back to the previous version.'
     case 'failed': {
-      const reasonOk = typeof s.reason === 'string' && s.reason.length > 0 &&
-        s.reason.length <= 200 && !CONTROL_CHARS.test(s.reason)
+      const reasonOk = safeReason(s.reason) !== null
       if (!fromOk) return reasonOk ? `The update did not install: ${s.reason}.` : 'The update did not install.'
       return reasonOk
         ? `The update did not install: ${s.reason}. Still on v${s.from}.`
