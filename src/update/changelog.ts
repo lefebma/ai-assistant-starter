@@ -29,3 +29,22 @@ function finish(section: string[]): string | null {
   if (!body) return null
   return `${section[0].trim()}\n\n${body}`
 }
+
+/** True when a line of the section, ignoring case and surrounding `**`, starts with "manual update". */
+export function isManualRelease(section: string | null): boolean {
+  if (!section) return false
+  return section.split(/\r?\n/).some((line) => /^manual update/i.test(line.trim().replace(/^\*+/, '').trim()))
+}
+
+/** Top-level `-` or `*` bullets of a section, trimmed, emphasis kept, at most `max`. */
+export function userFacingBullets(section: string | null, max: number): string[] {
+  if (!section) return []
+  const out: string[] = []
+  for (const line of section.split(/\r?\n/)) {
+    const m = /^[-*]\s+(\S.*)$/.exec(line)
+    if (!m) continue
+    out.push(m[1].trim())
+    if (out.length >= max) break
+  }
+  return out
+}

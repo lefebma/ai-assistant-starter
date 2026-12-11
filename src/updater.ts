@@ -128,15 +128,25 @@ export interface ReleaseSourceDeps {
   fetch?: typeof fetch
 }
 
-/** The latest release's tag, checked to be a plain vX.Y.Z before it goes in a URL. */
-async function latestReleaseTag(f: typeof fetch): Promise<string> {
+/**
+ * The latest release's tag (checked to be a plain vX.Y.Z before it goes in a URL)
+ * and when GitHub published it, as epoch ms (null when absent or unparsable).
+ */
+export async function latestReleaseInfo(f: typeof fetch = fetch): Promise<{ tag: string; publishedAt: number | null }> {
   const resp = await f(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
     headers: githubHeaders({ Accept: 'application/vnd.github+json' }),
   })
   if (!resp.ok) throw new Error(`GitHub returned ${resp.status}`)
-  const tag = ((await resp.json()) as { tag_name?: unknown }).tag_name
+  const body = (await resp.json()) as { tag_name?: unknown; published_at?: unknown }
+  const tag = body.tag_name
   if (typeof tag !== 'string' || !RELEASE_TAG.test(tag)) throw new Error('the latest release has no plain version tag')
-  return tag
+  const parsed = typeof body.published_at === 'string' ? Date.parse(body.published_at) : NaN
+  return { tag, publishedAt: Number.isFinite(parsed) ? parsed : null }
+}
+
+/** The latest release's tag, checked to be a plain vX.Y.Z before it goes in a URL. */
+async function latestReleaseTag(f: typeof fetch): Promise<string> {
+  return (await latestReleaseInfo(f)).tag
 }
 const GITHUB_TARBALL_URL = `https://github.com/${GITHUB_REPO}/archive/refs/heads/main.tar.gz`
 
