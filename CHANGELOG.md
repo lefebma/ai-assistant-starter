@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.105.1 - 2026-12-11
+
+- **Fixed: skill commands that could not run.** The Apollo and WordPress skills started their scripts with `bash`, which cannot read JavaScript, so every Apollo lookup and every WordPress read or draft failed. The web research and wordsmith skills named their scripts with no `node` in front, which fails with "permission denied" unless the file happens to be executable. The Apollo sequences report could not start at all (it is now `apollo-active-sequences-report.cjs`). The Kanban Zone setup notes pointed at the wrong folder. All of them now run as written. Assistants that already have these skills, unedited, get the fix a few minutes after updating.
+
 ## 1.105.0 - 2026-12-11
 
 - **Changed: setup no longer asks about optional skills.** Web research, Apollo, Anti-library, Notion, Kanban Zone and WordPress are still included, but `npm run setup` does not offer them: which ones help is worked out with each owner after setup. "Skills added later" in the setup guide says how to add one. The voice question stays, and is now asked on its own on a first setup. Running setup again leaves optional skills that are already installed in place.

@@ -76,14 +76,16 @@ chmod 600 ~/.config/kanbanzone/config.json
 
 ## 4. Verify
 
+Run these from the assistant's folder.
+
 ```bash
-python3 ~/.claude/skills/kanbanzone/scripts/kz.py list-boards
+python3 skills/kanbanzone/scripts/kz.py list-boards
 ```
 
 Expected: a list of every board your key can access. Then verify a specific board:
 
 ```bash
-python3 ~/.claude/skills/kanbanzone/scripts/kz.py verify --board <board-id>
+python3 skills/kanbanzone/scripts/kz.py verify --board <board-id>
 ```
 
 Output looks like:
@@ -108,7 +110,7 @@ If you see errors, check:
 Refresh a board's cache after renaming columns:
 
 ```bash
-python3 ~/.claude/skills/kanbanzone/scripts/kz.py refresh-cache --board <board-id>
+python3 skills/kanbanzone/scripts/kz.py refresh-cache --board <board-id>
 ```
 
 ## Troubleshooting
