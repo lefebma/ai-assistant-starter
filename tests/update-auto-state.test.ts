@@ -111,3 +111,12 @@ describe('auto-update state', () => {
     expect(getFailure()).toEqual({ version: '1.103.0', count: 1, at: 50 })
   })
 })
+
+describe('attempt restartHeld flag', () => {
+  it('round-trips', () => {
+    recordAttempt({ at: 1, from: '1.0.0', to: '1.1.0', restartHeld: true })
+    expect(getAttempt()).toEqual({ at: 1, from: '1.0.0', to: '1.1.0', restartHeld: true })
+    recordAttempt({ at: 1, from: '1.0.0', to: '1.1.0', restartHeld: true, handled: true })
+    expect(getAttempt()).toEqual({ at: 1, from: '1.0.0', to: '1.1.0', restartHeld: true, handled: true })
+  })
+})

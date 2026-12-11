@@ -30,6 +30,7 @@ import {
   SOURCE_ENGINE_PATHS,
   SOURCE_INSTALL_ARGS,
   type InstallEnvironment,
+  type InstallKind,
 } from './update/plan.js'
 import { carryOver, moveAside, moveInto, restoreBackup } from './update/swap.js'
 import { ensureFileMarkerSection, ensureRequestSection } from './update/conventions.js'
@@ -384,8 +385,16 @@ type SwapPhase = 'fetch' | 'stash' | 'apply'
  * asset, and either fails with nothing swapped when the unpacked VERSION is
  * not the approved one.
  */
-export async function applyUpdate(opts: { version?: string } = {}): Promise<UpdateResult> {
-  if (opts.version !== undefined) return applyPinnedUpdate(opts.version)
+export interface PinnedUpdateOptions {
+  version?: string
+  /** Tests only: where the download is unpacked (default store/update-temp). */
+  workDir?: string
+  /** Tests only: the install kind, instead of detecting it from the tree. */
+  kind?: InstallKind
+}
+
+export async function applyUpdate(opts: PinnedUpdateOptions = {}): Promise<UpdateResult> {
+  if (opts.version !== undefined) return applyPinnedUpdate(opts.version, opts)
   const currentVersion = getCurrentVersion()
   const status = await checkForUpdate(false)
   const kind = detectInstallKind(currentEnvironment())
@@ -420,7 +429,7 @@ export async function applyUpdate(opts: { version?: string } = {}): Promise<Upda
     : applySourceUpdate(currentVersion, targetVersion)
 }
 
-async function applyPinnedUpdate(version: string): Promise<UpdateResult> {
+async function applyPinnedUpdate(version: string, opts: PinnedUpdateOptions): Promise<UpdateResult> {
   const currentVersion = getCurrentVersion()
   const target = version.replace(/^v/, '')
   const fail = (message: string): UpdateResult => ({ success: false, fromVersion: currentVersion, toVersion: target, message })
@@ -431,13 +440,13 @@ async function applyPinnedUpdate(version: string): Promise<UpdateResult> {
     return fail(`Update refused: ${err instanceof Error ? err.message : String(err)}.`)
   }
   if (target === currentVersion) return fail(`Already on ${currentVersion}.`)
-  if (detectInstallKind(currentEnvironment()) === 'bundle') {
+  if ((opts.kind ?? detectInstallKind(currentEnvironment())) === 'bundle') {
     // resolveBundleAsset looks the release up by its tag, so the asset is pinned too.
     const assetUrl = await resolveBundleAsset(target)
     if (!assetUrl) return fail(`No installer package is published for ${target} on this platform. Nothing was changed.`)
-    return applyBundleUpdate(currentVersion, target, assetUrl, true)
+    return applyBundleUpdate(currentVersion, target, assetUrl, true, opts.workDir)
   }
-  return applySourceUpdate(currentVersion, target, url)
+  return applySourceUpdate(currentVersion, target, url, opts.workDir)
 }
 
 /**
@@ -450,9 +459,10 @@ async function applyBundleUpdate(
   assetUrl: string,
   /** Auto-install: refuse a payload whose VERSION is not targetVersion. */
   pinned = false,
+  workDir?: string,
 ): Promise<UpdateResult> {
   const backupDir = resolve(PROJECT_ROOT, 'store', `backup-v${currentVersion}-${Date.now()}`)
-  const tempDir = resolve(PROJECT_ROOT, 'store', 'update-temp')
+  const tempDir = workDir ?? resolve(PROJECT_ROOT, 'store', 'update-temp')
   let phase: SwapPhase = 'fetch'
 
   try {
@@ -538,9 +548,10 @@ async function applySourceUpdate(
   targetVersion: string,
   /** Auto-install: this release tag's archive, checked to hold targetVersion. Absent: main, as before. */
   pinnedUrl?: string,
+  workDir?: string,
 ): Promise<UpdateResult> {
   const backupDir = resolve(PROJECT_ROOT, 'store', `backup-v${currentVersion}-${Date.now()}`)
-  const tempDir = resolve(PROJECT_ROOT, 'store', 'update-temp')
+  const tempDir = workDir ?? resolve(PROJECT_ROOT, 'store', 'update-temp')
   let phase: SwapPhase = 'fetch'
 
   try {

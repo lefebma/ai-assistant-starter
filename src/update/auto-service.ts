@@ -14,6 +14,7 @@ import { inQuietHours } from '../email-alerts/rules.js'
 import { decideAutoInstall, MAX_FAILURES, MIN_WINDOW_HOURS, SOAK_MS, quietWindowHours, type AutoInstallDecision } from './auto.js'
 import { getAutoUpdate, getAttempt, getFailure, recordAttempt } from './auto-state.js'
 import { isManualRelease } from './changelog.js'
+import { getCurrentVersion } from '../updater.js'
 import { settleFailure, settleRootFailure } from './morning.js'
 import type { RootUpdateStatus } from './root-request.js'
 
@@ -21,6 +22,8 @@ import type { RootUpdateStatus } from './root-request.js'
 export interface InstallOutcome {
   success: boolean
   reason?: string
+  /** Installed, but work started meanwhile, so the restart waits for a later pass. */
+  restartHeld?: boolean
 }
 
 export interface AutoUpdateDeps {
@@ -39,6 +42,10 @@ export interface AutoUpdateDeps {
    * reports through root's status file.
    */
   requestInstall: (version: string) => void | InstallOutcome | Promise<void | InstallOutcome>
+  /** The version in the files on disk (VERSION). Default: getCurrentVersion. */
+  diskVersion?: () => string
+  /** Restart through the normal shutdown path; used to finish a held restart. */
+  restart?: () => void
   /** Root's status file, read each pass so a failure that left this process running is counted. */
   rootStatus?: () => RootUpdateStatus | null
   now?: () => number
@@ -105,6 +112,15 @@ async function passOnce(deps: AutoUpdateDeps): Promise<AutoInstallDecision> {
   const quiet = (deps.quiet ?? getQuietHours)()
   const timeZone = (deps.timeZone ?? installTimezone)()
   if (!quiet || !inQuietHours(new Date(now), timeZone, quiet.start, quiet.end)) return no('not in quiet hours')
+  // A restart this service held after its own install: finish it once nothing
+  // runs. Only while this process still runs the old code over the target's files.
+  const open = getAttempt()
+  if (open?.restartHeld && !open.handled && deps.restart && deps.restartPending() && (deps.diskVersion ?? getCurrentVersion)() === open.to) {
+    if (deps.busy()) return no('restart held until the work in progress is done')
+    logger.info({ to: open.to }, 'Auto-update: restarting into the installed update')
+    deps.restart()
+    return no('restarting into the installed update')
+  }
   const blocked = deps.installBlocked?.() ?? null
   if (blocked) return no(blocked)
 
@@ -171,6 +187,7 @@ async function passOnce(deps: AutoUpdateDeps): Promise<AutoInstallDecision> {
     settleFailure(attempt, outcome.reason ?? '', now)
     return no('install failed')
   }
+  if (outcome?.restartHeld) recordAttempt({ ...attempt, restartHeld: true })
   return decision
 }
 
@@ -200,8 +217,9 @@ export interface InstallerDeps {
  * The install request. Locked layout: root, which only installs a published
  * release (the pass re-checked the latest one just before). Otherwise the
  * approved release in process, then /update apply's restart, unless something
- * started running during the install: then the new version waits for the next
- * restart (restartPending stays true, so no further install is tried).
+ * started running during the install: then the restart is held, and a later
+ * quiet pass performs it once nothing runs (restartPending stays true, so no
+ * further install is tried meanwhile).
  */
 export function makeInstaller(d: InstallerDeps): (version: string) => Promise<void | InstallOutcome> {
   return async (version: string) => {
@@ -210,10 +228,11 @@ export function makeInstaller(d: InstallerDeps): (version: string) => Promise<vo
       return
     }
     const r = await d.apply(version)
-    if (r.success) {
-      if (d.busy()) logger.info({ version }, 'Auto-update: installed; restart held until the work in progress is done')
-      else d.restart()
+    if (r.success && d.busy()) {
+      logger.info({ version }, 'Auto-update: installed; restart held until the work in progress is done')
+      return { success: true, reason: r.message, restartHeld: true }
     }
+    if (r.success) d.restart()
     return { success: r.success, reason: r.message }
   }
 }

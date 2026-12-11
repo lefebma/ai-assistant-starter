@@ -57,16 +57,24 @@ export interface AutoUpdateAttempt {
   to: string
   /** A failed outcome for this attempt was already processed at a boot. */
   handled?: boolean
+  /** Installed in process, but the restart was held because work was running. */
+  restartHeld?: boolean
 }
 
 export function getAttempt(): AutoUpdateAttempt | null {
   const v = readJson(K_ATTEMPT)
   if (!v || !isNum(v.at) || !isStr(v.from) || !isStr(v.to)) return null
-  return v.handled === true ? { at: v.at, from: v.from, to: v.to, handled: true } : { at: v.at, from: v.from, to: v.to }
+  const out: AutoUpdateAttempt = { at: v.at, from: v.from, to: v.to }
+  if (v.handled === true) out.handled = true
+  if (v.restartHeld === true) out.restartHeld = true
+  return out
 }
 
 export function recordAttempt(a: AutoUpdateAttempt): void {
-  setAppState(K_ATTEMPT, JSON.stringify(a.handled ? { at: a.at, from: a.from, to: a.to, handled: true } : { at: a.at, from: a.from, to: a.to }))
+  const out: AutoUpdateAttempt = { at: a.at, from: a.from, to: a.to }
+  if (a.handled) out.handled = true
+  if (a.restartHeld) out.restartHeld = true
+  setAppState(K_ATTEMPT, JSON.stringify(out))
 }
 
 export function clearAttempt(): void {

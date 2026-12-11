@@ -341,3 +341,11 @@ describe('morning message hardening (final review fixes 9, 11)', () => {
     expect(renderMorning({ version: '1.2.0', bullets: [], failed: 'disk full' })).toContain('(disk full)')
   })
 })
+
+describe('a held restart keeps its morning message (final fix round)', () => {
+  it('an attempt whose restart was held is "updated" whenever it boots on the target', () => {
+    const h = { ...attempt, restartHeld: true }
+    expect(classifyBoot(null, h, T + 30 * 3600_000, '1.2.0')).toEqual({ kind: 'updated', version: '1.2.0', from: '1.0.0' })
+    expect(classifyBoot(null, h, T + 30 * 3600_000, '1.0.0')).toEqual({ kind: 'stale' })
+  })
+})

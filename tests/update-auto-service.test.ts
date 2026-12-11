@@ -310,7 +310,7 @@ describe('makeInstaller and installBlockedReason (final review fix 1)', () => {
   it('unlocked layout: work that started during the install holds the restart (it waits for the next boot)', async () => {
     const calls: string[] = []
     const r = await mk(calls, { busy: () => true })('1.1.0')
-    expect(r).toEqual({ success: true, reason: 'ok' })
+    expect(r).toEqual({ success: true, reason: 'ok', restartHeld: true })
     expect(calls).toEqual(['apply 1.1.0'])
   })
 
@@ -339,5 +339,49 @@ describe('a root failure that left the bot running (final review fix 2)', () => 
     expect(getFailure()).toEqual({ version: '1.1.0', count: 1, at: NOW })
     expect(getAttempt()?.handled).toBe(true)
     expect(getPendingMorning()?.failed).toBe('')
+  })
+})
+
+describe('a held restart is retried on the next quiet pass', () => {
+  beforeAll(() => initDatabase())
+  beforeEach(() => {
+    setAutoUpdate(true)
+    clearFailure()
+    clearPendingMorning()
+    setAppState('general.autoUpdateAttempt', 'null')
+  })
+  const held = () => setAppState('general.autoUpdateAttempt', JSON.stringify({ at: NOW - 1800_000, from: '1.0.0', to: '1.1.0', restartHeld: true }))
+
+  it('a successful install whose restart was held marks the attempt', async () => {
+    await runAutoUpdateOnce(deps({ requestInstall: async () => ({ success: true, restartHeld: true }) }))
+    expect(getAttempt()).toEqual({ at: NOW, from: '1.0.0', to: '1.1.0', restartHeld: true })
+  })
+
+  it('restarts once nothing is running', async () => {
+    held()
+    const calls: string[] = []
+    const r = await runAutoUpdateOnce(deps({ restartPending: () => true, diskVersion: () => '1.1.0', restart: () => { calls.push('restart') } }, calls))
+    expect(calls).toEqual(['restart'])
+    expect(r).toEqual({ install: false, reason: 'restarting into the installed update' })
+  })
+
+  it('keeps waiting while busy', async () => {
+    held()
+    const calls: string[] = []
+    const r = await runAutoUpdateOnce(deps({ busy: () => true, restartPending: () => true, diskVersion: () => '1.1.0', restart: () => { calls.push('restart') } }, calls))
+    expect(calls).toEqual([])
+    expect(r).toEqual({ install: false, reason: 'restart held until the work in progress is done' })
+  })
+
+  it('does nothing outside quiet hours, for an attempt it did not hold, or when the files are not the target', async () => {
+    const calls: string[] = []
+    const base = { restartPending: () => true, diskVersion: () => '1.1.0', restart: () => { calls.push('restart') } }
+    held()
+    await runAutoUpdateOnce(deps({ ...base, now: () => Date.parse('2026-12-10T17:00:00Z') }, calls))
+    await runAutoUpdateOnce(deps({ ...base, diskVersion: () => '1.2.0' }, calls))
+    await runAutoUpdateOnce(deps({ ...base, restartPending: () => false, check: async () => ({ currentVersion: '1.1.0', latestVersion: '1.1.0', updateAvailable: false }) }, calls))
+    setAppState('general.autoUpdateAttempt', JSON.stringify({ at: NOW - 1800_000, from: '1.0.0', to: '1.1.0' }))
+    await runAutoUpdateOnce(deps(base, calls))
+    expect(calls).toEqual([])
   })
 })

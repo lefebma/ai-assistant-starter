@@ -435,6 +435,11 @@ async function main(): Promise<void> {
     })
     // Overnight auto-install, inside the owner's quiet hours. Off until the
     // switch in General settings is on; every rule lives in update/auto.ts.
+    const restartForUpdate = (): void => {
+      requestRestart()
+      logger.info('Auto-update: restarting to activate the update')
+      process.kill(process.pid, 'SIGTERM')
+    }
     initAutoUpdate({
       check: () => checkForUpdate(false),
       release: () => latestReleaseInfo(),
@@ -448,16 +453,14 @@ async function main(): Promise<void> {
       // Locked layout: root installs. Otherwise /update apply's in-process path,
       // including its restart, so the new code actually runs.
       rootStatus: () => readRootUpdateStatus(),
+      // Shared by the installer and a held restart finished on a later pass.
+      restart: restartForUpdate,
       requestInstall: makeInstaller({
         locked: () => onLockedLayout(),
         requestRoot: () => requestRootUpdate(STORE_DIR),
         apply: (version) => applyUpdate({ version }),
         busy: () => autoUpdateBusy(),
-        restart: () => {
-          requestRestart()
-          logger.info('Auto-update: restarting to activate the update')
-          process.kill(process.pid, 'SIGTERM')
-        },
+        restart: restartForUpdate,
       }),
     })
     // What the overnight install did, said once after quiet hours end.

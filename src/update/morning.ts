@@ -67,7 +67,9 @@ export function classifyBoot(
 ): BootOutcome {
   if (!attempt || attempt.handled) return { kind: 'none' }
   const fresh = now - attempt.at <= BOOT_MATCH_MS
-  if (fresh && runningVersion === attempt.to) return { kind: 'updated', version: attempt.to, from: attempt.from }
+  // A held restart may come hours later; the files were already the target, so
+  // booting on it is this install whenever it happens.
+  if ((fresh || attempt.restartHeld === true) && runningVersion === attempt.to) return { kind: 'updated', version: attempt.to, from: attempt.from }
   if (rootFailed(status, attempt)) return { kind: 'failed', version: attempt.to, reason: status.reason }
   if (!fresh) return { kind: 'stale' }
   if (runningVersion !== attempt.from && cmp(runningVersion, attempt.from) > 0) return { kind: 'drift', version: attempt.to }
