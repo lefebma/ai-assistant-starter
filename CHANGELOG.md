@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.105.1 - 2026-12-11
+
+- **Fixed: the Apollo and WordPress skills now run their scripts.** They told the assistant to start them with `bash`, which cannot read JavaScript, so every Apollo lookup and every WordPress read or draft failed. They now use `node`. Assistants that already have either skill, unedited, get the fix a few minutes after updating.
+
 ## 1.105.0 - 2026-12-11
 
 - **Changed: setup no longer asks about optional skills.** Web research, Apollo, Anti-library, Notion, Kanban Zone and WordPress are still included, but `npm run setup` does not offer them: which ones help is worked out with each owner after setup. "Skills added later" in the setup guide says how to add one. The voice question stays, and is now asked on its own on a first setup. Running setup again leaves optional skills that are already installed in place.
