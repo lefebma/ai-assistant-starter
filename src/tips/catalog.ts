@@ -341,4 +341,11 @@ export const TIPS: Tip[] = [
     tryIt: 'Open the web app and hover over a message.',
     phrases: /\b(when|what time) (was|did) (it|that|this) (sent|send)\b/i,
   },
+  {
+    id: 'overnight-updates',
+    since: '1.104.0',
+    text: 'I can install new versions of myself overnight, during your quiet hours, and tell you what is new in the morning. It is off until you turn it on.',
+    tryIt: 'In the web app, open Settings, General, and turn on Install updates overnight.',
+    phrases: /\b(overnight|automatic|auto) updates?\b/i,
+  },
 ]

@@ -34,6 +34,13 @@ describe('the tip catalog', () => {
     }
   })
 
+  it('has a tip for overnight updates', () => {
+    const t = TIPS.find((x) => x.id === 'overnight-updates')
+    expect(t?.since).toBe('1.104.0')
+    expect(t?.text).toContain('off until you turn it on')
+    expect(t?.tryIt).toMatch(/turn on/)
+  })
+
   it('gives every tip a way to tell it has been tried', () => {
     for (const t of TIPS) expect(!!t.used || !!t.commands?.length || !!t.phrases, t.id).toBe(true)
   })

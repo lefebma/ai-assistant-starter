@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.104.0 - 2026-12-10
+
+- **New: a General page in Settings, with overnight updates.** It is the first page in the list. Turn on "Install updates overnight" and your assistant installs a new release by itself during your quiet hours, then tells you what is new in one message when quiet hours end. It is off until you turn it on. It never installs a release that needs a manual step, and it stops trying a version that keeps failing. The page also holds the time zone, 24-hour time and quiet hours.
+- **Changed: the "a new version is available" notice now follows your quiet hours,** so it no longer arrives in the middle of the night.
+
 ## 1.103.0 - 2026-12-10
 
 - **Changed: updates now bring improved skills to assistants that already have them.** Until now an update only added skills that were missing, so a correction to one we ship reached new installs only (the starting-address wording in 1.102.1, for example). A few minutes after it starts, the assistant now compares each installed skill with every version we have shipped. One that was never edited gets the current version, with its name, accounts and paths kept. One with any change in it, including being switched off in its manifest, is left exactly as it is, and so are skills and files you added yourself. The replaced copy is kept in `store/skill-backups/`.
