@@ -149,6 +149,11 @@ export function abortAllScheduledRuns(): number {
   return n
 }
 
+/** Any scheduled run in flight, role obligations included (they run inside the scheduled run). */
+export function anyScheduledRunning(): boolean {
+  return runningRuns.size > 0
+}
+
 export function isScheduledTaskRunning(taskId: string): boolean {
   for (const run of runningRuns.values()) if (run.taskId === taskId) return true
   return false

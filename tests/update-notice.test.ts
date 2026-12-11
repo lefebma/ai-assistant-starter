@@ -20,6 +20,7 @@ const BASE: NoticeInput = {
   localHour: 10,
   restartPending: false,
   state: { announced: '' },
+  autoWillInstall: false,
 }
 
 describe('decideNotice', () => {
@@ -130,6 +131,15 @@ function harness(over: Partial<UpdateNoticeDeps> = {}, state: NoticeState = { an
   }
   return { deps, sent, saved }
 }
+
+describe('runUpdateNoticeOnce with auto-update', () => {
+  it('stays quiet while auto-update will install the release, speaks when it will not', async () => {
+    const quiet = harness({ autoWillInstall: () => true })
+    expect(await runUpdateNoticeOnce(quiet.deps)).toBe(false)
+    const loud = harness({ autoWillInstall: () => false })
+    expect(await runUpdateNoticeOnce(loud.deps)).toBe(true)
+  })
+})
 
 describe('runUpdateNoticeOnce', () => {
   it('sends once and records the version so the next pass is quiet', async () => {

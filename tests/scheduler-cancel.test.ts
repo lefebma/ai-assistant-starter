@@ -21,7 +21,7 @@ vi.mock('../src/agent.js', () => ({
 
 import { initDatabase, createTask, getTask } from '../src/db.js'
 import {
-  abortAllScheduledRuns, cancelScheduledForChat, cancelScheduledTask, initScheduler, isScheduledTaskRunning, runDueTasks, stopScheduler,
+  abortAllScheduledRuns, anyScheduledRunning, cancelScheduledForChat, cancelScheduledTask, initScheduler, isScheduledTaskRunning, runDueTasks, stopScheduler,
 } from '../src/scheduler.js'
 
 rmSync(process.env.AGENT_STORE_DIR!, { recursive: true, force: true })
@@ -64,6 +64,7 @@ describe('cancel a scheduled run in flight', () => {
     const signal = await job.started
     expect(signal).toBeInstanceOf(AbortSignal)
     expect(isScheduledTaskRunning('c-1')).toBe(true)
+    expect(anyScheduledRunning()).toBe(true)
 
     expect(cancelScheduledTask('c-1')).toEqual({ stopped: ['Long job'], retriesCleared: [], pausedOneShots: [] })
     expect(signal.aborted).toBe(true)
@@ -72,6 +73,7 @@ describe('cancel a scheduled run in flight', () => {
     expect(getTask('c-1')).toMatchObject({ status: 'active', last_result: 'CANCELLED' })
     expect(results()).toEqual([])
     expect(isScheduledTaskRunning('c-1')).toBe(false)
+    expect(anyScheduledRunning()).toBe(false)
   })
 
   it('a cancelled one-shot is paused, not deleted and not re-armed', async () => {

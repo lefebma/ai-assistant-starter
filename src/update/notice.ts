@@ -43,6 +43,8 @@ export interface NoticeInput {
   /** An update already applied and waiting for a restart. */
   restartPending: boolean
   state: NoticeState
+  /** Auto-update is on and will install this release by itself, so there is nothing to announce. */
+  autoWillInstall: boolean
 }
 
 export type NoticeDecision =
@@ -59,6 +61,7 @@ export function decideNotice(input: NoticeInput): NoticeDecision {
   if (input.state.announced === input.latestVersion) {
     return { announce: false, reason: `already announced ${input.latestVersion}` }
   }
+  if (input.autoWillInstall) return { announce: false, reason: 'auto-update will install it' }
   if (input.restartPending) return { announce: false, reason: 'an update is already waiting for a restart' }
   if (input.localHour < QUIET_BEFORE_HOUR || input.localHour >= QUIET_AFTER_HOUR) {
     return { announce: false, reason: `quiet hours (local hour ${input.localHour})` }

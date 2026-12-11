@@ -9,14 +9,14 @@ import { initDatabase } from './db.js'
 import { runDecaySweep } from './memory.js'
 import { cleanupOldUploads } from './media.js'
 import { abortAllRuns, createBot } from './bot.js'
-import { initScheduler, stopScheduler } from './scheduler.js'
+import { anyScheduledRunning, initScheduler, stopScheduler } from './scheduler.js'
 import { AiPausedError, managedEngine, managedKeyName } from './ai-limit.js'
 import { startAiRecovery } from './ai-recovery.js'
 import { reconcileManagedKey } from './managed-ai-cli.js'
 import { getSecret } from './vault/index.js'
 import { sendTextWithFiles } from './outbound-delivery.js'
 import { initUpdateNotice, stopUpdateNotice } from './update/notice-service.js'
-import { checkForUpdate, getChangelog, getCurrentVersion, restartPending, syncReplyConventions } from './updater.js'
+import { applyUpdate, checkForUpdate, getChangelog, latestReleaseInfo, getCurrentVersion, restartPending, syncReplyConventions } from './updater.js'
 import { startHttpServer, stopHttpServer } from './http-server.js'
 import { pruneVoiceTranscripts } from './voice-history.js'
 import { stopChrome, isCdpAvailable } from './browser.js'
@@ -55,7 +55,9 @@ import { bumpCallCount, callCount } from './proactive/store.js'
 import { getAgentRuntime } from './runtime/index.js'
 import { PROJECT_ROOT } from './env.js'
 import { onLockedLayout } from './hosted/layout.js'
-import { watchRootUpdate } from './update/root-request.js'
+import { requestRootUpdate, watchRootUpdate } from './update/root-request.js'
+import { autoWillInstall, initAutoUpdate, stopAutoUpdate } from './update/auto-service.js'
+import { isManualRelease } from './update/changelog.js'
 import { clearRestartNotice, pendingRestartNotice, restartNoticeMessage, shutdownExitCode } from './infra/restart.js'
 import { RESTART_EXIT_CODE } from './service/supervisor.js'
 import { logger } from './logger.js'
@@ -414,8 +416,25 @@ async function main(): Promise<void> {
       check: () => checkForUpdate(false),
       changelog: getChangelog,
       restartPending: () => restartPending(),
+      autoWillInstall: async (version) => autoWillInstall(version, isManualRelease(await getChangelog(version))),
       notify: async (text) => {
         await adapter.sendMessage(PRIMARY_CHAT_ID, adapter.formatText(text))
+      },
+    })
+    // Overnight auto-install, inside the owner's quiet hours. Off until the
+    // switch in General settings is on; every rule lives in update/auto.ts.
+    initAutoUpdate({
+      check: () => checkForUpdate(false),
+      release: async () => ({ publishedAt: (await latestReleaseInfo()).publishedAt }),
+      changelog: getChangelog,
+      // The starter keeps no durable outbox, so unsent output is not a thing
+      // to wait for; turns and scheduled runs (role obligations included) are.
+      busy: () => isChatBusy(PRIMARY_CHAT_ID) || webTurnBusy(PRIMARY_CHAT_ID) || anyScheduledRunning(),
+      restartPending: () => restartPending(),
+      // Locked layout: root installs. Otherwise the same in-process path as /update apply.
+      requestInstall: () => {
+        if (onLockedLayout()) requestRootUpdate(STORE_DIR)
+        else void applyUpdate().catch((err) => logger.warn({ err }, 'Auto-update: install failed'))
       },
     })
   }
@@ -513,6 +532,7 @@ async function main(): Promise<void> {
     })
     await runBestEffortCleanup({ name: 'scheduler.stop', cleanup: () => stopScheduler() })
     await runBestEffortCleanup({ name: 'updateNotice.stop', cleanup: () => stopUpdateNotice() })
+    await runBestEffortCleanup({ name: 'autoUpdate.stop', cleanup: () => stopAutoUpdate() })
     if (await isCdpAvailable()) {
       await runBestEffortCleanup({ name: 'chrome.stop', cleanup: async () => stopChrome() })
     }

@@ -24,6 +24,8 @@ export interface UpdateNoticeDeps {
   /** The release's changelog section, for the one-line summary. */
   changelog: (version: string) => Promise<string | null>
   restartPending: () => boolean
+  /** True when auto-update will install this version itself (switch on, not manual, not failed twice). */
+  autoWillInstall?: (version: string) => Promise<boolean> | boolean
   notify: (text: string) => Promise<void>
   now?: () => Date
   timeZone?: () => string
@@ -56,6 +58,14 @@ export async function runUpdateNoticeOnce(deps: UpdateNoticeDeps): Promise<boole
     return false
   }
 
+  let auto = false
+  if (status.updateAvailable && status.latestVersion && deps.autoWillInstall) {
+    try {
+      auto = await deps.autoWillInstall(status.latestVersion)
+    } catch {
+      auto = false
+    }
+  }
   const decision = decideNotice({
     currentVersion: status.currentVersion,
     latestVersion: status.latestVersion,
@@ -63,6 +73,7 @@ export async function runUpdateNoticeOnce(deps: UpdateNoticeDeps): Promise<boole
     localHour: localHour(now, (deps.timeZone ?? installTimezone)()),
     restartPending: deps.restartPending(),
     state,
+    autoWillInstall: auto,
   })
   if (!decision.announce) {
     logger.debug({ reason: decision.reason }, 'Update notice: staying quiet')
