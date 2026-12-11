@@ -1,6 +1,6 @@
 // What Settings > General says. Pure, no DOM, so tests can import it.
 
-export const QUIET_HINT = 'Quiet hours also hold proactive messages and email alerts. Same start and end means no quiet hours.'
+export const QUIET_HINT = 'Quiet hours also hold proactive messages and email alerts. Quiet hours need different start and end times.'
 
 export const timeFormatLabel = (h24) => (h24 ? '24-hour' : '12-hour')
 
@@ -23,6 +23,11 @@ export function quietSummary(q, h24) {
 export function quietPayload(on, start, end) {
   if (!on || !start || !end || start === end) return null
   return { start, end }
+}
+
+/** Why quiet hours cannot be saved as they stand, or '' when they can. */
+export function quietProblem(on, start, end) {
+  return on && start && end && start === end ? 'Pick different start and end times.' : ''
 }
 
 /** The line under "Install updates overnight". */

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { timeFormatLabel, quietSummary, quietPayload, updateHelp, formatClock } from '../public/app/general.js'
+import { quietProblem, timeFormatLabel, quietSummary, quietPayload, updateHelp, formatClock } from '../public/app/general.js'
 import { sentLabel } from '../public/app/history.js'
 import { PAGES, navItems } from '../public/app/settings-nav.js'
 
@@ -26,6 +26,12 @@ describe('General page helpers', () => {
     expect(quietPayload(true, '08:00', '08:00')).toBeNull()
     expect(quietPayload(false, '22:00', '07:00')).toBeNull()
     expect(quietPayload(true, '', '07:00')).toBeNull()
+  })
+  it('refuses equal times while quiet hours are on, without saving', () => {
+    expect(quietProblem(true, '08:00', '08:00')).toBe('Pick different start and end times.')
+    expect(quietProblem(false, '08:00', '08:00')).toBe('')
+    expect(quietProblem(true, '08:00', '09:00')).toBe('')
+    expect(js).toContain('quietProblem(')
   })
   it('explains the update window or shows the warning', () => {
     const q = { start: '22:00', end: '07:00' }
@@ -62,7 +68,7 @@ describe('General page wiring', () => {
     for (const id of ['general-autoupdate', 'general-24h', 'general-tz', 'general-quiet', 'general-quiet-start', 'general-quiet-end']) {
       expect(settings).toContain('id="' + id + '"')
     }
-    expect(settings).toMatch(/same start and end means no quiet hours/i)
+    expect(settings).toMatch(/different start and end times/i)
   })
   it('app.js loads and saves one field at a time and has an icon', () => {
     expect(js).toContain("api.get('/api/web/general')")

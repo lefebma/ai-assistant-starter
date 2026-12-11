@@ -11,7 +11,7 @@ import { runsNow, newClientId, queueLabel } from './queue.js'
 import { historyFrom, createRecall, copyLabel, sentLabel } from './history.js'
 import { dictationMode, createDictation, insertAtCursor, formatElapsed, micProblem } from './dictation.js'
 import { kindFromName } from './filekind.js'
-import { timeFormatLabel, quietSummary, quietPayload, updateHelp } from './general.js'
+import { timeFormatLabel, quietSummary, quietPayload, quietProblem, updateHelp } from './general.js'
 import { navItems, pickPage, stepPage } from './settings-nav.js'
 import { viewerPlan, detailLines } from './viewer.js'
 import { STORAGE_KEY, pickerOptions, showPicker, resolveSource, viewFor, accountOf, needsMore, driveListUrl, driveRawUrl, driveOpenUrl, downloadName, errorText, drivePreviewPlan, safeSignInUrl, previewBlobType, foldersUrl, browseUrl, isChoosable, toggleChoice, sameChoice, choiceSummary, PICKER_ROOTS, PROMPT_TEXT, MAX_FOLDERS } from './sources.js'
@@ -3619,7 +3619,9 @@ function fillTimeZones(selected, query = '') {
 }
 
 function renderGeneral(g) {
+  const before = state.general ? state.general.timeFormat24h : undefined
   state.general = g
+  if (before !== g.timeFormat24h) renderMessages() // sent times follow the clock setting, also on first load
   $('general-autoupdate').checked = Boolean(g.autoUpdate && g.autoUpdate.on)
   $('general-autoupdate').disabled = !(g.autoUpdate && g.autoUpdate.available)
   const help = $('general-autoupdate-help')
@@ -3646,14 +3648,14 @@ function syncGeneralQuiet() {
 }
 
 async function loadGeneral() {
-  state.general = null
   generalNote('')
   if (!state.me || !state.me.isPrimary) return show($('general-section'), false)
   try {
     renderGeneral(await api.get('/api/web/general'))
     show($('general-section'), true)
-  } catch {
-    show($('general-section'), false)
+  } catch (err) {
+    // A transient failure keeps the last good state; only a refusal (403) hides the page.
+    if (!state.general || (err && err.status === 403)) show($('general-section'), false)
   }
 }
 
@@ -3661,9 +3663,7 @@ async function saveGeneral(change) {
   generalNote('')
   try {
     const r = await api.post('/api/web/general', change)
-    const clockChanged = !state.general || state.general.timeFormat24h !== r.timeFormat24h
     renderGeneral(r)
-    if (clockChanged) renderMessages()
   } catch (err) {
     generalNote((err && err.body && err.body.message) || friendly(err, 'Could not save.'), true)
     try {
@@ -3678,6 +3678,8 @@ $('general-tz').addEventListener('change', (e) => saveGeneral({ timeZone: e.targ
 $('general-tz-search').addEventListener('input', (e) => fillTimeZones($('general-tz').value, e.target.value))
 function saveGeneralQuiet() {
   syncGeneralQuiet()
+  const problem = quietProblem($('general-quiet').checked, $('general-quiet-start').value, $('general-quiet-end').value)
+  if (problem) return generalNote(problem, true) // keep the switch on; nothing is saved until the times differ
   saveGeneral({ quietHours: quietPayload($('general-quiet').checked, $('general-quiet-start').value, $('general-quiet-end').value) })
 }
 $('general-quiet').addEventListener('change', saveGeneralQuiet)
