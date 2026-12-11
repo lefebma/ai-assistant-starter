@@ -25,7 +25,7 @@ Returns up to 5 matches as JSON (jq-friendly). Use this when {{OWNER_NAME}} asks
 
 ```bash
 APOLLO_API_KEY=$(cat ~/.apollo-api-key) \
-  node {{PROJECT_PATH}}/skills/apollo/apollo-active-sequences-report.js \
+  node {{PROJECT_PATH}}/skills/apollo/apollo-active-sequences-report.cjs \
   [output_dir]
 ```
 

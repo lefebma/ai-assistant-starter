@@ -2,7 +2,7 @@
 
 ## 1.105.1 - 2026-12-11
 
-- **Fixed: the Apollo and WordPress skills now run their scripts.** They told the assistant to start them with `bash`, which cannot read JavaScript, so every Apollo lookup and every WordPress read or draft failed. They now use `node`. Assistants that already have either skill, unedited, get the fix a few minutes after updating.
+- **Fixed: skill commands that could not run.** The Apollo and WordPress skills started their scripts with `bash`, which cannot read JavaScript, so every Apollo lookup and every WordPress read or draft failed. The web research and wordsmith skills named their scripts with no `node` in front, which fails with "permission denied" unless the file happens to be executable. The Apollo sequences report could not start at all (it is now `apollo-active-sequences-report.cjs`). The Kanban Zone setup notes pointed at the wrong folder. All of them now run as written. Assistants that already have these skills, unedited, get the fix a few minutes after updating.
 
 ## 1.105.0 - 2026-12-11
 

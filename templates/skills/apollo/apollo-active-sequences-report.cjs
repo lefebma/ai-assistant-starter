@@ -11,7 +11,7 @@ Env:
                                   (defaults to system local, falls back to UTC)
 
 Usage:
-  APOLLO_API_KEY=$(cat ~/.apollo-api-key) node apollo-active-sequences-report.js [output_dir]
+  APOLLO_API_KEY=$(cat ~/.apollo-api-key) node apollo-active-sequences-report.cjs [output_dir]
 */
 
 const fs = require('fs');

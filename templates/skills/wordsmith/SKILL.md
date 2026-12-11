@@ -69,7 +69,7 @@ Pass voice as env var, task as arg. Pipe source text on stdin when polishing/rew
 ```bash
 # Short draft from scratch
 WORDSMITH_VOICE="$(see voice block above)" \
-  {{PROJECT_PATH}}/skills/wordsmith/wordsmith.mjs \
+  node {{PROJECT_PATH}}/skills/wordsmith/wordsmith.mjs \
   quality \
   "Write a 4-line follow-up email to a prospect who liked our discovery call last Tuesday but hasn't replied to my proposal sent Friday. Goal: get a yes/no without sounding pushy."
 
@@ -77,7 +77,7 @@ WORDSMITH_VOICE="$(see voice block above)" \
 echo "$EXISTING_DRAFT" | \
 WORDSMITH_VOICE="..." \
 WORDSMITH_CONTEXT="audience context..." \
-  {{PROJECT_PATH}}/skills/wordsmith/wordsmith.mjs \
+  node {{PROJECT_PATH}}/skills/wordsmith/wordsmith.mjs \
   fast \
   "Tighten this to 80 words. Keep the call to action."
 ```
