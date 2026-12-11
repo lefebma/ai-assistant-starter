@@ -123,6 +123,8 @@ export async function parseClaudeExport(zipPath: string): Promise<ParseResult> {
   return readZip(zipPath)
 }
 
+const CLOSE_WAIT_MS = 2000
+
 function readZip(zipPath: string): Promise<ParseResult> {
   return new Promise(resolve => {
     // decodeStrings off: yauzl would otherwise refuse the whole zip over one
@@ -143,8 +145,21 @@ function readZip(zipPath: string): Promise<ParseResult> {
         settled = true
         if (stream) stream.destroy()
         stream = null
+        // Answer only once the file is really closed: yauzl closes the fd
+        // asynchronously, and Windows cannot delete a file with an open
+        // handle (card #311). An error on close or a stuck close still
+        // answers, after a short wait, so a parse can never hang.
+        let answered = false
+        const answer = () => {
+          if (answered) return
+          answered = true
+          clearTimeout(timer)
+          resolve(result)
+        }
+        const timer = setTimeout(answer, CLOSE_WAIT_MS)
+        zip.once('close', answer)
+        zip.on('error', answer)
         zip.close()
-        resolve(result)
       }
 
       zip.on('error', () => finish(fail('corrupt')))

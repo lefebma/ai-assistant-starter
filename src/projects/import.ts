@@ -147,7 +147,10 @@ function firstOfEach(projects: ExportProject[]): ExportProject[] {
 
 function removeFile(path: string): void {
   try {
-    rmSync(path, { force: true })
+    // Retry: on Windows a file a scanner or a closing handle still holds
+    // refuses to go for a moment (EBUSY, EPERM). Node waits retryDelay ms
+    // between up to maxRetries tries (card #311).
+    rmSync(path, { force: true, maxRetries: 5, retryDelay: 100 })
   } catch (err) {
     logger.warn({ code: (err as NodeJS.ErrnoException).code }, 'Could not remove an import temp file')
   }
