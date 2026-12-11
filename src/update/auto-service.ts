@@ -14,7 +14,8 @@ import { inQuietHours } from '../email-alerts/rules.js'
 import { decideAutoInstall, MAX_FAILURES, type AutoInstallDecision } from './auto.js'
 import { getAutoUpdate, getAttempt, getFailure, recordAttempt } from './auto-state.js'
 import { isManualRelease } from './changelog.js'
-import { settleFailure } from './morning.js'
+import { settleFailure, settleRootFailure } from './morning.js'
+import type { RootUpdateStatus } from './root-request.js'
 
 /** What an in-process install reported. Root installs report through the status file instead. */
 export interface InstallOutcome {
@@ -38,6 +39,8 @@ export interface AutoUpdateDeps {
    * reports through root's status file.
    */
   requestInstall: () => void | InstallOutcome | Promise<void | InstallOutcome>
+  /** Root's status file, read each pass so a failure that left this process running is counted. */
+  rootStatus?: () => RootUpdateStatus | null
   now?: () => number
   timeZone?: () => string
   quiet?: () => QuietHours | null
@@ -71,6 +74,9 @@ export async function runAutoUpdateOnce(deps: AutoUpdateDeps): Promise<AutoInsta
 async function passOnce(deps: AutoUpdateDeps): Promise<AutoInstallDecision> {
   const no = (reason: string): AutoInstallDecision => ({ install: false, reason })
   const now = (deps.now ?? Date.now)()
+  // First, whatever the switch says: a root failure that left this process
+  // running is counted here, since no boot will see it.
+  if (deps.rootStatus) settleRootFailure(deps.rootStatus(), now)
   const enabled = getAutoUpdate()
   // Cheap exits first: nothing below touches the network while the switch is off.
   if (!enabled) return no('auto-update is off')

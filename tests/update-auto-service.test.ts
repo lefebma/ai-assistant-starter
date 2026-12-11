@@ -294,3 +294,24 @@ describe('makeInstaller and installBlockedReason (final review fix 1)', () => {
     expect(installBlockedReason({ locked: true, canSelfRestart: false })).toBeNull()
   })
 })
+
+describe('a root failure that left the bot running (final review fix 2)', () => {
+  beforeAll(() => initDatabase())
+  beforeEach(() => {
+    clearFailure()
+    clearPendingMorning()
+    setAppState('general.autoUpdateAttempt', 'null')
+  })
+
+  it('is counted at the start of a pass, even with the switch off', async () => {
+    setAutoUpdate(false)
+    setAppState('general.autoUpdateAttempt', JSON.stringify({ at: NOW - 3600_000, from: '1.0.0', to: '1.1.0' }))
+    const r = await runAutoUpdateOnce(deps({
+      rootStatus: () => ({ state: 'rolled_back', from: '1.0.0', to: '1.1.0', at: NOW - 1800_000 }),
+    }))
+    expect(r).toEqual({ install: false, reason: 'auto-update is off' })
+    expect(getFailure()).toEqual({ version: '1.1.0', count: 1, at: NOW })
+    expect(getAttempt()?.handled).toBe(true)
+    expect(getPendingMorning()?.failed).toBe('')
+  })
+})

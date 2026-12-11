@@ -437,6 +437,7 @@ async function main(): Promise<void> {
       installBlocked: () => installBlockedReason({ locked: onLockedLayout(), canSelfRestart: canSelfRestart() }),
       // Locked layout: root installs. Otherwise /update apply's in-process path,
       // including its restart, so the new code actually runs.
+      rootStatus: () => readRootUpdateStatus(),
       requestInstall: makeInstaller({
         locked: () => onLockedLayout(),
         requestRoot: () => requestRootUpdate(STORE_DIR),
@@ -452,6 +453,7 @@ async function main(): Promise<void> {
     void queueMorningMessage({ status: () => readRootUpdateStatus(), runningVersion: getCurrentVersion() })
     initMorningMessage({
       changelog: getChangelog,
+      status: () => readRootUpdateStatus(),
       versions: (from, to) => {
         try {
           return versionsBetween(readFileSync(resolve(PROJECT_ROOT, 'CHANGELOG.md'), 'utf-8'), from, to)
