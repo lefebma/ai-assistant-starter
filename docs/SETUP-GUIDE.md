@@ -434,9 +434,11 @@ Example `manifest.json`:
 
 ### What an update does to your skills
 
-A skill that came with the assistant and that you never changed gets the newer version the first time the assistant starts after an update. Your name, accounts and folders are kept in it. Change anything in a skill, even one word, and it is yours: updates leave the whole skill as it is. Skills you made yourself are never touched.
+A skill that came with the assistant and that you never changed gets the newer version a few minutes after the assistant starts on the update. Your name, accounts and folders are kept in it. Change anything in a skill, even one word, and it is yours: updates leave the whole skill as it is. Skills you made yourself are never touched.
 
-The copy that was replaced is kept in `store/skill-backups/<skill>/`. To go back to it, copy it over and change something in it, or the next start brings it up to date again.
+When the assistant cannot tell, it leaves the skill alone. Two cases to know: skills that still carry a name you have since changed, and a weather skill from before 1.41. Running setup again brings those up to date.
+
+The copy that was replaced is kept in `store/skill-backups/<skill>/`. To go back to it, copy its files over the ones in `skills/<skill>/`. The assistant sees you did that and keeps it.
 
 ## Step 5: Configure Your Assistant
 

@@ -11,7 +11,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { recordCurrent } from '../scripts/update-skill-history.js'
 import { applyPlan } from '../src/setup/execute.js'
 import { buildSkillPlan, type Answers } from '../src/setup/plan.js'
-import { listSkillFiles, refreshUneditedSkills, type SkillHistory } from '../src/skills/refresh.js'
+import { saveSetupAnswers } from '../src/setup/saved.js'
+import { REFRESH_DELAY_MS, listSkillFiles, refreshUneditedSkills, type SkillHistory } from '../src/skills/refresh.js'
 import { ALWAYS_ON_SKILLS } from '../src/skills/sync.js'
 import { matchTemplate } from '../src/skills/template-match.js'
 
@@ -33,7 +34,7 @@ function answers(root: string): Answers {
     platform: 'Telegram',
     engine: 'subscription',
     personalityVibe: 'Plain.',
-    ownerBio: 'Runs a "small" bakery, two shops.',
+    ownerBio: 'Runs a "small" bakery.\nTwo shops, one van.',
     emailProvider: 'Skip for now',
     emailAddress: '',
     gmailAddress: 'first@example.com',
@@ -45,7 +46,7 @@ function answers(root: string): Answers {
     longitude: '-74.0',
     tempUnit: 'fahrenheit',
     skills: { webResearch: true, apollo: true, antilibrary: true, notion: true, kanbanzone: true, wordpress: true },
-    keys: { obsidianVaultPath: '/vault/My Notes', wpSiteUrl: 'https://site.example', wpUsername: 'mary' },
+    keys: { obsidianVaultPath: `${root.replace(/\\/g, '/')}/My Notes`, wpSiteUrl: 'https://site.example', wpUsername: 'mary' },
     projectPath: root.replace(/\\/g, '/'),
   }
 }
@@ -63,11 +64,14 @@ function writeTemplates(root: string, pick: (count: number) => number = (n) => n
 }
 
 /** A box set up by the real setup plan from that version of the templates. */
-function install(pick?: (count: number) => number): string {
+function install(pick?: (count: number) => number, change: Partial<Answers> = {}): string {
   const root = mkdtempSync(join(tmpdir(), 'skill-refresh-'))
   made.push(root)
   writeTemplates(root, pick)
-  const plan = buildSkillPlan(answers(root), root).filter(
+  mkdirSync(join(root, 'My Notes'))
+  const given = { ...answers(root), ...change }
+  saveSetupAnswers(root, given, false)
+  const plan = buildSkillPlan(given, root).filter(
     (a) => (a.type === 'copy' && a.to.startsWith('skills/')) || (a.type === 'edit' && a.file.startsWith('skills/'))
   )
   applyPlan(plan, root)
@@ -145,6 +149,23 @@ describe('a skill nobody edited', () => {
     expect(read(root, 'store/skill-backups/proactive/SKILL.md')).not.toContain('Google Maps')
   })
 
+  it('is refreshed when setup had no bio and no site to fill in', () => {
+    const root = install(oldest, { ownerBio: '', keys: {}, city: '' })
+    update(root)
+    const result = refresh(root)
+    expect(result.edited).toEqual([])
+    expect(result.refreshed).toEqual(expect.arrayContaining(['web-research', 'wordpress']))
+  })
+
+  it('is recognised when CLAUDE.md no longer says the name setup was given', () => {
+    const root = install(oldest)
+    update(root)
+    const result = refreshUneditedSkills({ root, ownerName: 'User' })
+    expect(result.edited).toEqual([])
+    expect(result.refreshed).toContain('exec-interview')
+    expect(read(root, 'skills/exec-interview/SKILL.md')).toContain(OWNER)
+  })
+
   it('keeps files the owner added next to it', () => {
     const root = install(oldest)
     writeFileSync(join(root, 'skills', 'proactive', 'my-notes.md'), 'mine')
@@ -204,6 +225,44 @@ describe('a skill the owner edited', () => {
   it('is left alone when one of several addresses was changed', () =>
     edited(rewrite('SKILL.md', 'first@example.com', 'other@example.com'), 'gmail'))
 
+  it('is left alone when a note was typed after the account', () =>
+    edited(rewrite('SKILL.md', 'third@example.com', 'third@example.com (read only, never send)'), 'outlook'))
+  it('is left alone when a sentence was added to the bio', () =>
+    edited(rewrite('SKILL.md', 'one van.', 'one van. Prefers short answers.'), 'web-research'))
+
+  it('stays on the old version when the owner puts that back', () => {
+    const root = install(oldest)
+    const old = read(root, 'skills/proactive/SKILL.md')
+    update(root)
+    expect(refresh(root).refreshed).toContain('proactive')
+    cpSync(join(root, 'store', 'skill-backups', 'proactive'), join(root, 'skills', 'proactive'), { recursive: true })
+    expect(refresh(root).refreshed).toEqual([])
+    expect(read(root, 'skills/proactive/SKILL.md')).toBe(old)
+  })
+
+  it('never takes a copy they made themselves for ours', () => {
+    const root = install(oldest)
+    const mine = join(root, 'skills', 'proactive-secondary')
+    cpSync(join(root, 'skills', 'proactive'), mine, { recursive: true })
+    const before = readFileSync(join(mine, 'SKILL.md'), 'utf-8')
+    update(root)
+    const result = refresh(root)
+    expect([...result.refreshed, ...result.edited]).not.toContain('proactive-secondary')
+    expect(readFileSync(join(mine, 'SKILL.md'), 'utf-8')).toBe(before)
+  })
+
+  it('is left alone when the whole skills folder is a link', () => {
+    const root = install(oldest)
+    const elsewhere = `${root}-shared`
+    made.push(elsewhere)
+    cpSync(join(root, 'skills'), elsewhere, { recursive: true })
+    rmSync(join(root, 'skills'), { recursive: true })
+    symlinkSync(elsewhere, join(root, 'skills'), 'junction')
+    update(root)
+    expect(refresh(root).refreshed).toEqual([])
+    expect(readFileSync(join(elsewhere, 'proactive', 'SKILL.md'), 'utf-8')).not.toContain('Google Maps')
+  })
+
   it('does not stop the others, and a skill of their own is never considered', () => {
     const root = install(oldest)
     writeFileSync(join(root, 'skills', 'proactive', 'SKILL.md'), 'mine now')
@@ -244,17 +303,65 @@ describe('when something is missing', () => {
     const dir = join(root, 'skills', 'wordsmith')
     const files = ['SKILL.md', 'manifest.json', 'wordsmith.mjs']
     const before = files.map((f) => readFileSync(join(dir, f), 'utf-8'))
-    // A folder where the last file's temporary copy goes: the others are written first.
-    mkdirSync(join(dir, 'wordsmith.mjs.refresh-tmp', 'x'), { recursive: true })
-    const result = refresh(root)
+    const result = refreshUneditedSkills({
+      root,
+      ownerName: OWNER,
+      write: (path, text) => {
+        if (path.endsWith('wordsmith.mjs')) throw new Error('disk full')
+        writeFileSync(path, text)
+      },
+    })
     expect(result.refreshed).not.toContain('wordsmith')
     expect(result.errors.join()).toContain('wordsmith')
     expect(files.map((f) => readFileSync(join(dir, f), 'utf-8'))).toEqual(before)
+    // and the next start tries again
+    expect(refresh(root).refreshed).toContain('wordsmith')
+  })
+
+  describe('after the machine died halfway', () => {
+    function cutOff(): { root: string; skill: string } {
+      const root = install(oldest)
+      update(root)
+      const journal = join(root, 'store', 'skill-backups', 'proactive.in-progress.json')
+      let kept = ''
+      refreshUneditedSkills({
+        root,
+        ownerName: OWNER,
+        write: (path, text) => {
+          if (existsSync(journal)) kept = readFileSync(journal, 'utf-8')
+          writeFileSync(path, text)
+        },
+      })
+      expect(kept).toContain('before')
+      const skill = join(root, 'skills', 'proactive', 'SKILL.md')
+      const manifest = join(root, 'skills', 'proactive', 'manifest.json')
+      const { files } = JSON.parse(kept) as { files: Record<string, { before: string; after: string }> }
+      // SKILL.md was written; manifest.json was next and is still the old one.
+      const now = readFileSync(manifest, 'utf-8')
+      files['manifest.json'] = { before: now, after: `${now} ` }
+      writeFileSync(journal, JSON.stringify({ files }))
+      return { root, skill }
+    }
+
+    it('undoes the half that was written, then refreshes properly', () => {
+      const { root, skill } = cutOff()
+      expect(refresh(root).errors).toEqual([])
+      expect(readFileSync(skill, 'utf-8')).toContain('Google Maps')
+      expect(read(root, 'store/skill-backups/proactive/SKILL.md')).not.toContain('Google Maps')
+      expect(existsSync(join(root, 'store', 'skill-backups', 'proactive.in-progress.json'))).toBe(false)
+    })
+
+    it('leaves it alone when someone changed it since', () => {
+      const { root, skill } = cutOff()
+      writeFileSync(skill, 'mine now')
+      expect(refresh(root).edited).toContain('proactive')
+      expect(readFileSync(skill, 'utf-8')).toBe('mine now')
+    })
   })
 })
 
 describe('matchTemplate', () => {
-  const ctx = { ownerNames: ['Ann'], isThisInstall: (p: string) => p === '/box' }
+  const ctx = { ownerNames: ['Ann'], ownerBio: '', isFolder: () => false, isThisInstall: (p: string) => p === '/box' }
   it('ignores line endings', () => expect(matchTemplate('a\n{{EMAIL_ADDRESS}}\n', 'a\r\nx@y.z\r\n', ctx)).toEqual({ EMAIL_ADDRESS: 'x@y.z' }))
   it('accepts a placeholder that was never filled, or blanked', () => {
     expect(matchTemplate('Hi {{OWNER_NAME}}.', 'Hi {{OWNER_NAME}}.', ctx)).toEqual({})
@@ -274,6 +381,13 @@ describe('boot', () => {
     const index = readFileSync(join(REPO, 'src', 'index.ts'), 'utf-8')
     const call = index.indexOf('refreshUneditedSkills()')
     expect(call).toBeGreaterThan(index.indexOf('syncAlwaysOnSkills()'))
-    expect(index.slice(call, call + 120)).toContain('reloadSkills()')
+    expect(index.slice(call, call + 500)).toContain('reloadSkills()')
+    expect(index.slice(call, call + 1200)).toContain('}, REFRESH_DELAY_MS)')
+  })
+
+  it('waits until a hosted box has decided to keep the new version', () => {
+    const root = readFileSync(join(REPO, 'deploy', 'root', 'havn-root.mjs'), 'utf-8')
+    const giveUp = Number(/HEALTH_GIVE_UP_MS = ([\d_]+)/.exec(root)![1].replaceAll('_', ''))
+    expect(REFRESH_DELAY_MS).toBeGreaterThan(giveUp + 60_000)
   })
 })

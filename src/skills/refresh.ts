@@ -10,14 +10,18 @@
  * update. Anything else is the owner's and is left alone, whole: one changed
  * file keeps the entire skill as it is.
  *
- * Runs on bot startup only. During an update the old version's code is still
- * the one running, and an update that rolls back must not leave newer skills
- * behind.
+ * Runs a few minutes after the assistant starts (REFRESH_DELAY_MS), never
+ * during the update itself: a hosted box puts the old version back when the
+ * new one does not stay up for its first minute and a half, and that must not
+ * leave newer skills behind.
  */
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { logger } from '../logger.js'
 import { PROJECT_ROOT } from '../env.js'
+import { loadSetupAnswers } from '../setup/saved.js'
 import { extractOwnerName } from './sync.js'
 import { fillTemplate, matchTemplate, normalizeEol, type Bindings, type MatchContext } from './template-match.js'
 
@@ -43,9 +47,15 @@ export interface RefreshResult {
 export interface RefreshOptions {
   root?: string
   ownerName?: string
+  /** Seam for tests that need a write to fail. */
+  write?: (path: string, text: string, mode?: number) => void
 }
 
-const SECONDARY = '-secondary'
+/** Past havn-root's HEALTH_GIVE_UP_MS (90 s), with room for a slow start. */
+export const REFRESH_DELAY_MS = 3 * 60_000
+
+/** The skills setup installs a second time, for a second mailbox. */
+const SECOND_MAILBOX: Record<string, string> = { 'gmail-secondary': 'gmail', 'outlook-secondary': 'outlook' }
 
 /** Files under a skill, relative with forward slashes. */
 export function listSkillFiles(dir: string, prefix = ''): string[] {
@@ -81,8 +91,13 @@ function loadHistory(root: string): SkillHistory | null {
 
 function matchContext(root: string, ownerName: string): MatchContext {
   const real = realpathSync(root)
+  const saved = loadSetupAnswers(root)
+  const savedName = typeof saved?.ownerName === 'string' ? saved.ownerName : ''
   return {
-    ownerNames: [...new Set([ownerName, 'User'])],
+    ownerNames: [...new Set([ownerName, savedName, 'User'])].filter(Boolean),
+    ownerBio: typeof saved?.ownerBio === 'string' ? saved.ownerBio : '',
+    isFolder: (path) =>
+      statSync(path.replace(/^~(?=[\\/]|$)/, homedir()), { throwIfNoEntry: false })?.isDirectory() ?? false,
     // A box moved to another folder keeps the old path as a link to the new one.
     isThisInstall: (path) => {
       try {
@@ -118,24 +133,78 @@ function matchVersion(
     const found = matchTemplate(template, text, ctx)
     if (!found) return null
     for (const [name, value] of Object.entries(found)) {
-      if (values[name] !== undefined && values[name] !== value) return null
-      values[name] = value
+      // Blank in one file only: that file had no answer to fill in.
+      if (values[name] && value && values[name] !== value) return null
+      values[name] ||= value
     }
   }
   return values
 }
 
-/** Replace a file in one step, keeping its permissions. */
-function replaceFile(path: string, text: string): void {
+/** Replace a file in one step. The temporary name is new, so nothing of the owner's is in its way. */
+function replaceFile(path: string, text: string, mode?: number): void {
   mkdirSync(dirname(path), { recursive: true })
-  const mode = statSync(path, { throwIfNoEntry: false })?.mode
-  const tmp = `${path}.refresh-tmp`
+  const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`
   try {
-    writeFileSync(tmp, text, mode === undefined ? {} : { mode: mode & 0o777 })
+    // wx: create it or fail, never write through something already there.
+    writeFileSync(tmp, text, { flag: 'wx', ...(mode === undefined ? {} : { mode: mode & 0o777 }) })
     renameSync(tmp, path)
   } finally {
     rmSync(tmp, { force: true })
   }
+}
+
+/** What a refresh in progress is changing, so one that was cut off can be undone. */
+interface Journal {
+  /** null for a file that was not there before, or is not there after. */
+  files: Record<string, { before: string | null; after: string | null }>
+}
+
+const backupDir = (root: string, id: string): string => resolve(root, 'store', 'skill-backups', id)
+const journalPath = (root: string, id: string): string => resolve(root, 'store', 'skill-backups', `${id}.in-progress.json`)
+
+/** Put a skill back as the journal found it, and forget the attempt. */
+function undo(root: string, id: string, journal: Journal): void {
+  const dir = resolve(root, 'skills', id)
+  for (const [file, { before }] of Object.entries(journal.files)) {
+    const path = join(dir, file)
+    if (before === null) rmSync(path, { force: true })
+    else if (readOwn(dir, file) !== before) replaceFile(path, before, statSync(path, { throwIfNoEntry: false })?.mode)
+  }
+  // The backup goes too: it marks a version the owner chose to go back to.
+  rmSync(backupDir(root, id), { recursive: true, force: true })
+  rmSync(journalPath(root, id), { force: true })
+}
+
+/** Undo a refresh the machine died in, unless someone changed the skill since. */
+function recover(root: string, id: string): void {
+  const path = journalPath(root, id)
+  if (!existsSync(path)) return
+  let journal: Journal
+  try {
+    journal = JSON.parse(readFileSync(path, 'utf-8')) as Journal
+  } catch {
+    // Cut off while writing the journal itself, before any skill file changed.
+    rmSync(backupDir(root, id), { recursive: true, force: true })
+    rmSync(path, { force: true })
+    return
+  }
+  const dir = resolve(root, 'skills', id)
+  const ours = Object.entries(journal.files).every(([file, { before, after }]) => {
+    const now = readOwn(dir, file) ?? null
+    return now === before || now === after
+  })
+  if (ours) undo(root, id, journal)
+  else rmSync(path, { force: true })
+}
+
+/** True when the skill is, word for word, the copy we last replaced: the owner put it back. */
+function wasPutBack(root: string, id: string): boolean {
+  const backup = backupDir(root, id)
+  if (!existsSync(backup)) return false
+  const files = listSkillFiles(backup)
+  const dir = resolve(root, 'skills', id)
+  return files.length > 0 && files.every((f) => readOwn(dir, f) === readFileSync(join(backup, f), 'utf-8'))
 }
 
 function refreshOne(
@@ -144,8 +213,10 @@ function refreshOne(
   root: string,
   history: SkillHistory,
   ctx: MatchContext,
-  ownerName: string
+  ownerName: string,
+  write: NonNullable<RefreshOptions['write']>
 ): 'refreshed' | 'current' | 'edited' | 'needSetup' {
+  recover(root, id)
   const dir = resolve(root, 'skills', id)
   const templateDir = resolve(root, 'templates', 'skills', templateId)
   const template = (file: string, text: string): string => asInstalled(file, text, id, templateId)
@@ -155,6 +226,7 @@ function refreshOne(
     template(file, readFileSync(join(templateDir, file), 'utf-8')),
   ])
   if (matchVersion(shipped, dir, ctx)) return 'current'
+  if (wasPutBack(root, id)) return 'edited'
 
   // Newest first: where two versions could both match, the newer is the one to trust.
   for (const version of [...history.skills[templateId]].reverse()) {
@@ -172,24 +244,27 @@ function refreshOne(
       next.set(file, filled)
     }
 
-    const backup = resolve(root, 'store', 'skill-backups', id)
-    rmSync(backup, { recursive: true, force: true })
-    for (const file of Object.keys(version)) {
-      mkdirSync(dirname(join(backup, file)), { recursive: true })
-      copyFileSync(join(dir, file), join(backup, file))
+    const journal: Journal = { files: {} }
+    for (const file of new Set([...Object.keys(version), ...next.keys()])) {
+      const before = readOwn(dir, file) ?? null
+      const after = next.get(file) ?? null
+      if (before === null || after === null || normalizeEol(before) !== normalizeEol(after)) journal.files[file] = { before, after }
     }
+    const backup = backupDir(root, id)
+    rmSync(backup, { recursive: true, force: true })
+    for (const file of Object.keys(version)) replaceFile(join(backup, file), readOwn(dir, file) ?? '', statSync(join(dir, file)).mode)
+    replaceFile(journalPath(root, id), JSON.stringify(journal))
     try {
-      for (const [file, text] of next) {
-        if (normalizeEol(readOwn(dir, file) ?? '') !== normalizeEol(text)) replaceFile(join(dir, file), text)
-      }
-      for (const file of Object.keys(version)) {
-        if (!next.has(file)) rmSync(join(dir, file), { force: true })
+      for (const [file, { after }] of Object.entries(journal.files)) {
+        const path = join(dir, file)
+        if (after === null) rmSync(path, { force: true })
+        else write(path, after, statSync(path, { throwIfNoEntry: false })?.mode ?? statSync(join(templateDir, file)).mode)
       }
     } catch (err) {
-      for (const file of next.keys()) if (!(file in version)) rmSync(join(dir, file), { force: true })
-      for (const file of Object.keys(version)) copyFileSync(join(backup, file), join(dir, file))
+      undo(root, id, journal)
       throw err
     }
+    rmSync(journalPath(root, id), { force: true })
     return 'refreshed'
   }
   return 'edited'
@@ -200,20 +275,23 @@ export function refreshUneditedSkills(options: RefreshOptions = {}): RefreshResu
   const result: RefreshResult = { refreshed: [], edited: [], needSetup: [], errors: [] }
   const skillsRoot = resolve(root, 'skills')
   const history = loadHistory(root)
-  if (!history || !existsSync(skillsRoot)) return result
+  // skills/ itself being a link means the owner keeps their skills elsewhere.
+  if (!history || !lstatSync(skillsRoot, { throwIfNoEntry: false })?.isDirectory()) return result
 
-  const ownerName = options.ownerName ?? extractOwnerName()
+  // extractOwnerName() says 'User' when CLAUDE.md was reworded; setup still knows.
+  const read = options.ownerName ?? extractOwnerName()
+  const ownerName = read === 'User' ? loadSetupAnswers(root)?.ownerName || read : read
   const ctx = matchContext(root, ownerName)
 
   for (const entry of readdirSync(skillsRoot, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue
     const id = entry.name
-    const templateId = history.skills[id] ? id : id.endsWith(SECONDARY) ? id.slice(0, -SECONDARY.length) : id
+    const templateId = Object.hasOwn(SECOND_MAILBOX, id) ? SECOND_MAILBOX[id] : id
     // Not one of ours, or one we no longer ship.
     if (!Object.hasOwn(history.skills, templateId)) continue
     if (!existsSync(resolve(root, 'templates', 'skills', templateId))) continue
     try {
-      const outcome = refreshOne(id, templateId, root, history, ctx, ownerName)
+      const outcome = refreshOne(id, templateId, root, history, ctx, ownerName, options.write ?? replaceFile)
       if (outcome === 'refreshed') result.refreshed.push(id)
       if (outcome === 'edited') result.edited.push(id)
       if (outcome === 'needSetup') result.needSetup.push(id)

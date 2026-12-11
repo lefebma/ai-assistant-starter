@@ -23,8 +23,8 @@ import { stopChrome, isCdpAvailable } from './browser.js'
 import { runBestEffortCleanup, withTimeout } from './infra/cleanup.js'
 import { createAdapter, detectPlatform } from './platform/index.js'
 import { syncAlwaysOnSkills } from './skills/sync.js'
-import { refreshUneditedSkills } from './skills/refresh.js'
-import { reloadSkills } from './skills/index.js'
+import { REFRESH_DELAY_MS, refreshUneditedSkills } from './skills/refresh.js'
+import { getSkills, reloadSkills, setSkillEnabled } from './skills/index.js'
 import { interviewGreeting, markInterviewOffered, shouldOfferInterview } from './onboarding/interview-offer.js'
 import { markWelcomeGreeted, shouldGreetWelcome, welcomeGreeting } from './onboarding/welcome.js'
 import { PROVISIONAL, isProfilePending, loadSetupAnswers } from './setup/saved.js'
@@ -181,13 +181,22 @@ async function main(): Promise<void> {
   }
 
   // Skills nobody edited follow the release; edited ones stay the owner's.
-  try {
-    const refresh = refreshUneditedSkills()
-    if (refresh.refreshed.length > 0) reloadSkills()
-    if (refresh.errors.length > 0) logger.warn({ errors: refresh.errors }, 'Some skills could not be updated')
-  } catch (err) {
-    logger.warn({ err }, 'Updating unedited skills at boot failed; continuing')
-  }
+  // Later, not now: see REFRESH_DELAY_MS.
+  setTimeout(() => {
+    try {
+      const refresh = refreshUneditedSkills()
+      if (refresh.refreshed.length > 0) {
+        // `/skill disable` lives in memory only; a reload must not undo one
+        // sent in the last few minutes.
+        const off = getSkills().filter((s) => !s.manifest.enabled).map((s) => s.manifest.id)
+        reloadSkills()
+        for (const id of off) setSkillEnabled(id, false)
+      }
+      if (refresh.errors.length > 0) logger.warn({ errors: refresh.errors }, 'Some skills could not be updated')
+    } catch (err) {
+      logger.warn({ err }, 'Updating unedited skills failed; continuing')
+    }
+  }, REFRESH_DELAY_MS).unref()
 
   // Create platform adapter
   const adapter = await createAdapter()

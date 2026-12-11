@@ -15,9 +15,30 @@ export type Bindings = Record<string, string>
 export interface MatchContext {
   /** Names the owner may have been written as. */
   ownerNames: string[]
+  /** What setup was told about the owner, '' when nothing. */
+  ownerBio: string
+  /** True for a folder that exists on this machine. */
+  isFolder: (path: string) => boolean
   /** True when a path found in the file points at this install. */
   isThisInstall: (path: string) => boolean
 }
+
+/**
+ * What a value of each kind looks like. The next version may use it in places
+ * this one did not (a mailbox in every command, say), so a note typed after it
+ * has to read as an edit, not as part of the value. An unknown placeholder
+ * gets OTHER, which still holds no quotes, brackets or punctuation tricks.
+ */
+const SHAPES: Record<string, RegExp> = {
+  EMAIL_ADDRESS: /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/,
+  WP_SITE_URL: /^https?:\/\/[\w.:/~%-]+$/,
+  WP_USERNAME: /^[\w.@-]+$/,
+  TEMP_UNIT: /^(celsius|fahrenheit)$/,
+  // The three lines weatherHome() in src/setup/plan.ts writes.
+  WEATHER_HOME:
+    /^(The owner's city is not known yet\. [^\n]*--city \\"<city>\\"|Home is [^\n.(]+ \(latitude [\d.-]+, longitude [\d.-]+\)\. Use these when no other place is named\.|Home is [^\n(]+\. Its coordinates are not saved: look it up as for any other place\.)$/,
+}
+const OTHER = /^[\w ,./:+-]+$/
 
 const PLACEHOLDER = /\{\{([A-Z_]+)\}\}/g
 
@@ -31,10 +52,10 @@ export function normalizeEol(text: string): string {
  * differ anywhere else. Walks left to right, so it is linear and never
  * backtracks.
  *
- * Two values are checked rather than taken as found: the owner's name and the
- * install path. Both are filled again from what is true today, so a file that
- * says something else there was changed by someone. A placeholder setup left
- * as it was, or blanked, also counts as untouched.
+ * Values are checked, never taken as found. The owner's name, their bio and
+ * the install path must be the ones this install knows; the rest must look
+ * like what setup writes there. A placeholder setup left as it was, or
+ * blanked because it had no answer, also counts as untouched.
  */
 export function matchTemplate(template: string, text: string, ctx: MatchContext): Bindings | null {
   // split() with one capture group: literal, name, literal, name, ..., literal
@@ -65,15 +86,23 @@ export function matchTemplate(template: string, text: string, ctx: MatchContext)
       // Names hold spaces and are followed by ordinary words, so a name is
       // recognised, never guessed from where it ends.
       value = [...ctx.ownerNames, ''].find(fits)
+    } else if (name === 'OWNER_BIO') {
+      value = [normalizeEol(ctx.ownerBio), ''].find(fits)
     } else {
       const end = last ? t.length - next.length : next === '' ? -1 : t.indexOf(next, pos)
       if (end >= pos) value = t.slice(pos, end)
-      if (value !== undefined && (!fits(value) || /[\n{}]/.test(value))) return null
-      if (value && name === 'PROJECT_PATH' && !ctx.isThisInstall(value)) return null
+      if (value !== undefined && !fits(value)) return null
+      if (value) {
+        if (name === 'PROJECT_PATH') {
+          if (!ctx.isThisInstall(value)) return null
+        } else if (name === 'OBSIDIAN_VAULT_PATH') {
+          if (!ctx.isFolder(value)) return null
+        } else if (!(SHAPES[name] ?? OTHER).test(value)) return null
+      }
     }
     if (value === undefined) return null
 
-    if (value !== '' && name !== 'OWNER_NAME' && name !== 'PROJECT_PATH') {
+    if (name !== 'OWNER_NAME' && name !== 'PROJECT_PATH') {
       // One address in one place and another elsewhere is an edit.
       if (found[name] !== undefined && found[name] !== value) return null
       found[name] = value
