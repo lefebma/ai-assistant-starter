@@ -6,6 +6,7 @@
 
 /** Sidebar order, and each page's label and icon tint. Pages not listed go last, in markup order. */
 export const PAGES = [
+  { id: 'general', label: 'General', tint: 'gray' },
   { id: 'connections', label: 'Connections', tint: 'blue' },
   { id: 'appearance', label: 'Appearance', tint: 'slate' },
   { id: 'proactive', label: 'Proactive messages', tint: 'orange' },

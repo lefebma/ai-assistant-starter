@@ -38,11 +38,12 @@ describe('settings page list', () => {
   })
 
   it('moves with Up, Down, Home and End and ignores other keys', () => {
-    const items = navItems(PAGES.slice(0, 3).map((p) => ({ id: p.id, label: p.label })))
+    const items = navItems(PAGES.slice(0, 4).map((p) => ({ id: p.id, label: p.label })))
+    expect(stepPage(items, 'general', 'ArrowDown')).toBe('connections')
     expect(stepPage(items, 'connections', 'ArrowDown')).toBe('appearance')
-    expect(stepPage(items, 'connections', 'ArrowUp')).toBe('connections')
+    expect(stepPage(items, 'general', 'ArrowUp')).toBe('general')
     expect(stepPage(items, 'appearance', 'End')).toBe('proactive')
-    expect(stepPage(items, 'proactive', 'Home')).toBe('connections')
+    expect(stepPage(items, 'proactive', 'Home')).toBe('general')
     expect(stepPage(items, 'connections', 'ArrowRight')).toBe('appearance') // the row layout on a narrow screen
     expect(stepPage(items, 'appearance', 'ArrowLeft')).toBe('connections')
     expect(stepPage(items, 'connections', 'a')).toBeNull()
@@ -53,7 +54,7 @@ describe('settings markup', () => {
   it('has a sidebar with the title, page list and version, and every section is a page', () => {
     expect(settings).toMatch(/<aside class="settings-side">[\s\S]*id="settings-title"[\s\S]*id="settings-nav"[\s\S]*id="settings-version"[\s\S]*<\/aside>/)
     const pages = [...settings.matchAll(/<section\b[^>]*data-page="([a-z]+)"/g)].map((m) => m[1])
-    expect(pages.sort()).toEqual(['appearance', 'connections', 'devices', 'export', 'proactive', 'update', 'usage'])
+    expect(pages.sort()).toEqual(['appearance', 'connections', 'devices', 'export', 'general', 'proactive', 'update', 'usage'])
     expect([...settings.matchAll(/<section\b/g)].length).toBe(pages.length)
     for (const id of pages) expect(js).toContain(`'page-${id}'`)
   })

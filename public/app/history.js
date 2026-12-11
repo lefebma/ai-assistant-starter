@@ -1,3 +1,4 @@
+import { formatClock } from './general.js'
 // Recalling what the owner already sent (card #309). Pure rules, no DOM: the
 // page feeds in the box's text and cursor and gets back the text to show.
 
@@ -82,15 +83,16 @@ export const copyLabel = (copied) => (copied ? 'Copied' : 'Copy')
 
 /**
  * When a message was sent. Within a week: the date and time ("Dec 9, 3:42 PM").
+ * `h24` true or false forces a 24 or 12 hour clock (Settings > General); unset follows the browser.
  * Older: how many weeks or months ago ("2 weeks ago", "3 months ago").
  */
-export function sentLabel(ms, now = Date.now()) {
+export function sentLabel(ms, now = Date.now(), h24) {
   if (!Number.isFinite(ms) || ms <= 0) return ''
   const days = (now - ms) / 86400000
   if (days < 7) {
     const d = new Date(ms)
     const date = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-    const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+    const time = formatClock(d, h24)
     return date + ', ' + time
   }
   const months = Math.floor(days / 30)

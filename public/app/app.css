@@ -910,6 +910,7 @@ code { font-family: var(--mono); font-size: 0.9em; }
   border-radius: 6px; color: #fff; background: #6b7a86;
 }
 .settings-nav-icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.settings-nav-icon.tint-gray { background: #8e8e93; }
 .settings-nav-icon.tint-blue { background: #2f7cf6; }
 .settings-nav-icon.tint-slate { background: #5b6772; }
 .settings-nav-icon.tint-orange { background: #f08a24; }
@@ -979,7 +980,7 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .pro-row input:disabled { opacity: 0.5; }
 .pro-hint { margin: 0; font-size: 13px; color: var(--ink-faint); }
 .pro-note { margin: 0; font-size: 13px; color: var(--ink); white-space: pre-line; padding: 8px 10px; background: var(--bg-deep); border-radius: 6px; }
-.pro-note.warn { color: var(--warn); }
+.pro-note.warn, .pro-hint.warn { color: var(--warn); }
 .settings-version { margin: 24px 0 0; font-size: 12px; color: var(--ink-faint); }
 .muted { color: var(--ink-faint); font-size: 14px; padding: 6px 0; }
 
@@ -1090,3 +1091,11 @@ code { font-family: var(--mono); font-size: 0.9em; }
 /* The viewer covers the chat, but Stop and the voice call bar stay above it. */
 .viewer-open #stop, .viewer-open #call-bar { position: relative; z-index: 30; }
 .viewer-open #call-bar { background: linear-gradient(var(--danger-soft), var(--danger-soft)), var(--bg); }
+
+/* Settings > General: grouped blocks of rows */
+.general-group { display: grid; gap: 10px; padding: 12px; margin-bottom: 14px; background: var(--bg-deep); border-radius: 10px; }
+.general-group h4 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-faint); }
+.general-group .pro-row input[type="search"], .general-group .pro-row select {
+  font: inherit; padding: 5px 8px; border: 1px solid var(--line, #8884); border-radius: 6px; background: var(--bg); color: var(--ink); max-width: 100%;
+}
+.general-group .pro-row select { flex: 1 1 14em; min-width: 0; }
