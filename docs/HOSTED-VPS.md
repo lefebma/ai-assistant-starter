@@ -816,7 +816,7 @@ On a box in `/opt/havn` the wizard writes its settings to `store/setup-env`.
 Import them as `havn-admin` before you start the service:
 `sudo node /usr/local/lib/havn/havn-root.mjs import-env`.
 
-Answer the questions (owner, personality, platform token, skills) as on any
+Answer the questions (platform, AI access, email, voice, websites, bot token) as on any
 install. Two VPS-specific notes:
 
 - The Telegram bot token and chat id go in during the wizard or into `.env`

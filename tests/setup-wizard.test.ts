@@ -280,14 +280,13 @@ const offline = (async () => {
 }) as unknown as typeof fetch
 
 /** Platform + engine are always first; `rest` is everything after. */
-const NO_EXTRAS = [false, false, false] // email gate, optional-skills gate, website question
-const ALL_SKILLS_OFF = [false, false, false, false, false, false, false] // six skills + voice
+const NO_EXTRAS = [false, false, false] // email gate, voice, website question
 
 describe('runWizard, managed box', () => {
   it('never asks the engine or voice questions', async () => {
     const asked: string[] = []
-    // platform, email gate, skills gate, six skills + no voice question, then the website question.
-    const inner = scripted(['Telegram', false, true, false, false, false, false, false, false, false])
+    // platform, email gate, no voice question, then the website question.
+    const inner = scripted(['Telegram', false, false])
     const p: Prompter = {
       ...inner,
       ask: async (q, d) => (asked.push(q), inner.ask(q, d)),
@@ -413,7 +412,7 @@ describe('runWizard', () => {
     expect(a.timezone).toBe('America/Toronto')
   })
 
-  it('a re-run keeps saved email and skills when both gates are no', async () => {
+  it('a re-run keeps saved email and skills when email is left as it is', async () => {
     const saved = {
       ...BASE,
       emailProvider: 'Gmail' as const,
@@ -432,7 +431,7 @@ describe('runWizard', () => {
       yesNo: async (q) => (asked.push(q), inner.yesNo(q)),
     }
     const a = await runWizard(p, '/repo', undefined, { saved })
-    expect(asked).toEqual(['Change email setup?', 'Change optional skills?'])
+    expect(asked).toEqual(['Change email setup?'])
     expect(a.gmailAddress).toBe('a@b.c')
     expect(a.emailProvider).toBe('Gmail')
     expect(a.emailSignature).toContain('a@b.c')
@@ -443,7 +442,7 @@ describe('runWizard', () => {
 
   it('a re-run that changes email starts the email questions fresh', async () => {
     const saved = { ...BASE, emailProvider: 'Gmail' as const, gmailAddress: 'a@b.c', profilePending: false, version: 1 as const }
-    const a = await runWizard(scripted(['Telegram', 0, true, 'Outlook/Microsoft 365', 'o@x.com', false, false]), '/repo', undefined, { saved })
+    const a = await runWizard(scripted(['Telegram', 0, true, 'Outlook/Microsoft 365', 'o@x.com', false]), '/repo', undefined, { saved })
     expect(a.gmailAddress).toBe('')
     expect(a.outlookAddress).toBe('o@x.com')
   })
@@ -454,31 +453,34 @@ describe('runWizard', () => {
     expect(a.emailSignature).toContain('a@g.com')
   })
 
-  it('optional behind gate', async () => {
-    const asked: string[] = []
-    const inner = scripted(['Telegram', 0, false, true, true, 'pplx-1', ...ALL_SKILLS_OFF.slice(1), false])
-    const p: Prompter = { ...inner, ask: async (q, d) => (asked.push(q), inner.ask(q, d)) }
-    const a = await runWizard(p, '/repo')
-    expect(asked.some((q) => q.includes('Perplexity'))).toBe(true)
-    expect(a.keys.perplexity).toBe('pplx-1')
+  it('asks about no optional skill, on a fresh install, a managed box or a re-run', async () => {
+    const saved = { ...BASE, profilePending: false, version: 1 as const }
+    for (const opts of [{}, { managedAi: true }, { saved }, { legacyInstall: true, fetch: offline }]) {
+      const heard: string[] = []
+      // Says yes to everything, so a skill question behind any gate would show.
+      const p: Prompter = {
+        ask: async (q, d) => (heard.push(q), d || 'Jane'),
+        choice: async (q, o) => (heard.push(q), o[0]!),
+        yesNo: async (q) => (heard.push(q), true),
+        say: (m) => void heard.push(m),
+      }
+      const a = await runWizard(p, '/repo', undefined, opts)
+      expect(heard.join('\n')).not.toMatch(/optional skill|Perplexity|web research|Apollo|Anti-library|Obsidian|Notion|Kanban|WordPress/i)
+      expect(Object.values(a.skills).some(Boolean)).toBe(false)
+    }
   })
 
-  it('collects secondary gmail and apollo key when opted in', async () => {
+  it('collects a secondary gmail when opted in', async () => {
     const a = await runWizard(
       scripted([
         'Telegram', 0,
         true, 'Gmail', 'a@g.com', true, 'b@g.com', // email gate, gmail + secondary
-        true, // optional skills gate
-        false, // web research
-        true, 'ap-1', // apollo + key
-        false, false, false, false, false, // antilibrary, notion, kanban zone, voice, wordpress
+        false, // voice
         false, // website question
       ]),
       '/repo'
     )
     expect(a.gmailAddress2).toBe('b@g.com')
-    expect(a.skills.apollo).toBe(true)
-    expect(a.keys.apollo).toBe('ap-1')
   })
 
   it('asks for a model id when the provider has no default, and not when it does', async () => {
@@ -509,11 +511,8 @@ describe('runWizard', () => {
     const a = await runWizard(
       scripted([
         'Telegram', 1, 2, 'g-1', 'gemini-2.5-pro', // engine -> Google -> key -> model
-        false, true, // email gate, optional gate
-        false, false, // web research, apollo
-        false, false, false, // antilibrary, notion, kanban zone
+        false, // email gate
         false, // voice
-        false, // wordpress
         false, // website question
       ]),
       '/repo'
@@ -525,10 +524,8 @@ describe('runWizard', () => {
     const a = await runWizard(
       scripted([
         'Telegram', 0,
-        false, true,
-        false, false, false, false, false, // web research, apollo, antilibrary, notion, kanban zone
+        false, // email gate
         true, 'sk-voice', // voice -> key
-        false, // wordpress
         false, // website question
       ]),
       '/repo'
@@ -536,14 +533,24 @@ describe('runWizard', () => {
     expect(a.keys.openai).toBe('sk-voice')
   })
 
+  it('does not ask for voice where setup never writes the key: a re-run or an older install', async () => {
+    const saved = { ...BASE, profilePending: false, version: 1 as const }
+    for (const opts of [{ saved }, { legacyInstall: true, fetch: offline }]) {
+      const asked: string[] = []
+      const p: Prompter = { ask: async (_q, d) => d || 'Jane', choice: async (_q, o) => o[0]!, yesNo: async (q) => (asked.push(q), false), say: () => {} }
+      await runWizard(p, '/repo', undefined, opts)
+      expect(asked).not.toContain('Enable voice?')
+    }
+  })
+
   it('leaves the OpenAI key unset when voice is declined', async () => {
-    const a = await runWizard(scripted(['Telegram', 0, false, true, ...ALL_SKILLS_OFF, false]), '/repo')
+    const a = await runWizard(scripted(['Telegram', 0, ...NO_EXTRAS]), '/repo')
     expect(a.keys.openai).toBeUndefined()
   })
 
   it('does not ask for voice again when OpenAI is already the model provider', async () => {
     const asked: string[] = []
-    const inner = scripted(['Telegram', 1, 1, 'sk-o', 'gpt-5', false, true, false, false, false, false, false, false, false])
+    const inner = scripted(['Telegram', 1, 1, 'sk-o', 'gpt-5', false, false])
     const a = await runWizard({ ...inner, yesNo: async (q) => (asked.push(q), inner.yesNo(q)) }, '/repo')
     expect(asked).not.toContain('Enable voice?')
     expect(a.keys.openai).toBe('sk-o')
@@ -594,10 +601,10 @@ describe('runWizard', () => {
 
     const gmail = order.findIndex((s) => s === 'ask:Gmail address')
     const check = order.indexOf('GOG-CHECK')
-    const optional = order.findIndex((s) => s.includes('optional skills'))
+    const next = order.findIndex((s) => s.includes('Enable voice?'))
     expect(gmail).toBeGreaterThanOrEqual(0)
     expect(check).toBeGreaterThan(gmail)
-    expect(check).toBeLessThan(optional)
+    expect(check).toBeLessThan(next)
   })
 
   it('does not run the gog check when Gmail is skipped or Outlook-only', async () => {

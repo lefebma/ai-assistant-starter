@@ -22,7 +22,7 @@ bio at any time by saying so in chat. A new city moves the time zone and
 restarts the assistant after it replies; a box that cannot restart itself
 says so. A fresh terminal install (`npm run setup`) asks the same way: the
 messaging platform, then AI access, then three questions that default
-to no ("Connect email now?", "Set up optional skills now?" and "Do you need to
+to no ("Connect email now?", "Enable voice?" and "Do you need to
 restrict which websites your assistant can reach?"), and only then
 your bot credentials (the Telegram bot token and chat ID, or Teams
 credentials). The profile is asked in the first chat, as with web setup. It never
@@ -30,8 +30,8 @@ asks for a time zone or coordinates, because both come from your city. An
 install set up before this release (it has a `.env` but no saved answers)
 still gets the profile questions when you re-run setup, minus time zone and
 coordinates. A re-run on an install with saved answers reuses them without
-asking, and keeps its email accounts and skills unless you answer yes to
-"Change email setup?" or "Change optional skills?". The website answer is kept
+asking, and keeps its skills, and its email accounts unless you answer yes to
+"Change email setup?". The website answer is kept
 as it was (setup never rewrites `.env`; change `EGRESS` there). The web setup
 page asks the same website question, with No already picked.
 
@@ -375,7 +375,7 @@ Skills are drop-in folders under `skills/`. Each has a `manifest.json` (triggers
 
 ### Ships in the box
 
-Always installed, no key and no prompt: `weather`, `decision-log`, `daily-briefing`, `exec-interview`, `browse`, `wordsmith`. Setup prompts you for the rest.
+Always installed, no key and no prompt: `weather`, `decision-log`, `daily-briefing`, `exec-interview`, `skill-builder`, `browse`, `imap-mail`, `wordsmith`. `email-alerts` and `proactive` join them the first time the assistant starts. `gmail` and `outlook` come with the email question. The ones marked "added later" are in the box, but setup does not ask about them: see [Skills added later](#skills-added-later).
 
 | Skill | What it does | What you need |
 |-------|-------------|---------------|
@@ -386,13 +386,13 @@ Always installed, no key and no prompt: `weather`, `decision-log`, `daily-briefi
 | `browse` | Reads live web pages with the bundled browser: JavaScript pages, pages behind a click, screenshots | Nothing (always on) |
 | `gmail` | Gmail + Google Calendar via `gog` CLI | Gmail address(es) |
 | `outlook` | M365 email + calendar via Graph | A one-time Microsoft sign-in per mailbox |
-| `web-research` | Three-tier Perplexity research | [Perplexity API key](https://www.perplexity.ai/settings/api) |
-| `apollo` | Apollo.io company/person/sequence intel | [Apollo API key](https://app.apollo.io/#/settings/integrations/api) |
+| `web-research` | Three-tier Perplexity research (added later) | [Perplexity API key](https://www.perplexity.ai/settings/api) |
+| `apollo` | Apollo.io company/person/sequence intel (added later) | [Apollo API key](https://app.apollo.io/#/settings/integrations/api) |
 | `wordsmith` | Drafts prose in a focused writing call on your configured provider | Nothing (always on) |
-| `antilibrary` | LLM-maintained Obsidian knowledge base | Obsidian vault path |
-| `notion` | Pages, databases, search via Notion API | [Notion integration token](https://www.notion.so/profile/integrations) |
-| `kanbanzone` | Generic Kanban Zone board CLI | Kanban Zone API key (Settings → API) |
-| `wordpress` | Drafts-only REST helper (no publish) | Site URL + WP Application Password |
+| `antilibrary` | LLM-maintained Obsidian knowledge base (added later) | Obsidian vault path |
+| `notion` | Pages, databases, search via Notion API (added later) | [Notion integration token](https://www.notion.so/profile/integrations) |
+| `kanbanzone` | Generic Kanban Zone board CLI (added later) | Kanban Zone API key (Settings → API) |
+| `wordpress` | Drafts-only REST helper (no publish) (added later) | Site URL + WP Application Password |
 | `slack` | Posts and reads in Slack as the assistant's own bot, not as you. Optional, not in the setup wizard: install from `templates/skills/slack/` (steps in its SKILL.md) | A Slack app and its bot token (`xoxb-`) |
 
 ### Per-skill setup notes
@@ -401,17 +401,35 @@ Always installed, no key and no prompt: `weather`, `decision-log`, `daily-briefi
 
 **exec-interview** — Always installed, no key. Run it once after setup: say "interview me" or "let's do the discovery interview" and the assistant walks you through your business, your role, the people who matter, your priorities for the next quarter, and how you want to be worked with. It writes what it learns to `PROFILE.md` at the project root, which `CLAUDE.md` imports, so the profile is in front of the assistant on every future turn. `PROFILE.md` is yours: edit it by hand whenever you like, and no update overwrites it. Answers can be voice notes, and you can stop partway and pick it up later.
 
-**apollo** — Setup writes your key to `~/.apollo-api-key` (chmod 600). Test with `bash skills/apollo/apollo-lookup.sh company "Acme Inc"`.
+**apollo** — Test with `node skills/apollo/apollo-lookup.mjs company "Acme Inc"`.
 
 **wordsmith** — Always installed, no key of its own. It writes with whatever provider your install already uses (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY`, or `AZURE_API_KEY`, preferring `AI_PROVIDER`), so there is no second bill and nothing to configure. On a subscription-only install, where there is no API key at all, the script says so and your assistant writes the copy itself using the same voice rules. For best results, drop 2-5 real writing samples (recent emails, Slack messages, LinkedIn posts) into `skills/wordsmith/voice-samples/` as plain `.md` files. `wordsmith.mjs` reads them automatically and appends them to the voice block as concrete examples, which constrains a writing model far better than abstract style rules do. See `skills/wordsmith/voice-samples/README.md` for what makes a good sample.
 
-**antilibrary** — Setup records your vault path in the skill. Open the vault in Obsidian and ask the assistant to "set up the vault" — it will scaffold `wiki/`, `sources/`, and `CLAUDE.md` inside it.
+**antilibrary** — Open the vault in Obsidian and ask the assistant to "set up the vault" — it will scaffold `wiki/`, `sources/`, and `CLAUDE.md` inside it.
 
-**notion** — Setup writes the integration token to `~/.config/notion/api_key` (chmod 600). After install, share the Notion pages and databases you want the assistant to see with the integration (in Notion: `...` → `Connect to` → pick your integration).
+**notion** — After install, share the Notion pages and databases you want the assistant to see with the integration (in Notion: `...` → `Connect to` → pick your integration).
 
-**kanbanzone** — Setup writes API key (and optional default board ID) to `~/.config/kanbanzone/config.json` (chmod 600). Run `python3 skills/kanbanzone/scripts/kz.py list-boards` to discover board IDs.
+**kanbanzone** — Run `python3 skills/kanbanzone/scripts/kz.py list-boards` to discover board IDs.
 
-**wordpress** — Setup writes your Application Password to `~/.config/wordpress/app_password` (chmod 600). Generate one at `<your-site>/wp-admin/profile.php` under "Application Passwords". Skill is drafts-only and refuses to publish.
+**wordpress** — Generate the Application Password at `<your-site>/wp-admin/profile.php` under "Application Passwords". Skill is drafts-only and refuses to publish.
+
+### Skills added later
+
+Setup does not ask about these. Decide with the owner which ones help, then add each one on the assistant's machine, from its own folder:
+
+1. Copy the skill: `cp -r templates/skills/<skill> skills/<skill>`
+2. Replace every `{{PLACEHOLDER}}` in the files under `skills/<skill>/` (`grep -rn "{{" skills/<skill>` lists them). `{{PROJECT_PATH}}` is the assistant's folder and `{{OWNER_NAME}}` the owner's name.
+3. Put the key in the file below and run `chmod 600` on it. Never send a key in chat.
+4. Send `/skill reload`.
+
+| Skill | Other placeholders | Key file |
+|-------|--------------------|----------|
+| `web-research` | `{{OWNER_BIO}}`: a line about the owner | `~/.perplexity-api-key` |
+| `apollo` | | `~/.apollo-api-key` |
+| `antilibrary` | `{{OBSIDIAN_VAULT_PATH}}`: the vault's folder | None |
+| `notion` | | `~/.config/notion/api_key` |
+| `kanbanzone` | | `~/.config/kanbanzone/config.json`, as `{"api_key": "...", "default_board_id": "..."}` (the board is optional) |
+| `wordpress` | `{{WP_SITE_URL}}` (no trailing slash), `{{WP_USERNAME}}` | `~/.config/wordpress/app_password` |
 
 ### Creating Custom Skills
 ```

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.105.0 - 2026-12-11
+
+- **Changed: setup no longer asks about optional skills.** Web research, Apollo, Anti-library, Notion, Kanban Zone and WordPress are still included, but `npm run setup` does not offer them: which ones help is worked out with each owner after setup. "Skills added later" in the setup guide says how to add one. The voice question stays, and is now asked on its own on a first setup. Running setup again keeps the optional skills an earlier setup turned on.
+
 ## 1.104.0 - 2026-12-10
 
 - **New: a General page in Settings, with overnight updates.** It is the first page in the list. Turn on "Install updates overnight" and your assistant installs a new release by itself during your quiet hours, then tells you what is new in one message when quiet hours end. It is off until you turn it on. It never installs a release that needs a manual step, and it stops trying a version that keeps failing. The page also holds the time zone, 24-hour time and quiet hours.
