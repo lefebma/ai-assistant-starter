@@ -55,8 +55,9 @@ import { bumpCallCount, callCount } from './proactive/store.js'
 import { getAgentRuntime } from './runtime/index.js'
 import { PROJECT_ROOT } from './env.js'
 import { onLockedLayout } from './hosted/layout.js'
-import { requestRootUpdate, watchRootUpdate } from './update/root-request.js'
+import { readRootUpdateStatus, requestRootUpdate, watchRootUpdate } from './update/root-request.js'
 import { autoWillInstall, initAutoUpdate, stopAutoUpdate } from './update/auto-service.js'
+import { initMorningMessage, queueMorningMessage, stopMorningMessage, versionsBetween } from './update/morning.js'
 import { hasQueuedForChat } from './web/queue.js'
 import { isManualRelease } from './update/changelog.js'
 import { clearRestartNotice, pendingRestartNotice, restartNoticeMessage, shutdownExitCode } from './infra/restart.js'
@@ -438,6 +439,21 @@ async function main(): Promise<void> {
         else void applyUpdate().catch((err) => logger.warn({ err }, 'Auto-update: install failed'))
       },
     })
+    // What the overnight install did, said once after quiet hours end.
+    void queueMorningMessage({ status: () => readRootUpdateStatus(), runningVersion: getCurrentVersion() })
+    initMorningMessage({
+      changelog: getChangelog,
+      versions: (from, to) => {
+        try {
+          return versionsBetween(readFileSync(resolve(PROJECT_ROOT, 'CHANGELOG.md'), 'utf-8'), from, to)
+        } catch {
+          return [to]
+        }
+      },
+      notify: async (text) => {
+        await adapter.sendMessage(PRIMARY_CHAT_ID, adapter.formatText(text))
+      },
+    })
   }
 
   // Tips (card #273). No model and no network, so nothing here can cost
@@ -534,6 +550,7 @@ async function main(): Promise<void> {
     await runBestEffortCleanup({ name: 'scheduler.stop', cleanup: () => stopScheduler() })
     await runBestEffortCleanup({ name: 'updateNotice.stop', cleanup: () => stopUpdateNotice() })
     await runBestEffortCleanup({ name: 'autoUpdate.stop', cleanup: () => stopAutoUpdate() })
+    await runBestEffortCleanup({ name: 'morningMessage.stop', cleanup: () => stopMorningMessage() })
     if (await isCdpAvailable()) {
       await runBestEffortCleanup({ name: 'chrome.stop', cleanup: async () => stopChrome() })
     }

@@ -67,6 +67,10 @@ export function recordAttempt(a: AutoUpdateAttempt): void {
   setAppState(K_ATTEMPT, JSON.stringify({ at: a.at, from: a.from, to: a.to }))
 }
 
+export function clearAttempt(): void {
+  setAppState(K_ATTEMPT, 'null')
+}
+
 export interface PendingMorning {
   version: string
   from: string
