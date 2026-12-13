@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.106.0 - 2026-12-13
+
+- **New hosted installations require a verified Cloudflare audit witness.** The provisioner checks witness access before creating a server, verifies the new server’s identity before sending credentials, and waits for a successful integrity check before opening setup. Operators who use cloud-init directly must enroll the box before setup. Existing installations keep their current settings.
+
 ## 1.105.1 - 2026-12-11
 
 - **Fixed: skill commands that could not run.** The Apollo and WordPress skills started their scripts with `bash`, which cannot read JavaScript, so every Apollo lookup and every WordPress read or draft failed. The web research and wordsmith skills named their scripts with no `node` in front, which fails with "permission denied" unless the file happens to be executable. The Apollo sequences report could not start at all (it is now `apollo-active-sequences-report.cjs`). The Kanban Zone setup notes pointed at the wrong folder. All of them now run as written. Assistants that already have these skills, unedited, get the fix a few minutes after updating.
