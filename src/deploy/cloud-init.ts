@@ -83,7 +83,7 @@ const SSH_KEY_RE = new RegExp(
 )
 
 /** RFC 1123 label: what a hostname (and our file names) can safely be. */
-const HOST_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/
+const HOST_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/
 
 /**
  * The IANA zones this Node build knows. 'UTC' is unioned in because some
@@ -112,7 +112,7 @@ export function validateSpec(spec: ClientSpec, timezones: string[] = knownTimezo
 
   if (!spec.hostName?.trim()) problems.push('hostName is required (e.g. havn-marina)')
   else if (!HOST_NAME_RE.test(spec.hostName.trim())) {
-    problems.push(`hostName '${spec.hostName}' is not a valid hostname (lowercase letters, digits, hyphens)`)
+    problems.push(`hostName '${spec.hostName}' is not a valid hostname (up to 40 lowercase letters, digits, hyphens for witness registration)`)
   }
 
   if (!spec.timezone?.trim()) problems.push('timezone is required (e.g. America/Toronto)')

@@ -310,15 +310,113 @@ write_files:
       #!/bin/sh
       echo ""
       echo "Havn: provisioned, awaiting first-run setup."
+      echo "  First enroll and verify the witness from the operator machine. See docs/HOSTED-VPS.md."
       echo "  Log in as havn-admin (havn itself cannot log in over ssh). Setup by hand:"
       echo "    sudo -u havn -H bash -c 'cd {{INSTALL_DIR}} && npm run setup'"
       echo "  Full finishing steps, web setup included: docs/HOSTED-VPS.md in the repo."
       echo "  When setup is done:"
-      echo "    sudo node /usr/local/lib/havn/havn-root.mjs import-env && sudo systemctl enable --now havn"
+      echo "    sudo node /usr/local/lib/havn/havn-root.mjs import-env && sudo /usr/local/lib/havn/witness-bootstrap apply && sudo systemctl enable --now havn"
       echo ""
       MOTD
       chmod 0755 /etc/update-motd.d/99-havn
       echo "havn-provision: done $(date -Is)"
+
+  # Setup refuses an existing havn.env. Stage separately and use the root
+  # tool's normal allowlist after setup's own ExecStartPre imports the file.
+  - path: /etc/systemd/system/havn-setup.service.d/90-witness.conf
+    content: |
+      [Service]
+      ExecStartPre=/usr/bin/test -f /etc/havn/witness.verified
+      ExecStartPre=/usr/bin/test -s /etc/havn/witness.pending
+  - path: /etc/systemd/system/havn-setup-done.service.d/90-witness.conf
+    content: |
+      [Service]
+      ExecStartPre=/usr/local/lib/havn/witness-bootstrap apply
+  - path: /etc/systemd/system/havn.service.d/90-witness.conf
+    content: |
+      [Service]
+      ExecStartPre=/usr/local/lib/havn/witness-bootstrap check
+  - path: /usr/local/lib/havn/witness-bootstrap
+    permissions: '0755'
+    content: |
+      #!/bin/bash
+      set -euo pipefail
+      umask 077
+      export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+      box='{{HOST_NAME}}'
+      pending=/etc/havn/witness.pending
+      ready=/etc/havn/witness.verified
+      settings=/etc/havn/havn.env
+      audit=/var/lib/havn-audit/audit.jsonl
+      if [ "$1" = check ]; then
+        # Runs unprivileged. No ongoing network dependency at service boot.
+        test -f "$ready"
+        [[ "$AUDIT_WITNESS_URL" == https://* ]]
+        [[ "$AUDIT_WITNESS_TOKEN" =~ ^$box\.[a-f0-9]{64}$ ]]
+        exit 0
+      fi
+      test "$(id -u)" = 0
+      if [ "$1" = apply ]; then
+        test -f "$ready"
+        test -f "$settings"
+        if [ -f "$pending" ]; then
+          /usr/bin/node /usr/local/lib/havn/havn-root.mjs env-set < "$pending"
+          while IFS= read -r line; do grep -Fxq -f - "$settings" <<< "$line"; done < "$pending"
+          rm -- "$pending"
+        fi
+        exit 0
+      fi
+      test "$2" = "$box"
+      test "$(hostname -s)" = "$box"
+      test -f /var/lib/havn/provisioned
+      test ! -e "$settings"
+      test ! -L "$settings"
+      test -f "$audit"
+      test ! -L "$audit"
+      test ! -s "$audit"
+      lsattr -d "$audit" | grep -q '^[^ ]*a[^ ]* '
+      case "$1" in
+        probe)
+          test ! -e "$pending"
+          test ! -e "$ready"
+          ;;
+        stage)
+          set -C
+          cat > "$pending"
+          ;;
+        verify)
+          cd /opt/havn
+          runuser -u havn -- /usr/bin/env HOME=/home/havn NODE_ENV=production LOG_LEVEL=silent /usr/bin/node --import /opt/havn/dist/src/hosted/node-paths.js --input-type=module -e '
+            import { readFileSync } from "node:fs"
+            import { AuditLog } from "./dist/src/assurance/audit-log.js"
+            const [a,b,end,...rest]=readFileSync(0,"utf8").split("\n")
+            if (end!=="" || rest.length || !a.startsWith("AUDIT_WITNESS_URL=https://") ||
+                !b.startsWith("AUDIT_WITNESS_TOKEN={{HOST_NAME}}.")) process.exit(1)
+            const log=new AuditLog({dir:"/var/lib/havn-audit",workspace:process.cwd()})
+            const v=log.verify()
+            if(!v.ok || v.events!==0) process.exit(1)
+            // Force a fresh full check even on a retry after an interrupted POST.
+            // This bootstrap only accepts an empty log on both ends.
+            const base=a.slice(a.indexOf("=")+1)
+            const headers={authorization:"Bearer "+b.slice(b.indexOf("=")+1),"content-type":"application/json"}
+            async function request(path,init={}) {
+              const res=await fetch(base+"/v1/"+path,{...init,headers,redirect:"error",signal:AbortSignal.timeout(15000)})
+              if(!res.ok) process.exit(1)
+              return res.json()
+            }
+            const {head}=await request("head")
+            if(head.seq!==0 || head.hash!==log.headOf().hash || head.hash!=="0".repeat(64)) process.exit(1)
+            const result=await request("check",{method:"POST",body:JSON.stringify({ok:true,problems:[],full:true})})
+            if(result.ok!==true) process.exit(1)
+          ' < "$pending"
+          ;;
+        seal)
+          test -s "$pending"
+          touch "$ready"
+          ;;
+        *) exit 2 ;;
+      esac
+
 
 runcmd:
   - [bash, /usr/local/lib/havn/provision.sh]
