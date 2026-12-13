@@ -25,6 +25,7 @@ import { PROVE as AUDIT_PROVE, SETUP as AUDIT_SETUP } from '../scripts/hosted/en
 import { PROVE, setupScript } from '../scripts/hosted/enable-egress.js'
 import { CHECK as LOCK_CHECK, LOCK } from '../scripts/hosted/lock-box.js'
 import { BOOTSTRAP, CHECK as MOVE_CHECK, UNDO } from '../scripts/hosted/move-to-opt.js'
+import { bootstrapCommand } from '../scripts/hosted/new-witness.js'
 import { movedEnvScript } from '../scripts/hosted/witness-token.js'
 import { asHavnArgs, LAYOUT_PROBE } from '../scripts/hosted/box-ssh.js'
 import { connectScript, lockedEnvScript } from '../scripts/hosted/maps-token.js'
@@ -95,6 +96,7 @@ const ROOT_SCRIPTS: Record<string, string> = {
   'enable-audit setup': AUDIT_SETUP,
   'move-to-opt bootstrap, check and undo': `${BOOTSTRAP}\n${MOVE_CHECK}\n${UNDO}`,
   'the layout probe': LAYOUT_PROBE,
+  'new-witness, fresh box': (['probe', 'stage', 'verify', 'seal'] as const).map(step => bootstrapCommand('havn-alpha', step)).join('\n'),
   'witness-token, locked box': movedEnvScript('https://w.example', 'tok'),
   'maps-token, locked box': lockedEnvScript('https://m.example'),
   'split-admin stages 1 and 3': `${splitAdminStage1(KEY)}\n${STAGE3}`,
@@ -140,6 +142,7 @@ const HOSTED_SUDO_FILES: Record<string, string> = {
   'provision.ts': 'exempt: only prints a hint (sudo -u havn -H bash); its root step is src/deploy/provision.ts enableSetupCommand',
   'relay-box.ts': 'covered: vault write and check run as havn; its printed hints are in the sudo node scan',
   'split-admin.ts': 'covered: stages 1 and 3',
+  'new-witness.ts': 'covered: all four root-owned bootstrap commands and the rendered cloud-init helper',
   'witness-token.ts': 'covered: locked env script; the old-layout write runs as havn',
 }
 

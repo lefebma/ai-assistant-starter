@@ -42,6 +42,7 @@ interface Call {
 
 /** A Vultr + Cloudflare + box that behaves, with knobs for the failure cases. */
 function world(opts: {
+  spoof?: boolean
   existingInstance?: boolean
   existingDns?: boolean
   bootStatus?: 'done' | 'error'
@@ -85,7 +86,11 @@ function world(opts: {
       if (sshTries === 1) return { code: 255, stdout: '', stderr: 'Connection refused' }
       if (sshTries === 2) return { code: 0, stdout: 'status: running\n', stderr: '' }
       const status = opts.bootStatus ?? 'done'
-      return { code: status === 'error' ? 1 : 0, stdout: `status: ${status}\n${opts.notProvisioned ? '' : 'HAVN_READY\n'}`, stderr: '' }
+      const create = calls.find(c => c.method === 'POST' && c.url.endsWith('/v2/instances'))!
+      const data = Buffer.from(create.body.user_data, 'base64').toString('utf8')
+      const proof = data.match(/content: '([a-f0-9]{64})'/)?.[1] ?? ''
+      if (proof) expect(command).not.toContain(proof)
+      return { code: status === 'error' ? 1 : 0, stdout: `status: ${status}\n${opts.notProvisioned ? '' : 'HAVN_READY\n' + (opts.spoof ? 'wrong' : proof)}`, stderr: '' }
     }
     if (command.includes('enable-setup.js')) {
       return {
@@ -99,6 +104,7 @@ function world(opts: {
 
   const log: string[] = []
   const deps: ProvisionDeps = {
+    witness: { preflight: async () => {}, enroll: async () => {} },
     fetch: fetchFn,
     vultrApiKey: 'vk',
     cloudflareToken: 'ct',
@@ -130,6 +136,33 @@ describe('naming and validation', () => {
 })
 
 describe('provision', () => {
+  it('withholds all credentials when a host lacks the per-install cloud-init proof', async () => {
+    const w = world({ spoof: true })
+    let enrolled = false
+    w.deps.witness.enroll = async () => { enrolled = true }
+    await expect(provision(spec(), w.deps)).rejects.toThrow(/identity/)
+    expect(enrolled).toBe(false)
+    expect(w.sshCalls.some(c => c.includes('enable-setup.js'))).toBe(false)
+  })
+
+  it('requires a witness preflight before spending or changing DNS',async()=>{
+    const w=world()
+    w.deps.witness.preflight=async()=>{throw Error('witness refused')}
+    await expect(provision(spec(),w.deps)).rejects.toThrow('witness refused')
+    expect(w.calls.some(c=>c.method!=='GET')).toBe(false)
+    expect(w.sshCalls).toEqual([])
+  })
+  it('blocks a setup link until witness verification passes and identifies the billable box',async()=>{
+    const w=world()
+    w.deps.witness.enroll=async(box,ip)=>{
+      expect([box,ip]).toEqual(['havn-leif','45.77.1.2'])
+      expect(w.sshCalls.some(c=>c.includes('HAVN_READY'))).toBe(true)
+      throw Error('witness failed')
+    }
+    await expect(provision(spec(),w.deps)).rejects.toThrow(/witness failed[\s\S]+billing/)
+    expect(w.sshCalls.some(c=>c.includes('enable-setup.js'))).toBe(false)
+  })
+
   it('creates the box, backups, DNS, waits for boot, and returns the link', async () => {
     const w = world()
     const r = await provision(spec(), w.deps)
@@ -158,9 +191,9 @@ describe('provision', () => {
     expect(w.sshCalls.filter((c) => c.includes('cloud-init status'))).toHaveLength(3)
     // New boxes run from root-owned /opt/havn (card #308); the cd still happens as root.
     expect(w.sshCalls.at(-1)).toBe('45.77.1.2 sudo node /opt/havn/dist/scripts/hosted/enable-setup.js leif.gethavn.ai')
-    // havn has no general sudo (card #196): the root step logs in as havn-admin, polling as havn.
+    // The service account has no SSH login. Poll and perform privileged steps as havn-admin.
     expect(w.sshUsers.at(-1)).toBe('havn-admin')
-    expect(w.sshUsers.slice(0, -1).every((u) => u === 'havn')).toBe(true)
+    expect(w.sshUsers.slice(0, -1).every((u) => u === 'havn-admin')).toBe(true)
   })
 
   it('gives the box its own maps token after install, and a maps failure does not stop provisioning (card #266)', async () => {

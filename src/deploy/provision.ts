@@ -15,6 +15,7 @@
  * error says which server it is so the operator can look before cleaning up.
  */
 
+import { randomBytes } from 'node:crypto'
 import { DEFAULT_INSTALL_DIR, renderCloudInit, type ClientSpec } from './cloud-init.js'
 
 export type Country = 'us' | 'ca'
@@ -39,7 +40,7 @@ export const RESERVED_NAMES = new Set([
 ])
 
 /** One DNS label; also becomes the hostname havn-<client>. */
-const CLIENT_RE = /^[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?$/
+const CLIENT_RE = /^[a-z0-9]([a-z0-9-]{0,33}[a-z0-9])?$/
 
 export interface ProvisionSpec {
   /** Short client name, e.g. 'leif'. Host havn-leif, address leif.gethavn.ai. */
@@ -60,6 +61,11 @@ export interface SshResult {
 export type SshUser = 'havn' | 'havn-admin'
 
 export interface ProvisionDeps {
+  /** Mandatory for every new hosted installation, including dry-run preflight. */
+  witness: {
+    preflight(box: string): Promise<void>
+    enroll(box: string, host: string): Promise<void>
+  }
   fetch: typeof fetch
   vultrApiKey: string
   cloudflareToken: string
@@ -107,7 +113,7 @@ export function validateProvisionSpec(spec: ProvisionSpec): string[] {
   const problems: string[] = []
   const client = spec.client?.trim() ?? ''
   if (!CLIENT_RE.test(client)) {
-    problems.push('client must be lowercase letters, digits and dashes (e.g. leif or smith-law), up to 42 characters')
+    problems.push('client must be lowercase letters, digits and dashes (e.g. leif or smith-law), up to 35 characters')
   } else if (RESERVED_NAMES.has(client)) {
     problems.push(`client name "${client}" is reserved for the site; pick another`)
   }
@@ -116,14 +122,22 @@ export function validateProvisionSpec(spec: ProvisionSpec): string[] {
 }
 
 /** User-data for the box: the standard template, hostname havn-<client>. */
-export function buildUserData(spec: ProvisionSpec, templates: { cloudInit: string; unit: string }): string {
+export function buildUserData(spec: ProvisionSpec, templates: { cloudInit: string; unit: string }, proof = randomBytes(32).toString('hex')): string {
   const client: ClientSpec = {
     hostName: hostNameFor(spec.client),
     timezone: spec.timezone,
     sshPublicKey: spec.sshPublicKey,
     gitRef: spec.gitRef,
   }
-  return renderCloudInit(templates.cloudInit, templates.unit, client)
+  // A one-use value delivered over the authenticated provider API. The
+  // SSH endpoint must return it unprompted before receiving any credential.
+  if (!/^[0-9a-f]{64}$/.test(proof) || !templates.cloudInit.includes('\nwrite_files:\n'))
+    throw new Error('Cannot install the first-boot identity check.')
+  const template = templates.cloudInit.replace('\nwrite_files:\n', [
+    '', 'write_files:', '  - path: /etc/havn-boot-id', "    permissions: '0600'",
+    "    content: '" + proof + "'", '',
+  ].join('\n'))
+  return renderCloudInit(template, templates.unit, client)
 }
 
 /** Pull the link enable-setup printed, and only one for this address. */
@@ -214,6 +228,7 @@ export async function preflight(spec: ProvisionSpec, deps: ProvisionDeps): Promi
   if (problems.length) throw new StepError(problems.join('\n'))
   const hostName = hostNameFor(spec.client)
   const address = addressFor(spec.client, spec.domain)
+  await deps.witness.preflight(hostName)
   const existing = await vultr(deps, 'GET', `/instances?label=${encodeURIComponent(hostName)}`)
   if ((existing.instances ?? []).length > 0) {
     throw new StepError(`a Vultr server labelled ${hostName} already exists (${existing.instances[0].main_ip})`)
@@ -238,7 +253,8 @@ export async function provision(spec: ProvisionSpec, deps: ProvisionDeps): Promi
   const region = VULTR_REGIONS[spec.country]
 
   // Render first: a template or key problem must stop us before any spend.
-  const userData = buildUserData(spec, deps.templates)
+  const proof = randomBytes(32).toString('hex')
+  const userData = buildUserData(spec, deps.templates, proof)
   await preflight(spec, deps)
 
   deps.log(`Creating ${hostName} in ${region} (${VULTR_PLAN}, Ubuntu 24.04, backups on)...`)
@@ -280,7 +296,7 @@ export async function provision(spec: ProvisionSpec, deps: ProvisionDeps): Promi
 
     deps.log('Waiting for first boot to finish installing (usually 4 to 8 minutes)...')
     await waitFor(deps, `${hostName} to finish installing`, 30 * 60_000, 20_000, async () => {
-      const r = await deps.ssh(ip, 'cloud-init status 2>/dev/null; test -f /var/lib/havn/provisioned && echo HAVN_READY')
+      const r = await deps.ssh(ip, 'cloud-init status 2>/dev/null; test -f /var/lib/havn/provisioned && echo HAVN_READY && sudo -n cat /etc/havn-boot-id', 'havn-admin')
       if (r.code === 255) return null // ssh not reachable yet
       if (/status: error/.test(r.stdout)) {
         throw new StepError(`first boot failed on ${hostName}; see /var/log/havn-provision.log on the box`)
@@ -289,11 +305,15 @@ export async function provision(spec: ProvisionSpec, deps: ProvisionDeps): Promi
         if (!r.stdout.includes('HAVN_READY')) {
           throw new StepError(`first boot finished but ${hostName} is not marked provisioned; see /var/log/havn-provision.log`)
         }
+        if (r.code !== 0 || r.stdout.trimEnd().split('\n').at(-1) !== proof)
+          throw new StepError('First-boot identity check failed. No credentials were sent to this server.')
         return true
       }
       return null
     })
     deps.log('Install finished.')
+    await deps.witness.enroll(hostName, ip)
+    deps.log('Witness enrollment and full check verified for ' + hostName + '.')
 
     if (deps.connectMaps) {
       try {

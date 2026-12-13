@@ -73,7 +73,7 @@ machine you can snapshot, rebuild, and reach without touching their hardware.
 
 `npm run provision` does every step below for you on Vultr: it creates the
 server, turns on daily backups, points `<client>.gethavn.ai` at it, waits for
-first boot, runs `enable-setup`, and prints the email to send the client with
+first boot, enrolls and verifies the audit witness, runs `enable-setup`, and prints the email to send the client with
 their one-time setup link. Run it from your own machine, in a checkout of
 this repo:
 
@@ -81,6 +81,8 @@ this repo:
 export VULTR_API_KEY=...          # from your password manager, not shell history
 export CLOUDFLARE_API_TOKEN=...   # DNS:Edit on the gethavn.ai zone
 export CLOUDFLARE_ZONE_ID=...
+export HAVN_WITNESS_URL=https://your-witness.example
+# Load HAVN_WITNESS_ADMIN_TOKEN from the operator secret store.
 npm run provision -- --client leif --country us --ssh-key ~/.ssh/id_ed25519.pub --name Leif
 ```
 
@@ -90,7 +92,7 @@ npm run provision -- --client leif --country us --ssh-key ~/.ssh/id_ed25519.pub 
 - The box is `havn-<client>`, plan `vc2-1c-2gb` on Ubuntu 24.04, about $12 a
   month with backups (daily, 07:00 UTC). SSH is `ssh havn-admin@<client>.gethavn.ai`,
   by key only; root login is off and Vultr's extra `linuxuser` login is locked.
-- `--dry-run` checks the name is free on Vultr and in DNS and that the
+- `--dry-run` checks the name is free on Vultr, in DNS and at the witness and that the
   user-data renders, and creates nothing. Names the site uses (`www`,
   `staging`, `voice` and others) are refused.
 - It takes 10 to 15 minutes, most of it first boot. It never deletes
@@ -483,7 +485,7 @@ fingerprint of each line's command or path, never the text itself. It keeps
 every batch under a bucket lock, so nothing it holds can be deleted or
 overwritten for 400 days. If a box's log is ever rewritten, the witness refuses
 the box's next send, and the box stops sending and records why in
-`/var/lib/havn-audit/witness-state.json`. To connect a box, run
+`/var/lib/havn-audit/witness-state.json`. For an existing installation with a validated chain, run
 `npm run witness-token -- <box-name> <ip>` and then restart the box.
 
 **Checks.** A connected box checks its log against the witness every hour and
@@ -720,15 +722,30 @@ When it finishes you'll see the MOTD on login:
 
 ```
 Havn: provisioned, awaiting first-run setup.
+  First enroll and verify the witness from the operator machine. See docs/HOSTED-VPS.md.
   Log in as havn-admin (havn itself cannot log in over ssh). Setup by hand:
     sudo -u havn -H bash -c 'cd /opt/havn && npm run setup'
   Full finishing steps, web setup included: docs/HOSTED-VPS.md in the repo.
   When setup is done:
-    sudo node /usr/local/lib/havn/havn-root.mjs import-env && sudo systemctl enable --now havn
+    sudo node /usr/local/lib/havn/havn-root.mjs import-env && sudo /usr/local/lib/havn/witness-bootstrap apply && sudo systemctl enable --now havn
 ```
 
 Provisioning leaves the systemd unit **registered but disabled**: the
 service has nothing to run on yet. That is the point of the finishing steps.
+
+## Mandatory witness enrollment for new boxes
+
+Every new hosted installation needs a unique, never-reused name (40 characters maximum including the prefix). Serialize enrollment for a given name. The registry hides retired names and its issue endpoint rotates credentials. Check the operator inventory including retirements before choosing the name. Never use a retired name for a new customer.
+
+The Vultr provisioner runs this step automatically. Before it sends credentials, the SSH endpoint must return the random per-install value delivered through the authenticated provider API. For manual cloud-init installations, first verify the SSH host key for the exact IPv4 address. From your operator machine, set the two witness environment variables above and run this before either web or terminal setup.
+
+```bash
+npx tsx scripts/hosted/new-witness.ts enroll <box-name> <IPv4>
+```
+
+The operator secret stays local. The new box receives only its own token over SSH stdin. Its empty append-only log must verify and match the empty Cloudflare chain. The box sends a full check and the operator independently checks its receipt before web setup can start. No synthetic customer event is required. Root keeps the pending settings separate until setup imports the owner's settings. The web handoff then applies them using the root tool. Service starts check the local configuration offline so an outage at the witness cannot interrupt a configured assistant.
+
+Withhold the setup link on failure. If a token was staged but verification failed, fix connectivity and use the same command with `verify` in place of `enroll`. This repeats the full check without issuing a new token. Never retry a creation blindly. If issuance was interrupted before staging, reconcile the named registration manually. After first start, confirm a fresh hourly heartbeat and daily check via the operator status endpoint. Compare the chain after the first audited action. Any unmatched event, conflict or stale check blocks sign-off.
 
 ## If provisioning fails
 
@@ -815,6 +832,7 @@ npm run setup
 On a box in `/opt/havn` the wizard writes its settings to `store/setup-env`.
 Import them as `havn-admin` before you start the service:
 `sudo node /usr/local/lib/havn/havn-root.mjs import-env`.
+On a new installation follow it with `sudo /usr/local/lib/havn/witness-bootstrap apply` before enabling Havn.
 
 Answer the questions (platform, AI access, email, voice, websites, bot token) as on any
 install. A box on the managed AI key is not asked about AI access or voice.
@@ -1449,6 +1467,4 @@ access, which connections made through this runbook already have.
 
 ## Rebuild from scratch
 
-The whole point of cloud-init: destroy the server, re-run the create command
-with a freshly generated user-data, restore the backup over the fresh install, `sudo systemctl enable --now havn`.
-Twenty minutes, no archaeology.
+A restore continues an existing identity and chain. Preserve the original instance and witness credentials while you compare the backup to the existing witness. Do not run new-box enrollment on a restored log or reset the witness head. Keep the replacement offline until the operator has reconciled the chain, restored the matching settings and confirmed an authenticated full check. Recovery needs separate operator review before startup.

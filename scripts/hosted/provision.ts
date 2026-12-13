@@ -12,6 +12,7 @@
  *   VULTR_API_KEY          Vultr API key
  *   CLOUDFLARE_API_TOKEN   DNS:Edit on the gethavn.ai zone
  *   CLOUDFLARE_ZONE_ID     that zone's id
+ *   HAVN_WITNESS_URL, HAVN_WITNESS_ADMIN_TOKEN   mandatory audit witness
  *   HAVN_MAPS_URL, HAVN_MAPS_ADMIN_TOKEN   optional: give the box its own maps
  *                          proxy token (card #266, deploy/maps-proxy)
  *   HAVN_CONNECT_ADMIN_TOKEN optional: register the box with the sign-in relay
@@ -19,7 +20,7 @@
  *                          HAVN_CONNECT_URL overrides https://connect.gethavn.ai
  *
  * --dry-run checks the inputs, renders the user-data and confirms the name is
- * free on Vultr and in DNS, without creating anything.
+ * free on Vultr, in DNS and at the witness without creating anything.
  */
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -40,6 +41,7 @@ import {
   type SshResult,
   type SshUser,
 } from '../../src/deploy/provision.js'
+import { requiredWitness } from './new-witness.js'
 import { resolveSshKey } from '../make-cloud-init.js'
 import { connectBox, mapsAdminFromEnv } from './maps-token.js'
 import { cleanRelayLabel, connectRelayBox, defaultLabel, relayAdminFromEnv } from './relay-box.js'
@@ -54,7 +56,7 @@ const USAGE = `Usage: npm run provision -- --client <name> --country <us|ca> --s
   --timezone <tz>     IANA timezone (default America/New_York for us, America/Toronto for ca)
   --dry-run           Check everything, create nothing
 
-Environment: VULTR_API_KEY, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ZONE_ID
+Environment: VULTR_API_KEY, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ZONE_ID, HAVN_WITNESS_URL, HAVN_WITNESS_ADMIN_TOKEN
 Optional: HAVN_MAPS_URL + HAVN_MAPS_ADMIN_TOKEN (maps), HAVN_CONNECT_ADMIN_TOKEN (sign-in relay)`
 
 const DEFAULT_TZ: Record<Country, string> = { us: 'America/New_York', ca: 'America/Toronto' }
@@ -98,7 +100,7 @@ export function parseProvisionArgs(argv: string[]): Cli {
   }
 }
 
-/** ssh as havn (or havn-admin for root steps); a fresh box on a recycled IP must not trip an old host key. */
+/** SSH as havn-admin (new boxes disable havn login); a fresh box on a recycled IP must not trip an old host key. */
 function makeSsh(): (host: string, command: string, user?: SshUser) => Promise<SshResult> {
   const cleared = new Set<string>()
   return (host, command, user = 'havn') => {
@@ -115,6 +117,8 @@ function makeSsh(): (host: string, command: string, user?: SshUser) => Promise<S
         '-o', 'BatchMode=yes',
         '-o', 'ConnectTimeout=10',
         '-o', 'StrictHostKeyChecking=accept-new',
+        '-o', 'UpdateHostKeys=no',
+        '-o', 'ForwardAgent=no',
         `${user}@${host}`,
         command,
       ])
@@ -152,8 +156,12 @@ async function main(): Promise<void> {
     console.error(err instanceof Error ? err.message : String(err))
     process.exit(1)
   }
+  const witness = requiredWitness()
+  // Keep the admin secret out of ssh, key management and all other subprocesses.
+  delete process.env.HAVN_WITNESS_ADMIN_TOKEN
   const deps: ProvisionDeps = {
     fetch,
+    witness,
     ...(maps ? { connectMaps: (box: string, host: string) => connectBox(maps, box, host) } : {}),
     ...(relay
       ? { connectRelay: async (box: string, host: string, address: string) => void (await connectRelayBox(relay!, box, host, address, cli.label, undefined, { removeOnFailure: true })) }
