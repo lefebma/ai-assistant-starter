@@ -133,7 +133,11 @@ describe('/authorize level', () => {
 describe('lowering a chat takes back everything it opened with more access', () => {
   it('drops its voice links, voice sessions and voice conversations, and its pending flows', async () => {
     const { mintVoiceLink, resolveVoiceToken } = await import('../src/voice-links.js')
-    const { conversationSessions } = await import('../src/voice-conversations.js')
+    const { conversationSessions, trackVoiceRun } = await import('../src/voice-conversations.js')
+    const running = new AbortController()
+    const untrack = trackVoiceRun('group', running)
+    const otherRun = new AbortController()
+    trackVoiceRun('other', otherRun)
     const { as, sent } = harness()
     const owner = as('owner')
     await owner('/authorize add group')
@@ -146,6 +150,9 @@ describe('lowering a chat takes back everything it opened with more access', () 
     await owner('/authorize level group limited')
     expect(resolveVoiceToken(typeof link === 'string' ? link : link.token)).toBeNull()
     expect(conversationSessions.has('voice:group:abc')).toBe(false)
+    expect(running.signal.aborted).toBe(true) // a voice completion already running is stopped
+    expect(otherRun.signal.aborted).toBe(false)
+    untrack()
     expect(conversationSessions.has('voice:other:abc')).toBe(true)
     sent.length = 0
     await as('group')('Send')

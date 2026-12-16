@@ -15,7 +15,7 @@ import { withActor } from './assurance/audit-trail.js'
 import { createLiveSession, liveStatus, LiveSessionError, endLiveSession, memoryChatId } from './voice-live.js'
 import { listVoiceCalls, getVoiceCall, deleteVoiceCall } from './voice-history.js'
 import { isLimitedChat } from './chat-access.js'
-import { conversationSessions } from './voice-conversations.js'
+import { conversationSessions, trackVoiceRun } from './voice-conversations.js'
 import { sendPlatformMessage, runShortcutTurn, deliverToChat, isChatAllowed } from './bot.js'
 import { isChatBusy } from './agent.js'
 import { resolveShortcutToken } from './shortcut-tokens.js'
@@ -421,6 +421,10 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   // a handoff to chat the response is already ended, so the run carries on.
   const hangUp = new AbortController()
   res.on('close', () => { if (!res.writableEnded) hangUp.abort() })
+  // Lowering this chat's access (card #293) stops the run, and a run that finishes after it never saves its session.
+  const untrack = trackVoiceRun(auth.chatId, hangUp)
+  res.on('close', untrack)
+  const mayKeepSession = () => !(auth.chatId && isLimitedChat(auth.chatId))
 
   // The voice service speaks the answer, real names and all: while the
   // privacy filter is on (card #187) the call gets a notice instead.
@@ -443,7 +447,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
     const { text } = turn
     if (hangUp.signal.aborted) return
     const keep = sessionToStore(turn)
-    if (keep) conversationSessions.set(convoKey, keep)
+    if (keep && mayKeepSession()) conversationSessions.set(convoKey, keep)
     else if (keep === null) conversationSessions.delete(convoKey)
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify(openaiComplete(completionId, model, text ?? '')))
@@ -495,7 +499,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
     const { text } = turn
     if (hangUp.signal.aborted) return
     const keep = sessionToStore(turn)
-    if (keep) conversationSessions.set(convoKey, keep)
+    if (keep && mayKeepSession()) conversationSessions.set(convoKey, keep)
     else if (keep === null) conversationSessions.delete(convoKey)
 
     if (handedOffToChat) {

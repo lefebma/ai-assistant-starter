@@ -53,7 +53,7 @@ import { synthesizeSpeech, transcribeAudio, voiceCapabilities } from './voice.js
 import { mintWebLink, revokeAllWebSessions, webAppUrl } from './web/sessions.js'
 import { mintVoiceLink, revokeVoiceLinks, voiceLinkMessage, voiceLinkUrl } from './voice-links.js'
 import { revokeVoiceSessions } from './voice-sessions.js'
-import { forgetVoiceConversations } from './voice-conversations.js'
+import { abortVoiceRuns, forgetVoiceConversations } from './voice-conversations.js'
 import { cancelLiveForChat } from './voice-live.js'
 import { buildPhotoMessage, buildDocumentMessage, buildVideoMessage, buildAttachmentMessage, UPLOADS_DIR } from './media.js'
 import { applyReplyContext, type ReplyContext } from './prompt-safety.js'
@@ -1895,6 +1895,7 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
       revokeVoiceLinks(targetId)
       revokeVoiceSessions(targetId)
       forgetVoiceConversations(targetId)
+      abortVoiceRuns(targetId)
       try { cancelLiveForChat(targetId) } catch (err) { logger.error({ err, chatId: targetId }, 'could not end the voice call of a lowered chat') }
       // Or finish a flow it started with more access (a /secret set, a support or feature request draft).
       secretFlow.cancelPending(targetId)
