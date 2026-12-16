@@ -14,6 +14,8 @@ import { runAgent } from './agent.js'
 import { withActor } from './assurance/audit-trail.js'
 import { createLiveSession, liveStatus, LiveSessionError, endLiveSession, memoryChatId } from './voice-live.js'
 import { listVoiceCalls, getVoiceCall, deleteVoiceCall } from './voice-history.js'
+import { isLimitedChat } from './chat-access.js'
+import { conversationSessions, trackVoiceRun } from './voice-conversations.js'
 import { sendPlatformMessage, runShortcutTurn, deliverToChat, isChatAllowed } from './bot.js'
 import { isChatBusy } from './agent.js'
 import { resolveShortcutToken } from './shortcut-tokens.js'
@@ -95,8 +97,6 @@ export function handoffAck(platform: PlatformName): string {
 
 type Msg = { role: 'system' | 'user' | 'assistant'; content: string }
 
-// ElevenLabs conversation_id -> Claude Code session_id
-const conversationSessions = new Map<string, string>()
 
 const PUBLIC_DIR = resolve(PROJECT_ROOT, 'public')
 
@@ -421,6 +421,9 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   // a handoff to chat the response is already ended, so the run carries on.
   const hangUp = new AbortController()
   res.on('close', () => { if (!res.writableEnded) hangUp.abort() })
+  // Lowering this chat's access (card #293) stops the run, and a run that finishes after it never saves its session.
+  const untrack = trackVoiceRun(auth.chatId, hangUp)
+  const mayKeepSession = () => !(auth.chatId && isLimitedChat(auth.chatId))
 
   // The voice service speaks the answer, real names and all: while the
   // privacy filter is on (card #187) the call gets a notice instead.
@@ -439,11 +442,11 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   }
 
   if (!stream) {
-    const turn = await withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, undefined, undefined, 'chat', hangUp.signal))
+    const turn = await Promise.resolve(withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, undefined, undefined, 'chat', hangUp.signal, undefined, { accessChatId: auth.chatId ?? undefined }))).finally(untrack)
     const { text } = turn
     if (hangUp.signal.aborted) return
     const keep = sessionToStore(turn)
-    if (keep) conversationSessions.set(convoKey, keep)
+    if (keep && mayKeepSession()) conversationSessions.set(convoKey, keep)
     else if (keep === null) conversationSessions.delete(convoKey)
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify(openaiComplete(completionId, model, text ?? '')))
@@ -491,11 +494,11 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   }
 
   try {
-    const turn = await withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, onPartial, undefined, 'chat', hangUp.signal))
+    const turn = await Promise.resolve(withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, onPartial, undefined, 'chat', hangUp.signal, undefined, { accessChatId: auth.chatId ?? undefined }))).finally(untrack)
     const { text } = turn
     if (hangUp.signal.aborted) return
     const keep = sessionToStore(turn)
-    if (keep) conversationSessions.set(convoKey, keep)
+    if (keep && mayKeepSession()) conversationSessions.set(convoKey, keep)
     else if (keep === null) conversationSessions.delete(convoKey)
 
     if (handedOffToChat) {
@@ -872,6 +875,15 @@ export function startHttpServer(port: number = HTTP_PORT): void {
       }
       serveStatic(req, res, '/voice.html')
       return
+    }
+    // The cockpit shows and runs the owner's work. A voice link of a limited chat (card #293) is not the owner's.
+    if (url.pathname.startsWith('/api/cockpit/')) {
+      const caller = authContext(req)
+      if (caller.chatId && isLimitedChat(caller.chatId)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'limited_chat' }))
+        return
+      }
     }
     if (req.method === 'GET' && url.pathname === '/api/cockpit/usage') {
       handleCockpitJson(req, res, () => getUsageSnapshot())

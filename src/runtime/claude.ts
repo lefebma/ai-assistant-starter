@@ -33,6 +33,7 @@ import {
 import type { AgentRunOptions, AgentRunResult, AgentRuntime, RunScope } from './types.js'
 import { turnChat } from '../memory/turn-context.js'
 import { briefWithDecisions } from '../memory/decisions.js'
+import { LIMITED_ROLE, LIMITED_SYSTEM_PROMPT } from '../assurance/roles.js'
 import { recordClaudeModels } from '../models/claude-models.js'
 import { isMissingSession } from './missing-session.js'
 
@@ -650,7 +651,11 @@ export class ClaudeAgentRuntime implements AgentRuntime {
             ...(options.effort ? { effort: options.effort } : {}),
             cwd,
             permissionMode: 'bypassPermissions',
-            settingSources: ['project', 'user'],
+            // A limited chat (card #293) gets neither the owner's CLAUDE.md and user settings nor
+            // their imports: they describe the owner and the machine, and the model could repeat them.
+            ...(options.scope?.role === LIMITED_ROLE.id
+              ? { settingSources: [] as [], systemPrompt: LIMITED_SYSTEM_PROMPT }
+              : { settingSources: ['project', 'user'] as ('project' | 'user')[] }),
             includePartialMessages: Boolean(onPartial),
             abortController,
             ...(sessionId ? { resume: sessionId } : {}),

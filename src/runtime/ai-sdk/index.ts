@@ -28,6 +28,7 @@ import type { AgentRunOptions, AgentRunResult, AgentRuntime, RunScope } from '..
 import { cachedSystem, historyMaxBytes, reconcileHistory, trimHistory, withCacheBreakpoint } from './history.js'
 import { loadMcpTools } from './mcp.js'
 import { buildSystemPrompt } from './prompt.js'
+import { LIMITED_ROLE, LIMITED_SYSTEM_PROMPT } from '../../assurance/roles.js'
 import { configuredProvider, resolveModel } from './provider.js'
 import { localModelHost, privacyOnFor, privateModel, withPrivacy } from '../../privacy/index.js'
 import { recordUsage, type UsageMeter } from '../../metering.js'
@@ -280,7 +281,7 @@ export class AiSdkAgentRuntime implements AgentRuntime {
     logger.info({ provider, modelId, cwd, toolCount: Object.keys(tools).length }, 'AI SDK agent configured')
     return new ToolLoopAgent({
       model: sent,
-      instructions: cachedSystem(buildSystemPrompt(cwd)),
+      instructions: cachedSystem(opts.scope?.role === LIMITED_ROLE.id ? LIMITED_SYSTEM_PROMPT : buildSystemPrompt(cwd)),
       tools,
       stopWhen: [stepCountIs(MAX_STEPS), atCapNow],
       ...tuned,

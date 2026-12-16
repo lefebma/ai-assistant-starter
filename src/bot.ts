@@ -18,7 +18,7 @@ import { getSession, setSession, clearSession, getMemoriesForChat, getSessionMet
 import { sessionToStore } from './runtime/missing-session.js'
 import { createTask, getAllTasks, deleteTask, pauseTask, resumeTask, setTaskRole } from './db.js'
 import { loadRoles } from './assurance/roles.js'
-import { addAuthorizedChat, removeAuthorizedChat, getAuthorizedChats, isAuthorizedChat } from './db.js'
+import { addAuthorizedChat, removeAuthorizedChat, getAuthorizedChats, isAuthorizedChat, setAuthorizedChatLevel } from './db.js'
 import { claimButtonClick } from './db.js'
 import { getChatModel, setChatModel } from './models/chat-model.js'
 import { modelMenu, switchModel, switchToRef, modelForClick, type ModelSwitch } from './models/command.js'
@@ -52,10 +52,14 @@ import { projectCommand } from './projects/command.js'
 import { synthesizeSpeech, transcribeAudio, voiceCapabilities } from './voice.js'
 import { mintWebLink, revokeAllWebSessions, webAppUrl } from './web/sessions.js'
 import { mintVoiceLink, revokeVoiceLinks, voiceLinkMessage, voiceLinkUrl } from './voice-links.js'
+import { revokeVoiceSessions } from './voice-sessions.js'
+import { abortVoiceRuns, forgetVoiceConversations } from './voice-conversations.js'
+import { cancelLiveForChat } from './voice-live.js'
 import { buildPhotoMessage, buildDocumentMessage, buildVideoMessage, buildAttachmentMessage, UPLOADS_DIR } from './media.js'
 import { applyReplyContext, type ReplyContext } from './prompt-safety.js'
 import { extractFileMarkers } from './outbound-files.js'
 import { deliverFiles, sendTextWithFiles } from './outbound-delivery.js'
+import { isLimitedChat } from './chat-access.js'
 import { mintShortcutToken, revokeShortcutToken, shortcutTokenInfo } from './shortcut-tokens.js'
 import {
   SHORTCUT_TEMPLATE,
@@ -219,6 +223,18 @@ async function sendRequestReply(adapter: PlatformAdapter, chatId: string, r: Req
   else await adapter.sendMessage(chatId, formatted, { parseMode: 'html' })
 }
 
+/**
+ * The only commands a limited chat may use (card #293). Everything else either
+ * acts on this machine (/browser, /update, /skill, /dashboard, /audit), reaches
+ * other chats' turns (/steer), schedules or sends on the owner's behalf
+ * (/schedule, /support, /request, /shortcut), or hands out web or voice access
+ * (/app, /voice). A list of what is allowed, so a command added later is
+ * refused until someone decides.
+ */
+export const LIMITED_CHAT_COMMANDS: ReadonlySet<string> = new Set([
+  '/start', '/chatid', '/newchat', '/forget', '/model', '/effort', '/cancel', '/help', '/version', '/memory', '/decide', '/decisions',
+])
+
 function isPrimaryChat(chatId: string): boolean {
   return !!PRIMARY_CHAT_ID && chatId === PRIMARY_CHAT_ID
 }
@@ -365,7 +381,7 @@ async function runTurn(
   // to a skill even when the message lacks a literal trigger word. Kept as its
   // own block (not via ContextEngine) so it bypasses the "prior conversation
   // history" framing and the engine's token-budget truncation.
-  const skillIndex = buildSkillIndex()
+  const skillIndex = isLimitedChat(chatId) ? '' : buildSkillIndex()
 
   // Build memory context via ContextEngine
   const memoryContext = await contextEngine.buildContext(scope, rawText)
@@ -825,7 +841,7 @@ async function shortcutTurn(chatId: string, rawText: string, signal: AbortSignal
   if (scopeGone(scope)) return 'That project was deleted.'
   markLane(chatId, 'chat')
   try {
-    const skillIndex = buildSkillIndex()
+    const skillIndex = isLimitedChat(chatId) ? '' : buildSkillIndex()
     const memoryContext = await contextEngine.buildContext(scope, rawText)
     const fullMessage = [skillIndex, memoryContext, projectBlock(scope), ledgerBlock(scope), SHORTCUT_FRAMING, rawText].filter(Boolean).join('\n\n')
     const sessionId = getSession(scope) ?? undefined
@@ -967,7 +983,7 @@ async function webTurn(input: WebTurnInput, key: string, signal: AbortSignal): P
   noteOwnerActive(isPrimaryChat(chatId))
   markLane(key, 'chat')
   try {
-    const skillIndex = buildSkillIndex()
+    const skillIndex = isLimitedChat(chatId) ? '' : buildSkillIndex()
     const memoryContext = await contextEngine.buildContext(scope, text)
     const fullMessage = [skillIndex, memoryContext, projectBlock(scope), ledgerBlock(scope), DECISION_INSTRUCTION, REMEMBER_INSTRUCTION, EGRESS === 'enforce' ? SITE_REFUSAL_INSTRUCTION : '', framing, text].filter(Boolean).join('\n\n')
     logger.info({ chatId, key, messageLength: text.length }, 'Processing web message')
@@ -1838,9 +1854,9 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
     }
     const lines = chats.map((c) => {
       const label = c.label ? ` (${c.label})` : ''
-      return `${c.chat_id}${label} - added ${new Date(c.created_at * 1000).toLocaleDateString()}`
+      return `${c.chat_id}${label} - ${c.access_level === 'full' ? 'full access' : 'limited'} - added ${new Date(c.created_at * 1000).toLocaleDateString()}`
     })
-    await adapter.sendMessage(chatId, `Authorized chats:\n${lines.join('\n')}`)
+    await adapter.sendMessage(chatId, `Authorized chats:\n${lines.join('\n')}\n\nLimited chats can talk and search the web, but cannot read files, run commands or use mail, calendar or other connections. Change one with /authorize level <chat_id> full|limited.`)
     return
   }
 
@@ -1852,8 +1868,47 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
     }
     const label = parts.slice(3).join(' ') || null
     addAuthorizedChat(targetId, label, chatId)
+    // Authorizing starts the chat limited, so a session it built up with more access starts over.
+    clearChatSessions(targetId)
     unauthorizedReplied.delete(targetId)
-    await adapter.sendMessage(chatId, `Chat ${targetId} authorized.${label ? ` Label: ${label}` : ''}`)
+    await adapter.sendMessage(chatId, `Chat ${targetId} authorized with limited access: it can talk and search the web, but cannot read files, run commands or use your accounts.${label ? ` Label: ${label}` : ''} Give it everything with /authorize level ${targetId} full.`)
+    return
+  }
+
+  if (subcmd === 'level') {
+    const targetId = parts[2]
+    const level = parts[3]?.toLowerCase()
+    if (!targetId || (level !== 'full' && level !== 'limited')) {
+      await adapter.sendMessage(chatId, 'Usage: /authorize level <chat_id> full|limited')
+      return
+    }
+    if (targetId === chatId || isPrimaryChat(targetId)) {
+      await adapter.sendMessage(chatId, 'The primary chat always has full access.')
+      return
+    }
+    const changed = setAuthorizedChatLevel(targetId, level)
+    // Lowering a chat must not leave it resuming a session that read private files while it had them.
+    if (changed && level === 'limited') {
+      clearChatSessions(targetId)
+      revokeAllWebSessions(targetId)
+      // Nor may it keep a voice link, a voice call or a voice conversation it opened with more access.
+      revokeVoiceLinks(targetId)
+      revokeVoiceSessions(targetId)
+      forgetVoiceConversations(targetId)
+      abortVoiceRuns(targetId)
+      try { cancelLiveForChat(targetId) } catch (err) { logger.error({ err, chatId: targetId }, 'could not end the voice call of a lowered chat') }
+      // Or finish a flow it started with more access (a /secret set, a support or feature request draft).
+      secretFlow.cancelPending(targetId)
+      pendingSupport.delete(targetId)
+      awaitingSupportDescription.delete(targetId)
+      requestFlow.clear(targetId)
+      // A turn already running keeps the tools it started with, so stop it and what waits behind it.
+      turnQueue.cancel(targetId)
+      cancelWebTurnsForChat(targetId)
+    }
+    await adapter.sendMessage(chatId, changed
+      ? `Chat ${targetId} now has ${level === 'full' ? 'full access' : 'limited access'}.`
+      : `Chat ${targetId} is not authorized. Add it first with /authorize add ${targetId}.`)
     return
   }
 
@@ -1868,7 +1923,7 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
     return
   }
 
-  await adapter.sendMessage(chatId, 'Usage: /authorize [add|remove|list]')
+  await adapter.sendMessage(chatId, 'Usage: /authorize [add|remove|list|level]')
 }
 
 /**
@@ -2182,7 +2237,7 @@ async function routeText(adapter: PlatformAdapter, msg: IncomingMessage, opts: {
   // (or Edit) is the problem description. A web message that waited in the
   // queue skips both, as it skips /secret above: it was sent before the
   // draft or the question, so it is not the answer (card #250).
-  if (!opts.fromQueue) {
+  if (!opts.fromQueue && !isLimitedChat(chatId)) {
     if (pendingSupport.has(chatId) && /^(send|edit|discard)$/i.test(trimmed)) {
       if (await resolveSupportAction(adapter, chatId, trimmed)) return true
     }
@@ -2208,6 +2263,12 @@ async function routeText(adapter: PlatformAdapter, msg: IncomingMessage, opts: {
   // without it a handled command is indistinguishable from a dropped one.
   if (trimmed.startsWith('/')) {
     logger.info({ chatId, command: cmd }, 'Handling command')
+  }
+  // A limited chat (card #293) gets only the commands in LIMITED_CHAT_COMMANDS.
+  if (isLimitedChat(chatId) && trimmed.startsWith('/') && !LIMITED_CHAT_COMMANDS.has(cmd)) {
+    logger.info({ chatId, command: cmd }, 'Refused a command in a limited chat')
+    await adapter.sendMessage(chatId, 'This chat has limited access and cannot do that. Only the owner can, from their own chat.')
+    return true
   }
   if (cmd === '/start') {
     await adapter.sendMessage(chatId, 'AI Assistant is running. Send me anything and I\'ll process it with Claude Code.')

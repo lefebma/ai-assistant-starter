@@ -16,7 +16,7 @@ vi.mock('../src/config.js', async (orig) => ({
 }))
 
 import { createBot, turnsIdle } from '../src/bot.js'
-import { initDatabase, setSession, addAuthorizedChat } from '../src/db.js'
+import { initDatabase, setSession, addAuthorizedChat, setAuthorizedChatLevel, setAuthorizedChatLevel } from '../src/db.js'
 import { getToolGuard } from '../src/assurance/tool-guard.js'
 import { STORE_DIR } from '../src/config.js'
 
@@ -46,6 +46,7 @@ describe('/guard resume', () => {
 
   it('lists a stopped chat by name, then resumes it by id', async () => {
     addAuthorizedChat('c2', 'Front desk', 'owner')
+    setAuthorizedChatLevel('c2', 'full')
     setSession('c2', 'feedbeef-0000-1111')
     const g = getToolGuard('enforce', STORE_DIR)
     for (let i = 0; i < 5; i++) g.check({ session: 'feedbeef-0000-1111', tool: 'Bash', input: { command: 'cat .env' } })
@@ -65,6 +66,7 @@ describe('/guard resume', () => {
 
   it('is refused outside the owner chat', async () => {
     addAuthorizedChat('c3', 'Other', 'owner')
+    setAuthorizedChatLevel('c3', 'full')
     const { send, sent } = harness()
     await send('/guard resume all', 'c3')
     expect(sent.at(-1)).toMatch(/only available in the owner's chat/)

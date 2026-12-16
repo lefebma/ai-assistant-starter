@@ -8,6 +8,7 @@
  * runtime) because it is provider-neutral chat concurrency, not a property
  * of any one model harness.
  */
+import { scopeForChatAccess } from './chat-access.js'
 import { busyRuntimeIds, getAgentRuntime, resolveRuntimeId, resolveTurnRuntime, type RuntimeLane } from './runtime/index.js'
 import { sessionRuntimeOf, stampSessionRuntime } from './runtime/session-runtime.js'
 import { effortLevelsFor, fitEffort } from './models/effort.js'
@@ -69,7 +70,7 @@ export async function runAgent(
   lane: RuntimeLane = 'chat',
   signal?: AbortSignal,
   scope?: RunScope,
-  opts?: { model?: string; effort?: 'low' | 'medium' | 'high' | 'xhigh'; chatId?: string; /** The project scope of this turn, for subagent briefs (card #281). */ scope?: string }
+  opts?: { model?: string; effort?: 'low' | 'medium' | 'high' | 'xhigh'; chatId?: string; /** The chat whose access level caps this turn, for callers that name no chat of their own (a voice link). */ accessChatId?: string; /** The project scope of this turn, for subagent briefs (card #281). */ scope?: string }
 ): Promise<AgentRunResult> {
   // One turn is one run for the effect journal (card #229), unless the caller
   // already named the run: a scheduled job or an approval card.
@@ -77,6 +78,10 @@ export async function runAgent(
   // The chat's /model choice may name another provider's model, which runs on
   // the runtime that can reach it (card #270).
   const turn = resolveTurnRuntime(lane, opts?.model)
+  // A chat the owner has not given full access runs under the limited role,
+  // whatever surface the turn came from and whatever role a task asked for
+  // (card #293). Enforced here so no caller can forget it.
+  scope = scopeForChatAccess(opts?.accessChatId ?? opts?.chatId, scope)
   // A session written by the other runtime cannot be resumed here: start
   // fresh. An unstamped session predates the stamp and was written by the
   // lane's own runtime.

@@ -96,6 +96,7 @@ beforeAll(async () => {
   const db = await import('../src/db.js')
   db.initDatabase()
   db.addAuthorizedChat('777', 'second person', '4242')
+  db.setAuthorizedChatLevel('777', 'full')
   const sessions = await import('../src/web/sessions.js')
   ;({ setScope, getScope, forget } = await import('../src/web/drive-scope.js'))
   chooseDefaults()

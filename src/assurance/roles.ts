@@ -63,6 +63,33 @@ export interface RoleSpec {
 /** Read-only basics every role with a shell gets. */
 const READ_BASICS = ['date', 'ls', 'pwd', 'cat', 'head', 'tail', 'grep', 'rg', 'wc', 'echo', 'sort', 'uniq', 'jq', 'find', 'cut', 'tr', 'basename', 'dirname', 'which']
 
+/**
+ * The role every limited chat runs under (card #293). Not a choice for a
+ * scheduled job and not editable: it is the one thing standing between an
+ * authorized group and the owner's files, shell and connected accounts. No
+ * shell, so no way round a folder rule; no file tools; no MCP servers; no
+ * subagents (they would inherit the tool set, but the point is that there is
+ * nothing to inherit). The model can still answer, remember the chat and look
+ * things up on the web.
+ */
+export const LIMITED_ROLE: RoleSpec = {
+  id: 'limited',
+  summary: 'Answers and web lookups only. No files, shell, page fetching, mail, calendar or other connections. For chats the owner has not given full access.',
+  // WebSearch only: WebFetch is fetched from this machine, so it reaches its own loopback services.
+  tools: ['WebSearch'],
+  egress: { read: ['@approved', '@read'] },
+}
+
+/**
+ * What a limited chat's model is told instead of the owner's CLAUDE.md,
+ * personality and user settings, which describe the owner and the machine.
+ */
+export const LIMITED_SYSTEM_PROMPT =
+  'You are an assistant answering in a chat with limited access. You can answer questions and look things up on the web. '
+  + 'You cannot read files, run commands, or use anyone\'s mail, calendar, accounts or other connections, and you have no '
+  + 'knowledge of the owner\'s files or accounts. If asked to do any of that, say plainly that this chat cannot do it and that '
+  + 'the owner can change that. Keep replies short and clear.'
+
 export const BUILTIN_ROLES: RoleSpec[] = [
   {
     id: 'inbox-triage',
@@ -107,7 +134,9 @@ export const BUILTIN_ROLES: RoleSpec[] = [
     summary: 'Every tool, as in chat. The same as giving the task no role.',
     tools: ['*'],
   },
+  LIMITED_ROLE,
 ]
+
 
 /** Roles: built-ins, then any in roles.json (same id replaces a built-in). */
 export function loadRoles(path?: string): Map<string, RoleSpec> {
@@ -117,6 +146,8 @@ export function loadRoles(path?: string): Map<string, RoleSpec> {
     const custom = JSON.parse(readFileSync(path, 'utf-8')) as Array<Omit<RoleSpec, 'params'> & { params?: Record<string, { params?: Record<string, { type: string; pattern?: string; [k: string]: unknown }>; required?: string[] }> }>
     for (const r of Array.isArray(custom) ? custom : []) {
       if (!r || typeof r.id !== 'string' || !Array.isArray(r.tools)) continue
+      // The limit on a limited chat is not the owner's to edit away by accident.
+      if (r.id === LIMITED_ROLE.id) continue
       // JSON cannot carry a RegExp: patterns arrive as strings.
       const params = r.params ? Object.fromEntries(Object.entries(r.params).map(([tool, def]) => [tool, {
         ...def,

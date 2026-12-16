@@ -10,6 +10,16 @@ import { loadSkills } from '../skills/index.js'
 import { defang } from './provenance.js'
 import { wrapUntrusted } from '../prompt-safety.js'
 import { logger } from '../logger.js'
+import { isLimitedChat } from '../chat-access.js'
+import { chatOfScope } from '../projects/store.js'
+
+/**
+ * The only providers a limited chat's prompt may draw on (card #293): the ones
+ * keyed to the chat's own memories. Auto-memory, calendar, project state, skills
+ * and the update notice read the owner's files and accounts whatever chat asks,
+ * so they stay out, and a provider added later is out until listed here.
+ */
+export const LIMITED_CHAT_PROVIDERS: ReadonlySet<string> = new Set(['semantic', 'episodic'])
 
 /**
  * ContextEngine - orchestrates multiple context providers to build
@@ -69,7 +79,8 @@ export class ContextEngine {
 
   /** Build context by querying all enabled providers in parallel */
   async buildContext(chatId: string, message: string): Promise<string> {
-    const enabled = this.providers.filter((p) => p.enabled)
+    const limited = isLimitedChat(chatOfScope(chatId))
+    const enabled = this.providers.filter((p) => p.enabled && (!limited || LIMITED_CHAT_PROVIDERS.has(p.name)))
 
     if (enabled.length === 0) return ''
 

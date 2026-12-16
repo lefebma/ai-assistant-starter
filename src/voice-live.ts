@@ -32,6 +32,7 @@ import { saveConversationTurn } from './memory.js'
 import { insertMemory } from './db.js'
 import { createDefaultEngine, type ContextEngine } from './memory/engine.js'
 import { buildSkillIndex } from './skills/index.js'
+import { isLimitedChat } from './chat-access.js'
 import { logger } from './logger.js'
 import { pruneVoiceTranscripts, transcriptDirFor } from './voice-history.js'
 
@@ -516,7 +517,7 @@ export function createAssistantBackend(chatId: string = memoryChatId(null), scop
     if (privacy.privacyOnFor(chatId)) return privacy.PRIVATE_VOICE_NOTICE
     engine ??= createDefaultEngine()
     const memoryContext = await engine.buildContext(scope, prompt).catch(() => '')
-    const full = [buildSkillIndex(), memoryContext, prompt].filter(Boolean).join('\n\n')
+    const full = [isLimitedChat(chatId) ? '' : buildSkillIndex(), memoryContext, prompt].filter(Boolean).join('\n\n')
     const turn = await withActor(`live-voice:${chatId}`, () => runAgent(full, sessionId, undefined, undefined, undefined, 'chat', signal, undefined, { chatId, scope }))
     const { text } = turn
     if (signal.aborted) {

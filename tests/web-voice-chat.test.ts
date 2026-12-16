@@ -105,6 +105,7 @@ beforeAll(async () => {
   const db = await import('../src/db.js')
   db.initDatabase()
   db.addAuthorizedChat('5555', 'other', '4242')
+  db.setAuthorizedChatLevel('5555', 'full')
   sessions = await import('../src/web/sessions.js')
   conv = await import('../src/web/conversations.js')
   voice = await import('../src/web/voice-chat.js')
@@ -213,6 +214,7 @@ describe('POST /api/web/conversations/:id/voice', () => {
   it('refuses a revoked chat even with a session', async () => {
     const db = await import('../src/db.js')
     db.addAuthorizedChat('6666', 'gone soon', '4242')
+    db.setAuthorizedChatLevel('6666', 'full')
     const c6 = sessionFor('6666')
     const c = conv.createConversation('6666', '')
     db.removeAuthorizedChat('6666')

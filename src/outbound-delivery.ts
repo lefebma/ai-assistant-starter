@@ -9,6 +9,7 @@
  * work when no human is in the loop.
  */
 import { PROJECT_ROOT } from './env.js'
+import { isLimitedChat } from './chat-access.js'
 import { UPLOADS_DIR } from './media.js'
 import { logger } from './logger.js'
 import { extractFileMarkers, resolveOutboundFile, type OutboundFileRequest } from './outbound-files.js'
@@ -29,7 +30,7 @@ export async function deliverFiles(
   requests: OutboundFileRequest[]
 ): Promise<void> {
   for (const { requested } of requests) {
-    const resolved = resolveOutboundFile(requested, { projectRoot: PROJECT_ROOT, uploadsDir: UPLOADS_DIR })
+    const resolved = resolveOutboundFile(requested, { projectRoot: PROJECT_ROOT, uploadsDir: UPLOADS_DIR, limited: isLimitedChat(chatId) })
     if (!resolved.ok) {
       logger.warn({ requested, reason: resolved.reason }, 'refused to send a file')
       await adapter.sendMessage(chatId, `I could not send ${requested}: ${resolved.reason}.`)
