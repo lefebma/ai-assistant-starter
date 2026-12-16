@@ -6,6 +6,7 @@
  * takes an explicit approval argument and refuses without it, rather than
  * leaving "did the owner actually agree to this" to the caller's memory.
  */
+import { withAiSignature } from '../ai-signature.js'
 import { utcToLocal } from './time.js'
 import { currentRun, emailTarget, guardedEffect } from '../assurance/effect-journal.js'
 
@@ -127,8 +128,10 @@ function messagePayload(input: DraftInput): Record<string, unknown> {
 }
 
 /** Creates a draft in the mailbox. Nothing leaves until someone clicks send. */
-export async function draftMail(client: GraphLike, input: DraftInput): Promise<{ id: string }> {
-  const res = (await client.post('/me/messages', messagePayload(input))) as { id?: string }
+export async function draftMail(client: GraphLike, input: DraftInput, account?: string): Promise<{ id: string }> {
+  // Card #314: the AI line, when the setting is on and this is not a message to the owner.
+  const body = withAiSignature(input.body, { account, recipients: input.to, html: input.html })
+  const res = (await client.post('/me/messages', messagePayload({ ...input, body }))) as { id?: string }
   return { id: res.id ?? '' }
 }
 
@@ -140,10 +143,13 @@ export async function replyDraft(
   client: GraphLike,
   id: string,
   body: string,
-  all = false
+  all = false,
+  account?: string
 ): Promise<{ id: string }> {
   const action = all ? 'createReplyAll' : 'createReply'
-  const res = (await client.post(`/me/messages/${encodeURIComponent(id)}/${action}`, { comment: body })) as {
+  // The reply's recipients are the sender's, unknown here, so it counts as to a third party.
+  const comment = withAiSignature(body, { account, recipients: [] })
+  const res = (await client.post(`/me/messages/${encodeURIComponent(id)}/${action}`, { comment })) as {
     id?: string
   }
   return { id: res.id ?? '' }

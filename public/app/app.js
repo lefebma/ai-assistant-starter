@@ -3652,6 +3652,7 @@ async function loadGeneral() {
   if (!state.me || !state.me.isPrimary) return show($('general-section'), false)
   try {
     renderGeneral(await api.get('/api/web/general'))
+    loadAiSig()
     show($('general-section'), true)
   } catch (err) {
     // A transient failure keeps the last good state; only a refusal (403) hides the page.
@@ -3672,6 +3673,41 @@ async function saveGeneral(change) {
   }
 }
 
+function renderAiSig(v) {
+  $('general-aisig').checked = Boolean(v.enabled)
+  $('general-aisig-line').textContent = '"' + v.line + '"'
+  const box = $('general-aisig-accounts')
+  box.replaceChildren()
+  for (const a of v.accounts) {
+    const sel = h(
+      'select',
+      { id: 'aisig-' + a.id },
+      h('option', { value: 'default' }, 'When enabled'),
+      h('option', { value: 'on' }, 'Always add'),
+      h('option', { value: 'off' }, 'Never add')
+    )
+    sel.value = a.override === null ? 'default' : a.override ? 'on' : 'off'
+    sel.addEventListener('change', () => saveAiSig({ account: { id: a.id, value: sel.value === 'default' ? null : sel.value === 'on' } }))
+    box.append(h('div', { class: 'pro-row' }, h('label', { for: 'aisig-' + a.id }, a.label), sel))
+  }
+}
+async function loadAiSig() {
+  try {
+    renderAiSig(await api.get('/api/web/ai-signature'))
+  } catch {
+    // Primary chat only; the General page hides itself for anyone else.
+  }
+}
+async function saveAiSig(change) {
+  generalNote('')
+  try {
+    renderAiSig(await api.post('/api/web/ai-signature', change))
+  } catch (err) {
+    generalNote(friendly(err, 'Could not save.'), true)
+    loadAiSig()
+  }
+}
+$('general-aisig').addEventListener('change', (e) => saveAiSig({ enabled: e.target.checked }))
 $('general-autoupdate').addEventListener('change', (e) => saveGeneral({ autoUpdate: e.target.checked }))
 $('general-24h').addEventListener('change', (e) => saveGeneral({ timeFormat24h: e.target.checked }))
 $('general-tz').addEventListener('change', (e) => saveGeneral({ timeZone: e.target.value }))

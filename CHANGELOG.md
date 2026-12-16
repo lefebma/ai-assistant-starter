@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.107.0 - 2026-12-16
+
+- **New setting: an AI assistant line on outgoing messages.** Settings > General > Outgoing messages has a checkbox, off by default. When it is on, email and Slack posts the assistant sends to other people end with "Sent by <owner>'s AI assistant.", after the signature. Drafts show it too, so the owner sees exactly what will go out. Each connected mailbox and Slack can be set to **When enabled** (follow the checkbox), **Always add** or **Never add**. Messages addressed only to the owner never get the line, and a message never gets it twice, even when an earlier signed message is quoted below the new text. It covers Outlook and the other connected mailboxes (send, reply, draft), Gmail through the skill, and Slack posts and messages. If the line cannot be added, the message goes out without it and the assistant says so.
+
 ## 1.106.0 - 2026-12-13
 
 - **New hosted installations require a verified Cloudflare audit witness.** The provisioner checks witness access before creating a server, verifies the new server’s identity before sending credentials, and waits for a successful integrity check before opening setup. Operators who use cloud-init directly must enroll the box before setup. Existing installations keep their current settings.

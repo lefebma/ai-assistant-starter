@@ -42,6 +42,22 @@ def token() -> str:
     return t
 
 
+def sign(text: str) -> str:
+    """Card #314: add "Sent by <owner>'s AI assistant." when that setting is on. Fails open, with a warning."""
+    import shutil
+    import subprocess
+    node = shutil.which("node") or "node"
+    try:
+        r = subprocess.run([node, str(ROOT / "dist/scripts/ai-signature.js"), "apply", "--account", "slack"],
+                           input=text, capture_output=True, text=True, timeout=20)
+        if r.returncode == 0 and r.stdout:
+            return r.stdout
+    except Exception:
+        pass
+    print("warning: AI signature check failed; message sent unsigned", file=sys.stderr)
+    return text
+
+
 def call(method: str, **params):
     data = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None}).encode()
     req = urllib.request.Request(
@@ -106,11 +122,11 @@ def main():
             if not q or q in line.lower():
                 print(line)
     elif a.cmd == "post":
-        b = call("chat.postMessage", channel=resolve_channel(a.channel), text=a.text, thread_ts=a.thread)
+        b = call("chat.postMessage", channel=resolve_channel(a.channel), text=sign(a.text), thread_ts=a.thread)
         print(f"posted ts={b['ts']} channel={b['channel']}")
     elif a.cmd == "dm":
         ch = call("conversations.open", users=a.user)["channel"]["id"]
-        b = call("chat.postMessage", channel=ch, text=a.text)
+        b = call("chat.postMessage", channel=ch, text=sign(a.text))
         print(f"dm sent ts={b['ts']} channel={ch}")
     elif a.cmd == "read":
         b = call("conversations.history", channel=resolve_channel(a.channel), limit=a.limit)
