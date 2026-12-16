@@ -68,13 +68,13 @@ export function aiSignatureApplies(account: string | undefined, recipients: stri
 }
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-const APOS = "(?:'|\\u2019|&#0*39;|&#x0*27;|&apos;|&rsquo;)"
+const APOS = "(?:'|\\u2019|&#0*39;|&#x0*27;|&apos;|&rsquo;|&#0*8217;|&#x0*2019;)"
 
 // What may follow the line and still leave it last: whitespace, &nbsp;, line breaks, closing or empty
 // tags (Outlook's <o:p></o:p>, table and font closers) and HTML comments. Stripped one item at a time
 // from the end of a bounded tail, with no regex over the whole body (mail text is untrusted).
 const TAIL = 4096
-const STRIP_TAG = /^(?:<\/[a-z][\w:-]*\s*>|<br\s*\/?>|<o:p>|<(?:p|div|span)(?:\s[^<>]*)?>)$/i
+const STRIP_TAG = /^(?:<\/(?!blockquote\b)[a-z][\w:-]*\s*>|<br\s*\/?>|<o:p>|<(?:p|div|span)(?:\s[^<>]*)?>)$/i
 function stripTrailer(body: string): string {
   let s = body.length > TAIL ? body.slice(-TAIL) : body
   for (let n = 0; n < 1000; n++) {
@@ -95,10 +95,14 @@ function stripTrailer(body: string): string {
   return s
 }
 
+// The owner's name as written in plain text or HTML-escaped (an HTML body carries D&#39;Arcy, Smith &amp; Co).
+const ownerPattern = (owner: string): string =>
+  escapeRe(owner).replace(/&/g, '(?:&|&amp;)').replace(/</g, '(?:<|&lt;)').replace(/>/g, '(?:>|&gt;)').replace(/'/g, APOS)
+
 export function hasAiSignature(body: string, owner: string = identity().owner): boolean {
   // The line must end the body and start a line or follow a tag, so a quoted earlier message
   // ("> Sent by ...") cannot stand in for the line on the new text.
-  const present = new RegExp(`(?:^|\\n|[^\\s>]>)[ \\t]*(?:&nbsp;)*Sent by ${escapeRe(owner)}${APOS}s AI assistant\\.$`, 'i')
+  const present = new RegExp(`(?:^|\\n|[^\\s>]>)[ \\t]*(?:&nbsp;)*Sent by ${ownerPattern(owner)}${APOS}s AI assistant\\.$`, 'i')
   return present.test(stripTrailer(body))
 }
 
@@ -108,7 +112,7 @@ export function appendAiSignature(body: string, opts: { html?: boolean; owner?: 
   if (hasAiSignature(body, owner)) return body
   const line = aiSignatureLine(owner)
   if (opts.html) {
-    const esc = line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace("'", '&#39;')
+    const esc = line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/'/g, '&#39;')
     const p = `<p>${esc}</p>`
     const i = body.search(/<\/body\s*>/i)
     return i === -1 ? body + p : body.slice(0, i) + p + body.slice(i)

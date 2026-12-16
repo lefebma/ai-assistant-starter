@@ -81,6 +81,21 @@ describe('core', () => {
     expect(hasAiSignature(`Thanks\n\n> > ${LINE}\n`)).toBe(false)
     expect(withAiSignature(reply, { account: OWNER, recipients: ['a@b.com'] })).toBe(`${reply}\n\n${LINE}\n`)
   })
+  it('an HTML-escaped owner name is found, so the line is not doubled', () => {
+    for (const owner of ["D'Arcy", 'Smith & Jones', "O'Neil O'Brien"]) {
+      const once = appendAiSignature('<p>Hi</p>', { html: true, owner })
+      expect(once).not.toContain("'")
+      expect(hasAiSignature(once, owner)).toBe(true)
+      expect(appendAiSignature(once, { html: true, owner })).toBe(once)
+    }
+    expect(hasAiSignature('<p>Sent by Jane&#8217;s AI assistant.</p>')).toBe(true)
+    expect(hasAiSignature('<p>Sent by Jane&#x2019;s AI assistant.</p>')).toBe(true)
+  })
+  it('a signed message quoted in a blockquote does not count for the new text', () => {
+    const q = '<p>New text</p><blockquote><p>Sent by Jane&#39;s AI assistant.</p></blockquote>'
+    expect(hasAiSignature(q)).toBe(false)
+    expect(hasAiSignature(q + '</div></body></html>')).toBe(false)
+  })
   it('stays fast on a long hostile body', () => {
     const evil = '<p> </p><!---->'.repeat(20000) + 'x' + ' '.repeat(50000) + '<!--'.repeat(5000) + '\n> '.repeat(20000)
     const t = Date.now()
