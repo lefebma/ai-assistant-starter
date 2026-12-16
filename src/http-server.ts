@@ -423,7 +423,6 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   res.on('close', () => { if (!res.writableEnded) hangUp.abort() })
   // Lowering this chat's access (card #293) stops the run, and a run that finishes after it never saves its session.
   const untrack = trackVoiceRun(auth.chatId, hangUp)
-  res.on('close', untrack)
   const mayKeepSession = () => !(auth.chatId && isLimitedChat(auth.chatId))
 
   // The voice service speaks the answer, real names and all: while the
@@ -443,7 +442,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   }
 
   if (!stream) {
-    const turn = await withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, undefined, undefined, 'chat', hangUp.signal, undefined, { accessChatId: auth.chatId ?? undefined }))
+    const turn = await Promise.resolve(withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, undefined, undefined, 'chat', hangUp.signal, undefined, { accessChatId: auth.chatId ?? undefined }))).finally(untrack)
     const { text } = turn
     if (hangUp.signal.aborted) return
     const keep = sessionToStore(turn)
@@ -495,7 +494,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   }
 
   try {
-    const turn = await withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, onPartial, undefined, 'chat', hangUp.signal, undefined, { accessChatId: auth.chatId ?? undefined }))
+    const turn = await Promise.resolve(withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, onPartial, undefined, 'chat', hangUp.signal, undefined, { accessChatId: auth.chatId ?? undefined }))).finally(untrack)
     const { text } = turn
     if (hangUp.signal.aborted) return
     const keep = sessionToStore(turn)
