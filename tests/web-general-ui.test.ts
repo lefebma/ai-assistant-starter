@@ -83,3 +83,12 @@ describe('General page wiring', () => {
     expect(readFileSync(resolve(__dirname, '../public/app/general.js'), 'utf-8')).not.toContain('—')
   })
 })
+
+describe('AI signature setting in General (card #314)', () => {
+  it('has a switch, the line and a per-account list wired to the API', () => {
+    expect(html).toContain('id="general-aisig"')
+    expect(html).toContain('id="general-aisig-accounts"')
+    expect(js).toContain('/api/web/ai-signature')
+    expect(js).toContain('saveAiSig({ enabled: e.target.checked })')
+  })
+})

@@ -361,7 +361,7 @@ export async function runMail(argv: string[], deps: CliDeps): Promise<string> {
         subject: need(str(flags, 'subject'), '--subject'),
         body: need(str(flags, 'body'), '--body'),
         html: flags['html'] === true,
-      })
+      }, account)
       return `Draft saved (id ${d.id}). Nothing was sent.`
     }
     case 'reply': {
@@ -369,7 +369,8 @@ export async function runMail(argv: string[], deps: CliDeps): Promise<string> {
         clientFor(account, deps),
         need(args[0], 'the id of the message being answered'),
         need(str(flags, 'body'), '--body'),
-        flags['all'] === true
+        flags['all'] === true,
+        account
       )
       return `Reply saved as a draft (id ${d.id}). Nothing was sent.`
     }
