@@ -58,6 +58,7 @@ beforeAll(async () => {
   const db = await import('../src/db.js')
   db.initDatabase()
   db.addAuthorizedChat('777', 'second person', '4242')
+  db.setAuthorizedChatLevel('777', 'full')
   const sessions = await import('../src/web/sessions.js')
   conv = await import('../src/web/conversations.js')
   store = await import('../src/projects/store.js')

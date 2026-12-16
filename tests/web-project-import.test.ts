@@ -116,6 +116,7 @@ describe('project import routes', () => {
     const sessions = await import('../src/web/sessions.js')
     const db = await import('../src/db.js')
     db.addAuthorizedChat('999', 'other', '4243')
+    db.setAuthorizedChatLevel('999', 'full')
     const pv = (await (await upload(zip('ccc'))).json()) as { importId: string }
     // Another chat: authorize it by minting its own session.
     const { token } = sessions.mintWebLink('999')

@@ -139,3 +139,20 @@ describe('resolveModel precedence', () => {
     expect(lastQueryOptions().model).toBe(PINNED_DEFAULT)
   })
 })
+
+describe('a limited chat turn (card #293)', () => {
+  it('gets no CLAUDE.md or user settings, and a plain system prompt, while an owner turn keeps them', async () => {
+    mockReadEnvFile.mockReturnValue({})
+    mockQuery.mockImplementation(() => fakeConversation('ok'))
+    const rt = new ClaudeAgentRuntime()
+    await rt.run({ message: 'hi', scope: { role: 'limited' } })
+    const limited = lastQueryOptions()
+    expect(limited.settingSources).toEqual([])
+    expect(typeof limited.systemPrompt).toBe('string')
+    expect(limited.tools.slice().sort()).toEqual(['WebFetch', 'WebSearch'])
+    await rt.run({ message: 'hi' })
+    const owner = lastQueryOptions()
+    expect(owner.settingSources).toEqual(['project', 'user'])
+    expect(owner.systemPrompt).toBeUndefined()
+  })
+})

@@ -16,6 +16,7 @@ import { resolve, extname, sep } from 'node:path'
 import { PROJECT_ROOT, PRIMARY_CHAT_ID, LIVE_VOICE } from '../config.js'
 import { logger } from '../logger.js'
 import { isChatAllowed } from '../bot.js'
+import { isLimitedChat } from '../chat-access.js'
 import { assistantName } from '../shortcut-setup.js'
 import { dictationDeps } from './dictation.js'
 import { voiceChatAvailable } from './voice-chat.js'
@@ -309,7 +310,8 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
       // Re-checked on every request so revoking a chat locks the web out too.
       // Its sessions go with it, so allowing the chat again later does not
       // bring old browsers back.
-      if (!isChatAllowed(session.chatId)) {
+      // A limited chat (card #293) has no web app: its pages list owner files, goals and projects.
+      if (!isChatAllowed(session.chatId) || isLimitedChat(session.chatId)) {
         revokeAllWebSessions(session.chatId)
         sendError(res, 401, 'unauthorized')
         return true

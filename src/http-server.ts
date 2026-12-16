@@ -14,6 +14,7 @@ import { runAgent } from './agent.js'
 import { withActor } from './assurance/audit-trail.js'
 import { createLiveSession, liveStatus, LiveSessionError, endLiveSession, memoryChatId } from './voice-live.js'
 import { listVoiceCalls, getVoiceCall, deleteVoiceCall } from './voice-history.js'
+import { isLimitedChat } from './chat-access.js'
 import { sendPlatformMessage, runShortcutTurn, deliverToChat, isChatAllowed } from './bot.js'
 import { isChatBusy } from './agent.js'
 import { resolveShortcutToken } from './shortcut-tokens.js'
@@ -439,7 +440,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   }
 
   if (!stream) {
-    const turn = await withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, undefined, undefined, 'chat', hangUp.signal))
+    const turn = await withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, undefined, undefined, 'chat', hangUp.signal, undefined, { accessChatId: auth.chatId ?? undefined }))
     const { text } = turn
     if (hangUp.signal.aborted) return
     const keep = sessionToStore(turn)
@@ -491,7 +492,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   }
 
   try {
-    const turn = await withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, onPartial, undefined, 'chat', hangUp.signal))
+    const turn = await withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, onPartial, undefined, 'chat', hangUp.signal, undefined, { accessChatId: auth.chatId ?? undefined }))
     const { text } = turn
     if (hangUp.signal.aborted) return
     const keep = sessionToStore(turn)
@@ -898,6 +899,13 @@ export function startHttpServer(port: number = HTTP_PORT): void {
     }
     if (req.method === 'POST' && url.pathname === '/api/cockpit/run') {
       if (!requireAuth(req, res)) return
+      // The cockpit runs with the owner's tools. A voice link of a limited chat (card #293) is not the owner's.
+      const caller = authContext(req)
+      if (caller.chatId && isLimitedChat(caller.chatId)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'limited_chat' }))
+        return
+      }
       void handleRun(req, res)
       return
     }

@@ -389,6 +389,7 @@ describe('web chat', () => {
     expect(r.calls[1]!.message).not.toContain('Write in French.')
 
     ;(await import('../src/db.js')).addAuthorizedChat('777', 'other', '4242')
+    ;(await import('../src/db.js')).setAuthorizedChatLevel('777', 'full')
     const other = sessionFor('777')
     expect((await post(`/api/web/projects/${pid}`, { name: 'Mine' }, other)).status).toBe(404)
     expect((await post(`/api/web/projects/${pid}/delete`, {}, other)).status).toBe(404)

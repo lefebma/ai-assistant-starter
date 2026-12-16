@@ -168,6 +168,7 @@ describe('web chat commands', () => {
     useRuntime()
     const db = await import('../src/db.js')
     db.addAuthorizedChat('777', 'test', '4242')
+    db.setAuthorizedChatLevel('777', 'full')
     const other = sessionFor('777')
     const r = await post('/api/web/conversations', { projectId: '' }, other)
     const id = ((await r.json()) as any).conversation.id
@@ -190,6 +191,7 @@ describe('web chat commands', () => {
     expect(r.calls).toHaveLength(0)
     const db = await import('../src/db.js')
     db.addAuthorizedChat('777', 'test', '4242')
+    db.setAuthorizedChatLevel('777', 'full')
     const other = sessionFor('777')
     const c = await post('/api/web/conversations', { projectId: '' }, other)
     const oid = ((await c.json()) as any).conversation.id

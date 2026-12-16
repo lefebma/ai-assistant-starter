@@ -106,6 +106,28 @@ describe('the limited role', () => {
   })
 })
 
+describe('a scheduled task cannot widen its limited chat', () => {
+  it("keeps the limited role even when the task row now says 'full'", async () => {
+    const { withGrant } = await import('../src/assurance/grant.js')
+    const wide = () => ({ ok: true as const, role: 'full', taskId: 't9' })
+    const v = withGrant(wide, () => call('Read', { file_path: `${CWD}/brain/MEMORY.md` }, { role: 'limited' }))
+    expect(v.allow).toBe(false)
+    const owner = withGrant(wide, () => call('Read', { file_path: `${CWD}/brain/MEMORY.md` }, { role: 'briefing' }))
+    expect(owner.allow).toBe(true)
+  })
+})
+
+describe('a voice link reaches the same limit', () => {
+  it('runAgent caps a turn by accessChatId when it names no chat of its own', async () => {
+    runSpy.mockClear()
+    db.addAuthorizedChat('200', null, '100')
+    await runAgent('read brain/', undefined, undefined, undefined, undefined, 'chat', undefined, undefined, { accessChatId: '200' })
+    expect((runSpy.mock.calls.at(-1) as unknown as [{ scope?: unknown }])[0].scope).toEqual({ role: 'limited' })
+    await runAgent('read brain/', undefined, undefined, undefined, undefined, 'chat', undefined, undefined, { accessChatId: '100' })
+    expect((runSpy.mock.calls.at(-1) as unknown as [{ scope?: unknown }])[0].scope).toBeUndefined()
+  })
+})
+
 describe('access levels', () => {
   it('the primary chat is always full, whatever the table says', () => {
     expect(access.chatAccessLevel('100')).toBe('full')
