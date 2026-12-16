@@ -74,8 +74,9 @@ const READ_BASICS = ['date', 'ls', 'pwd', 'cat', 'head', 'tail', 'grep', 'rg', '
  */
 export const LIMITED_ROLE: RoleSpec = {
   id: 'limited',
-  summary: 'Answers and web lookups only. No files, shell, mail, calendar or other connections. For chats the owner has not given full access.',
-  tools: ['WebSearch', 'WebFetch'],
+  summary: 'Answers and web lookups only. No files, shell, page fetching, mail, calendar or other connections. For chats the owner has not given full access.',
+  // WebSearch only: WebFetch is fetched from this machine, so it reaches its own loopback services.
+  tools: ['WebSearch'],
   egress: { read: ['@approved', '@read'] },
 }
 

@@ -80,17 +80,18 @@ describe('the limited role', () => {
     expect(call('Skill', { skill: 'anything' }, LIMITED).allow).toBe(false)
   })
 
-  it('still lets the chat search the web', () => {
+  it('still lets the chat search the web, but not fetch pages from this machine (its own loopback services)', () => {
     expect(call('WebSearch', { query: 'weather in Toronto' }, LIMITED).allow).toBe(true)
-    expect(call('WebFetch', { url: 'https://example.com', prompt: 'summarise' }, LIMITED).allow).toBe(true)
+    expect(call('WebFetch', { url: 'http://127.0.0.1:3030/api/live/calls', prompt: 'x' }, LIMITED).allow).toBe(false)
+    expect(call('WebFetch', { url: 'https://example.com', prompt: 'summarise' }, LIMITED).allow).toBe(false)
   })
 
   it('shows the model no file, shell or MCP tools at all', () => {
     const role = roles.loadRoles().get('limited')!
     expect(role).toBeDefined()
-    expect(role.tools.sort()).toEqual(['WebFetch', 'WebSearch'])
+    expect(role.tools).toEqual(['WebSearch'])
     const { builtins } = roles.exposureFor(role, ['playwright', 'gmail'])
-    expect(builtins?.sort()).toEqual(['WebFetch', 'WebSearch'])
+    expect(builtins).toEqual(['WebSearch'])
   })
 
   it('cannot be widened by a roles.json that redefines it', () => {

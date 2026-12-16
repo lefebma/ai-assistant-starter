@@ -149,7 +149,7 @@ describe('a limited chat turn (card #293)', () => {
     const limited = lastQueryOptions()
     expect(limited.settingSources).toEqual([])
     expect(typeof limited.systemPrompt).toBe('string')
-    expect(limited.tools.slice().sort()).toEqual(['WebFetch', 'WebSearch'])
+    expect(limited.tools).toEqual(['WebSearch'])
     await rt.run({ message: 'hi' })
     const owner = lastQueryOptions()
     expect(owner.settingSources).toEqual(['project', 'user'])

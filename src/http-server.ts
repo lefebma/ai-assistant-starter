@@ -15,6 +15,7 @@ import { withActor } from './assurance/audit-trail.js'
 import { createLiveSession, liveStatus, LiveSessionError, endLiveSession, memoryChatId } from './voice-live.js'
 import { listVoiceCalls, getVoiceCall, deleteVoiceCall } from './voice-history.js'
 import { isLimitedChat } from './chat-access.js'
+import { conversationSessions } from './voice-conversations.js'
 import { sendPlatformMessage, runShortcutTurn, deliverToChat, isChatAllowed } from './bot.js'
 import { isChatBusy } from './agent.js'
 import { resolveShortcutToken } from './shortcut-tokens.js'
@@ -96,8 +97,6 @@ export function handoffAck(platform: PlatformName): string {
 
 type Msg = { role: 'system' | 'user' | 'assistant'; content: string }
 
-// ElevenLabs conversation_id -> Claude Code session_id
-const conversationSessions = new Map<string, string>()
 
 const PUBLIC_DIR = resolve(PROJECT_ROOT, 'public')
 
@@ -874,6 +873,15 @@ export function startHttpServer(port: number = HTTP_PORT): void {
       serveStatic(req, res, '/voice.html')
       return
     }
+    // The cockpit shows and runs the owner's work. A voice link of a limited chat (card #293) is not the owner's.
+    if (url.pathname.startsWith('/api/cockpit/')) {
+      const caller = authContext(req)
+      if (caller.chatId && isLimitedChat(caller.chatId)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'limited_chat' }))
+        return
+      }
+    }
     if (req.method === 'GET' && url.pathname === '/api/cockpit/usage') {
       handleCockpitJson(req, res, () => getUsageSnapshot())
       return
@@ -899,13 +907,6 @@ export function startHttpServer(port: number = HTTP_PORT): void {
     }
     if (req.method === 'POST' && url.pathname === '/api/cockpit/run') {
       if (!requireAuth(req, res)) return
-      // The cockpit runs with the owner's tools. A voice link of a limited chat (card #293) is not the owner's.
-      const caller = authContext(req)
-      if (caller.chatId && isLimitedChat(caller.chatId)) {
-        res.writeHead(403, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ error: 'limited_chat' }))
-        return
-      }
       void handleRun(req, res)
       return
     }

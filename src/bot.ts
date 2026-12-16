@@ -52,6 +52,9 @@ import { projectCommand } from './projects/command.js'
 import { synthesizeSpeech, transcribeAudio, voiceCapabilities } from './voice.js'
 import { mintWebLink, revokeAllWebSessions, webAppUrl } from './web/sessions.js'
 import { mintVoiceLink, revokeVoiceLinks, voiceLinkMessage, voiceLinkUrl } from './voice-links.js'
+import { revokeVoiceSessions } from './voice-sessions.js'
+import { forgetVoiceConversations } from './voice-conversations.js'
+import { cancelLiveForChat } from './voice-live.js'
 import { buildPhotoMessage, buildDocumentMessage, buildVideoMessage, buildAttachmentMessage, UPLOADS_DIR } from './media.js'
 import { applyReplyContext, type ReplyContext } from './prompt-safety.js'
 import { extractFileMarkers } from './outbound-files.js'
@@ -229,7 +232,7 @@ async function sendRequestReply(adapter: PlatformAdapter, chatId: string, r: Req
  * refused until someone decides.
  */
 export const LIMITED_CHAT_COMMANDS: ReadonlySet<string> = new Set([
-  '/start', '/chatid', '/newchat', '/forget', '/model', '/effort', '/cancel', '/help', '/version', '/memory', '/decide', '/decisions', '/private',
+  '/start', '/chatid', '/newchat', '/forget', '/model', '/effort', '/cancel', '/help', '/version', '/memory', '/decide', '/decisions',
 ])
 
 function isPrimaryChat(chatId: string): boolean {
@@ -1888,6 +1891,16 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
     if (changed && level === 'limited') {
       clearChatSessions(targetId)
       revokeAllWebSessions(targetId)
+      // Nor may it keep a voice link, a voice call or a voice conversation it opened with more access.
+      revokeVoiceLinks(targetId)
+      revokeVoiceSessions(targetId)
+      forgetVoiceConversations(targetId)
+      try { cancelLiveForChat(targetId) } catch (err) { logger.error({ err, chatId: targetId }, 'could not end the voice call of a lowered chat') }
+      // Or finish a flow it started with more access (a /secret set, a support or feature request draft).
+      secretFlow.cancelPending(targetId)
+      pendingSupport.delete(targetId)
+      awaitingSupportDescription.delete(targetId)
+      requestFlow.clear(targetId)
       // A turn already running keeps the tools it started with, so stop it and what waits behind it.
       turnQueue.cancel(targetId)
       cancelWebTurnsForChat(targetId)
@@ -2223,7 +2236,7 @@ async function routeText(adapter: PlatformAdapter, msg: IncomingMessage, opts: {
   // (or Edit) is the problem description. A web message that waited in the
   // queue skips both, as it skips /secret above: it was sent before the
   // draft or the question, so it is not the answer (card #250).
-  if (!opts.fromQueue) {
+  if (!opts.fromQueue && !isLimitedChat(chatId)) {
     if (pendingSupport.has(chatId) && /^(send|edit|discard)$/i.test(trimmed)) {
       if (await resolveSupportAction(adapter, chatId, trimmed)) return true
     }
