@@ -8,6 +8,7 @@
  * runtime) because it is provider-neutral chat concurrency, not a property
  * of any one model harness.
  */
+import { scopeForChatAccess } from './chat-access.js'
 import { busyRuntimeIds, getAgentRuntime, resolveRuntimeId, resolveTurnRuntime, type RuntimeLane } from './runtime/index.js'
 import { sessionRuntimeOf, stampSessionRuntime } from './runtime/session-runtime.js'
 import { effortLevelsFor, fitEffort } from './models/effort.js'
@@ -77,6 +78,10 @@ export async function runAgent(
   // The chat's /model choice may name another provider's model, which runs on
   // the runtime that can reach it (card #270).
   const turn = resolveTurnRuntime(lane, opts?.model)
+  // A chat the owner has not given full access runs under the limited role,
+  // whatever surface the turn came from and whatever role a task asked for
+  // (card #293). Enforced here so no caller can forget it.
+  scope = scopeForChatAccess(opts?.chatId, scope)
   // A session written by the other runtime cannot be resumed here: start
   // fresh. An unstamped session predates the stamp and was written by the
   // lane's own runtime.

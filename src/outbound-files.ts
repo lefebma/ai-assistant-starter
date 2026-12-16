@@ -79,6 +79,13 @@ export type Resolution =
 export interface ResolveRoots {
   projectRoot: string
   uploadsDir: string
+  /**
+   * The chat is limited (card #293): it gets no file at all. A limited chat
+   * has no tools to make one, so a marker in its reply is the model repeating
+   * a path it was fed or invented, and the project folder holds exactly what
+   * a limited chat must not see.
+   */
+  limited?: boolean
 }
 
 /** True when `child` is inside `parent`, with no prefix-match near misses. */
@@ -95,6 +102,7 @@ function contains(parent: string, child: string): boolean {
  * someone follows it, and we are the ones following it.
  */
 export function resolveOutboundFile(requested: string, roots: ResolveRoots): Resolution {
+  if (roots.limited) return { ok: false, reason: 'this chat cannot be sent files from this machine' }
   if (requested.includes('\0')) return { ok: false, reason: 'that path is not a path' }
   if (requested.startsWith('~')) {
     return { ok: false, reason: 'use a path inside the project, not a home-relative one' }

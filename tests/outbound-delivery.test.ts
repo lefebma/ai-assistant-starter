@@ -21,6 +21,8 @@ const STORE = vi.hoisted(() => {
   return dir
 })
 rmSync(STORE, { recursive: true, force: true })
+// These chats are the owner's: no store is set up here to say so.
+vi.mock('../src/chat-access.js', () => ({ isLimitedChat: () => false }))
 
 import { deliverFiles, sendTextWithFiles } from '../src/outbound-delivery.js'
 import { UPLOADS_DIR } from '../src/media.js'

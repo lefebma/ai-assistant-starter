@@ -2450,7 +2450,7 @@ export function readOldFile(path, maxBytes, reason, havnUid) {
 }
 
 /** Ids of the app's built-in roles (BUILTIN_ROLES in src/assurance/roles.ts); a custom role with one replaces it. */
-export const BUILTIN_ROLE_IDS = ['inbox-triage', 'briefing', 'research', 'full']
+export const BUILTIN_ROLE_IDS = ['inbox-triage', 'briefing', 'research', 'full', 'limited']
 
 /**
  * roles.json parsed the way the app's loadRoles (src/assurance/roles.ts)

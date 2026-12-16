@@ -18,7 +18,7 @@ import { getSession, setSession, clearSession, getMemoriesForChat, getSessionMet
 import { sessionToStore } from './runtime/missing-session.js'
 import { createTask, getAllTasks, deleteTask, pauseTask, resumeTask, setTaskRole } from './db.js'
 import { loadRoles } from './assurance/roles.js'
-import { addAuthorizedChat, removeAuthorizedChat, getAuthorizedChats, isAuthorizedChat } from './db.js'
+import { addAuthorizedChat, removeAuthorizedChat, getAuthorizedChats, isAuthorizedChat, setAuthorizedChatLevel } from './db.js'
 import { claimButtonClick } from './db.js'
 import { getChatModel, setChatModel } from './models/chat-model.js'
 import { modelMenu, switchModel, switchToRef, modelForClick, type ModelSwitch } from './models/command.js'
@@ -56,6 +56,7 @@ import { buildPhotoMessage, buildDocumentMessage, buildVideoMessage, buildAttach
 import { applyReplyContext, type ReplyContext } from './prompt-safety.js'
 import { extractFileMarkers } from './outbound-files.js'
 import { deliverFiles, sendTextWithFiles } from './outbound-delivery.js'
+import { isLimitedChat } from './chat-access.js'
 import { mintShortcutToken, revokeShortcutToken, shortcutTokenInfo } from './shortcut-tokens.js'
 import {
   SHORTCUT_TEMPLATE,
@@ -365,7 +366,7 @@ async function runTurn(
   // to a skill even when the message lacks a literal trigger word. Kept as its
   // own block (not via ContextEngine) so it bypasses the "prior conversation
   // history" framing and the engine's token-budget truncation.
-  const skillIndex = buildSkillIndex()
+  const skillIndex = isLimitedChat(chatId) ? '' : buildSkillIndex()
 
   // Build memory context via ContextEngine
   const memoryContext = await contextEngine.buildContext(scope, rawText)
@@ -825,7 +826,7 @@ async function shortcutTurn(chatId: string, rawText: string, signal: AbortSignal
   if (scopeGone(scope)) return 'That project was deleted.'
   markLane(chatId, 'chat')
   try {
-    const skillIndex = buildSkillIndex()
+    const skillIndex = isLimitedChat(chatId) ? '' : buildSkillIndex()
     const memoryContext = await contextEngine.buildContext(scope, rawText)
     const fullMessage = [skillIndex, memoryContext, projectBlock(scope), ledgerBlock(scope), SHORTCUT_FRAMING, rawText].filter(Boolean).join('\n\n')
     const sessionId = getSession(scope) ?? undefined
@@ -967,7 +968,7 @@ async function webTurn(input: WebTurnInput, key: string, signal: AbortSignal): P
   noteOwnerActive(isPrimaryChat(chatId))
   markLane(key, 'chat')
   try {
-    const skillIndex = buildSkillIndex()
+    const skillIndex = isLimitedChat(chatId) ? '' : buildSkillIndex()
     const memoryContext = await contextEngine.buildContext(scope, text)
     const fullMessage = [skillIndex, memoryContext, projectBlock(scope), ledgerBlock(scope), DECISION_INSTRUCTION, REMEMBER_INSTRUCTION, EGRESS === 'enforce' ? SITE_REFUSAL_INSTRUCTION : '', framing, text].filter(Boolean).join('\n\n')
     logger.info({ chatId, key, messageLength: text.length }, 'Processing web message')
@@ -1838,9 +1839,9 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
     }
     const lines = chats.map((c) => {
       const label = c.label ? ` (${c.label})` : ''
-      return `${c.chat_id}${label} - added ${new Date(c.created_at * 1000).toLocaleDateString()}`
+      return `${c.chat_id}${label} - ${c.access_level === 'full' ? 'full access' : 'limited'} - added ${new Date(c.created_at * 1000).toLocaleDateString()}`
     })
-    await adapter.sendMessage(chatId, `Authorized chats:\n${lines.join('\n')}`)
+    await adapter.sendMessage(chatId, `Authorized chats:\n${lines.join('\n')}\n\nLimited chats can talk and search the web, but cannot read files, run commands or use mail, calendar or other connections. Change one with /authorize level <chat_id> full|limited.`)
     return
   }
 
@@ -1853,7 +1854,25 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
     const label = parts.slice(3).join(' ') || null
     addAuthorizedChat(targetId, label, chatId)
     unauthorizedReplied.delete(targetId)
-    await adapter.sendMessage(chatId, `Chat ${targetId} authorized.${label ? ` Label: ${label}` : ''}`)
+    await adapter.sendMessage(chatId, `Chat ${targetId} authorized with limited access: it can talk and search the web, but cannot read files, run commands or use your accounts.${label ? ` Label: ${label}` : ''} Give it everything with /authorize level ${targetId} full.`)
+    return
+  }
+
+  if (subcmd === 'level') {
+    const targetId = parts[2]
+    const level = parts[3]?.toLowerCase()
+    if (!targetId || (level !== 'full' && level !== 'limited')) {
+      await adapter.sendMessage(chatId, 'Usage: /authorize level <chat_id> full|limited')
+      return
+    }
+    if (targetId === chatId || isPrimaryChat(targetId)) {
+      await adapter.sendMessage(chatId, 'The primary chat always has full access.')
+      return
+    }
+    const changed = setAuthorizedChatLevel(targetId, level)
+    await adapter.sendMessage(chatId, changed
+      ? `Chat ${targetId} now has ${level === 'full' ? 'full access' : 'limited access'}.`
+      : `Chat ${targetId} is not authorized. Add it first with /authorize add ${targetId}.`)
     return
   }
 
@@ -1868,7 +1887,7 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
     return
   }
 
-  await adapter.sendMessage(chatId, 'Usage: /authorize [add|remove|list]')
+  await adapter.sendMessage(chatId, 'Usage: /authorize [add|remove|list|level]')
 }
 
 /**
