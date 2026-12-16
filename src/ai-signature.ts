@@ -70,10 +70,36 @@ export function aiSignatureApplies(account: string | undefined, recipients: stri
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const APOS = "(?:'|\\u2019|&#0*39;|&#x0*27;|&apos;|&rsquo;)"
 
+// What may follow the line and still leave it last: whitespace, &nbsp;, line breaks, closing or empty
+// tags (Outlook's <o:p></o:p>, table and font closers) and HTML comments. Stripped one item at a time
+// from the end of a bounded tail, with no regex over the whole body (mail text is untrusted).
+const TAIL = 4096
+const STRIP_TAG = /^(?:<\/[a-z][\w:-]*\s*>|<br\s*\/?>|<o:p>|<(?:p|div|span)(?:\s[^<>]*)?>)$/i
+function stripTrailer(body: string): string {
+  let s = body.length > TAIL ? body.slice(-TAIL) : body
+  for (let n = 0; n < 1000; n++) {
+    s = s.trimEnd()
+    if (s.endsWith('&nbsp;')) { s = s.slice(0, -6); continue }
+    if (s.endsWith('&#160;')) { s = s.slice(0, -6); continue }
+    if (s.endsWith('-->')) {
+      const k = s.lastIndexOf('<!--')
+      if (k === -1) break
+      s = s.slice(0, k)
+      continue
+    }
+    if (!s.endsWith('>')) break
+    const k = s.lastIndexOf('<')
+    if (k === -1 || !STRIP_TAG.test(s.slice(k))) break
+    s = s.slice(0, k)
+  }
+  return s
+}
+
 export function hasAiSignature(body: string, owner: string = identity().owner): boolean {
-  // Present only as the tail of the body (closing tags and whitespace after it are fine), so a quoted
-  // earlier message that carries the line cannot hide the need for one on the new text.
-  return new RegExp(`Sent by ${escapeRe(owner)}${APOS}s AI assistant\\.\\s*(?:</(?:p|div|span|body|html)>\\s*)*$`, 'i').test(body)
+  // The line must end the body and start a line or follow a tag, so a quoted earlier message
+  // ("> Sent by ...") cannot stand in for the line on the new text.
+  const present = new RegExp(`(?:^|\\n|[^\\s>]>)[ \\t]*(?:&nbsp;)*Sent by ${escapeRe(owner)}${APOS}s AI assistant\\.$`, 'i')
+  return present.test(stripTrailer(body))
 }
 
 /** Add the line after everything else in the body, once. `html` for an HTML body. */

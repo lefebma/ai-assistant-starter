@@ -60,6 +60,34 @@ describe('core', () => {
     const fwd = `FYI\n\n> ${LINE}\n\nmore`
     expect(appendAiSignature(fwd)).toBe(`${fwd}\n\n${LINE}\n`)
   })
+  it('a body that already ends with the line keeps one copy, whatever HTML or spacing follows it', () => {
+    setAiSignature({ enabled: true })
+    const L = 'Sent by Jane&#39;s AI assistant.'
+    for (const body of [
+      `<p>Hi</p><p>${L}<br></p>`,
+      `<p>Hi</p><p>${L}</p><br>`,
+      `<p>Hi</p><p>${L}</p><div><br></div>`,
+      `<p>Hi</p><p>${L}&nbsp;</p>`,
+      `<p class=MsoNormal>${L}<o:p></o:p></p></div></body></html>`,
+      `<table><tr><td>${L}</td></tr></table>`,
+      `<font>${L}</font><!-- end -->`,
+      `Hi\r\n\r\n${LINE}\r\n`,
+    ]) expect(withAiSignature(body, { account: OWNER, recipients: ['a@b.com'], html: body.startsWith('<') })).toBe(body)
+  })
+  it('a reply whose quoted tail ends with the line still gets its own', () => {
+    setAiSignature({ enabled: true })
+    const reply = `Thanks, done.\n\n> Hi\n> ${LINE}`
+    expect(hasAiSignature(reply)).toBe(false)
+    expect(hasAiSignature(`Thanks\n\n> > ${LINE}\n`)).toBe(false)
+    expect(withAiSignature(reply, { account: OWNER, recipients: ['a@b.com'] })).toBe(`${reply}\n\n${LINE}\n`)
+  })
+  it('stays fast on a long hostile body', () => {
+    const evil = '<p> </p><!---->'.repeat(20000) + 'x' + ' '.repeat(50000) + '<!--'.repeat(5000) + '\n> '.repeat(20000)
+    const t = Date.now()
+    expect(hasAiSignature(evil)).toBe(false)
+    expect(hasAiSignature(evil + '\n' + LINE + '</p></div>'.repeat(50))).toBe(true)
+    expect(Date.now() - t).toBeLessThan(200)
+  })
   it('per-account override wins both ways; prototype keys are not overrides', () => {
     setAiSignature({ enabled: true, account: { id: 'work@x.com', value: false } })
     expect(aiSignatureApplies('work@x.com', ['a@b.com'])).toBe(false)

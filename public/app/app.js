@@ -3682,7 +3682,7 @@ function renderAiSig(v) {
     const sel = h(
       'select',
       { id: 'aisig-' + a.id },
-      h('option', { value: 'default' }, 'Follow the switch'),
+      h('option', { value: 'default' }, 'When enabled'),
       h('option', { value: 'on' }, 'Always add'),
       h('option', { value: 'off' }, 'Never add')
     )

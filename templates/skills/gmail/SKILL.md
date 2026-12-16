@@ -20,9 +20,9 @@ When asked to draft, save it with `drafts create` so it waits in Gmail for revie
 ### AI assistant signature (mandatory before any send or draft)
 Before `gog gmail send` or `gog gmail drafts create`, pass the body through the owner's setting so the line "Sent by <owner>'s AI assistant." is added when it is on (it adds nothing when off, when the message is only to the owner, or when the line is already there):
 
-`BODY=$(printf '%s' "$BODY" | node {{PROJECT_PATH}}/dist/scripts/ai-signature.js apply --account {{EMAIL_ADDRESS}} --to "recipient@example.com")`
+`BODY=$(printf '%s' "$BODY" | node {{PROJECT_PATH}}/dist/scripts/ai-signature.js apply --account {{EMAIL_ADDRESS}} --to "recipient@example.com" || printf '%s' "$BODY")`
 
-Use the result as `--body`; add `--html` for an HTML body. Pass only the new text, not the quoted thread. The Outlook and other-email commands add the line themselves.
+Use the result as `--body`. For an HTML body, add `--html` to the `node` command and pass the result to gog's `--body-html`. Pass only the new text, not the quoted thread. If the `node` command fails, the body goes out unsigned: say so in the reply. The Outlook and other-email commands add the line themselves.
 
 ### Google Calendar
 - Today's events: `gog calendar events --account {{EMAIL_ADDRESS}}`
