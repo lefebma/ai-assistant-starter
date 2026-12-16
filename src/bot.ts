@@ -220,6 +220,9 @@ async function sendRequestReply(adapter: PlatformAdapter, chatId: string, r: Req
   else await adapter.sendMessage(chatId, formatted, { parseMode: 'html' })
 }
 
+/** Commands a limited chat may not use: they steer other chats' turns or act on the machine (card #293). */
+export const LIMITED_CHAT_BLOCKED_COMMANDS: ReadonlySet<string> = new Set(['/steer', '/skill', '/dashboard', '/browser', '/update', '/audit'])
+
 function isPrimaryChat(chatId: string): boolean {
   return !!PRIMARY_CHAT_ID && chatId === PRIMARY_CHAT_ID
 }
@@ -1853,6 +1856,8 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
     }
     const label = parts.slice(3).join(' ') || null
     addAuthorizedChat(targetId, label, chatId)
+    // Authorizing starts the chat limited, so a session it built up with more access starts over.
+    clearSession(targetId)
     unauthorizedReplied.delete(targetId)
     await adapter.sendMessage(chatId, `Chat ${targetId} authorized with limited access: it can talk and search the web, but cannot read files, run commands or use your accounts.${label ? ` Label: ${label}` : ''} Give it everything with /authorize level ${targetId} full.`)
     return
@@ -1870,6 +1875,8 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
       return
     }
     const changed = setAuthorizedChatLevel(targetId, level)
+    // Lowering a chat must not leave it resuming a session that read private files while it had them.
+    if (changed && level === 'limited') clearSession(targetId)
     await adapter.sendMessage(chatId, changed
       ? `Chat ${targetId} now has ${level === 'full' ? 'full access' : 'limited access'}.`
       : `Chat ${targetId} is not authorized. Add it first with /authorize add ${targetId}.`)
@@ -2227,6 +2234,13 @@ async function routeText(adapter: PlatformAdapter, msg: IncomingMessage, opts: {
   // without it a handled command is indistinguishable from a dropped one.
   if (trimmed.startsWith('/')) {
     logger.info({ chatId, command: cmd }, 'Handling command')
+  }
+  // A limited chat (card #293) cannot steer another chat's running turn or
+  // run the commands that act on this machine: they are the owner's.
+  if (isLimitedChat(chatId) && LIMITED_CHAT_BLOCKED_COMMANDS.has(cmd)) {
+    logger.info({ chatId, command: cmd }, 'Refused a command in a limited chat')
+    await adapter.sendMessage(chatId, 'This chat has limited access and cannot do that. Only the owner can, from their own chat.')
+    return true
   }
   if (cmd === '/start') {
     await adapter.sendMessage(chatId, 'AI Assistant is running. Send me anything and I\'ll process it with Claude Code.')
