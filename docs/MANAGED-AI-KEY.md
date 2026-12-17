@@ -25,7 +25,7 @@ API keys cannot be created by any API, and workspace spend limits are set only i
 
 1. Create a workspace named after the box, for example `havn-leif`.
 2. In that workspace, set the monthly spend limit. Turn on the Console's alert thresholds so you get an extra email as usage climbs.
-3. In that workspace, create one API key named after the box.
+3. In that workspace, create one API key named after the box. Prefer a service account key: the Console deactivates a key linked to a person if that person leaves the organization. `set` takes any Anthropic API key type (service account, linked to a person `sk-ant-usr-`, or legacy `sk-ant-api`). It refuses Admin API keys and Claude sign-in tokens, which cannot run the assistant.
 4. Put the key on the box, as `havn-admin`:
 
    ```bash

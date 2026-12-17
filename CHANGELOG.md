@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.107.1 - 2026-12-17
+
+- **Fixed: managed AI setup refused the newer Anthropic key types.** `managed-ai set` only took legacy keys (`sk-ant-api`), but the Anthropic Console now creates keys linked to a person (`sk-ant-usr-`) by default, and service account keys for an organization. It now takes any Anthropic API key, and gives a clear reason when someone pastes an Admin API key or a Claude sign-in token or session cookie, which cannot run the assistant, or a key in quotes. A legacy key that lost its end in the paste is caught; anything with spaces in it, or too short to be a key, is still refused. For a client box, a service account key is the better choice: a key linked to a person stops working if that person leaves the organization (docs/MANAGED-AI-KEY.md).
+
 ## 1.107.0 - 2026-12-16
 
 - **New setting: an AI assistant line on outgoing messages.** Settings > General > Outgoing messages has a checkbox, off by default. When it is on, email and Slack posts the assistant sends to other people end with "Sent by <owner>'s AI assistant.", after the signature. Drafts show it too, so the owner sees exactly what will go out. Each connected mailbox and Slack can be set to **When enabled** (follow the checkbox), **Always add** or **Never add**. Messages addressed only to the owner never get the line, and a message never gets it twice, even when an earlier signed message is quoted below the new text. It covers Outlook and the other connected mailboxes (send, reply, draft), Gmail through the skill, and Slack posts and messages. If the line cannot be added, the message goes out without it and the assistant says so.
