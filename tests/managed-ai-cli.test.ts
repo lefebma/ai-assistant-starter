@@ -6,7 +6,7 @@ import { keyFingerprint, main, reconcileManagedKey } from '../src/managed-ai-cli
 import { isManagedAi, writeAiLimit, readAiLimit } from '../src/ai-limit.js'
 import { readAiUsage, readManagedCap, recordManagedSpend } from '../src/ai-usage.js'
 
-const KEY = 'sk-ant-api03-SECRETVALUE1234567890'
+const KEY = 'sk-ant-api03-SECRETVALUE' + 'x'.repeat(84)
 
 function setup(stdinValue = KEY + '\n', envExists = false) {
   const storeDir = mkdtempSync(join(tmpdir(), 'managed-ai-'))
@@ -70,20 +70,24 @@ describe('managed-ai CLI', () => {
   // Card #295: the Console now makes sk-ant-usr- keys by default and service
   // account keys for an organization; only the legacy option gives sk-ant-api.
   it.each([
-    ['a legacy key', 'sk-ant-api03-SECRETVALUE1234567890abcd'],
+    ['a legacy key', 'sk-ant-api03-SECRETVALUE' + 'a'.repeat(84) + 'AA'],
+    ['a legacy key pasted with a Windows line ending', 'sk-ant-api03-SECRETVALUE' + 'a'.repeat(84) + 'AA\r'],
     ['a key linked to a person', 'sk-ant-usr01-SECRETVALUE1234567890abcd'],
     ['a key with a prefix we have not seen yet', 'sk-ant-svc01-SECRETVALUE1234567890abcd'],
   ])('set accepts %s', async (_label, key) => {
     const s = setup(key + '\n')
     expect(await main(['set'], s.deps)).toBe('Managed AI key saved.')
-    expect(s.vaultData.get('ANTHROPIC_API_KEY')).toBe(key)
+    expect(s.vaultData.get('ANTHROPIC_API_KEY')).toBe(key.trim())
   })
 
   it.each([
     ['an admin key', 'sk-ant-admin01-SECRETVALUE1234567890abcd', 'That is an Admin API key'],
     ['a Claude sign-in token', 'sk-ant-oat01-SECRETVALUE1234567890abcd', 'That is a Claude sign-in token'],
     ['a sign-in refresh token', 'sk-ant-ort01-SECRETVALUE1234567890abcd', 'That is a Claude sign-in token'],
-    ['a cut-off key', 'sk-ant-api03-short', "That doesn't look like an Anthropic API key."],
+    ['the claude.ai session cookie', 'sk-ant-sid01-SECRETVALUE1234567890abcd', 'That is a Claude sign-in token'],
+    ['a very short key', 'sk-ant-api03-short', "That doesn't look like an Anthropic API key."],
+    ['a legacy key that lost its end', 'sk-ant-api03-SECRETVALUE' + 'a'.repeat(40), 'That key looks cut off.'],
+    ['a key in quotes', '"sk-ant-api03-SECRETVALUE' + 'a'.repeat(84) + '"', 'Paste the key without quotes around it.'],
     ['a key with a space in it', 'sk-ant-api03-SECRETVALUE 1234567890abcd', "That doesn't look like an Anthropic API key."],
     ['the bare prefix', 'sk-ant-', "That doesn't look like an Anthropic API key."],
   ])('set refuses %s, without echoing it', async (_label, key, message) => {

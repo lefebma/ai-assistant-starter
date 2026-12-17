@@ -104,19 +104,29 @@ export function reconcileManagedKey(currentKey: string | undefined, storeDir: st
  * a person (sk-ant-usr, now the default) and service account keys. All of them
  * call the API, so any sk-ant- key of a plausible shape is accepted, including a
  * type we have not seen yet. Refused: the types that are known not to work as
- * the engine's API key (Admin API keys, Claude sign-in tokens), anything cut
- * off or with spaces in it, and anything that is not an Anthropic key at all.
+ * the engine's API key (Admin API keys, Claude sign-in tokens and the claude.ai
+ * session cookie), a key in quotes, anything with spaces in it, anything that is
+ * not an Anthropic key at all, and a key too short to be whole. Legacy keys have a
+ * known length (about 95 characters after sk-ant-api03-), so a pasted one that
+ * lost its end is caught; other types only need 20, since their length is not
+ * documented.
  * Messages never include the key.
  */
 const ANTHROPIC_KEY_SHAPE = /^sk-ant-[a-z]+\d*-[A-Za-z0-9_-]{20,}$/
+/** sk-ant-api03- (13) plus a body of about 95; 90 leaves room for a shorter variant. */
+const LEGACY_KEY_MIN = 90
 export function checkAnthropicKey(key: string): void {
   if (/^sk-ant-admin/.test(key)) {
     throw new Error('That is an Admin API key, which cannot run the assistant. Create a regular API key in the workspace instead.')
   }
-  if (/^sk-ant-o[ar]t/.test(key)) {
+  if (/^sk-ant-(o[ar]t|sid)/.test(key)) {
     throw new Error('That is a Claude sign-in token, not an API key. Create an API key in the Console for this workspace.')
   }
+  if (/^["'`]|["'`]$/.test(key)) throw new Error('Paste the key without quotes around it.')
   if (!ANTHROPIC_KEY_SHAPE.test(key)) throw new Error("That doesn't look like an Anthropic API key.")
+  if (/^sk-ant-api\d+-/.test(key) && key.length < LEGACY_KEY_MIN) {
+    throw new Error('That key looks cut off. Copy the whole key from the Console and try again.')
+  }
 }
 
 function money(usd: number): string {
