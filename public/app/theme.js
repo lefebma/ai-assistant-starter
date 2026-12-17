@@ -2,6 +2,7 @@
 (function () {
   try {
     var p = localStorage.getItem('havn-palette')
-    if (p === 'havn' || p === 'havn2') document.documentElement.setAttribute('data-palette', p)
+    if (p === 'havn2') { p = 'haven'; localStorage.setItem('havn-palette', p) }
+    if (p === 'haven') document.documentElement.setAttribute('data-palette', p)
   } catch (e) {}
 })()
