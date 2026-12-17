@@ -67,6 +67,33 @@ describe('managed-ai CLI', () => {
     expect(isManagedAi(s.storeDir)).toBe(false)
   })
 
+  // Card #295: the Console now makes sk-ant-usr- keys by default and service
+  // account keys for an organization; only the legacy option gives sk-ant-api.
+  it.each([
+    ['a legacy key', 'sk-ant-api03-SECRETVALUE1234567890abcd'],
+    ['a key linked to a person', 'sk-ant-usr01-SECRETVALUE1234567890abcd'],
+    ['a key with a prefix we have not seen yet', 'sk-ant-svc01-SECRETVALUE1234567890abcd'],
+  ])('set accepts %s', async (_label, key) => {
+    const s = setup(key + '\n')
+    expect(await main(['set'], s.deps)).toBe('Managed AI key saved.')
+    expect(s.vaultData.get('ANTHROPIC_API_KEY')).toBe(key)
+  })
+
+  it.each([
+    ['an admin key', 'sk-ant-admin01-SECRETVALUE1234567890abcd', 'That is an Admin API key'],
+    ['a Claude sign-in token', 'sk-ant-oat01-SECRETVALUE1234567890abcd', 'That is a Claude sign-in token'],
+    ['a sign-in refresh token', 'sk-ant-ort01-SECRETVALUE1234567890abcd', 'That is a Claude sign-in token'],
+    ['a cut-off key', 'sk-ant-api03-short', "That doesn't look like an Anthropic API key."],
+    ['a key with a space in it', 'sk-ant-api03-SECRETVALUE 1234567890abcd', "That doesn't look like an Anthropic API key."],
+    ['the bare prefix', 'sk-ant-', "That doesn't look like an Anthropic API key."],
+  ])('set refuses %s, without echoing it', async (_label, key, message) => {
+    const s = setup(key + '\n')
+    await expect(main(['set'], s.deps)).rejects.toThrow(message)
+    await expect(main(['set'], s.deps)).rejects.toSatisfy((e: Error) => !e.message.includes('SECRETVALUE'))
+    expect(s.vaultData.size).toBe(0)
+    expect(isManagedAi(s.storeDir)).toBe(false)
+  })
+
   it('set refuses an empty stdin', async () => {
     const s = setup('  \n')
     await expect(main(['set'], s.deps)).rejects.toThrow('No key received on stdin.')

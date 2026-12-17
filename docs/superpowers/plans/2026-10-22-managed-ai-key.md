@@ -144,7 +144,7 @@
 
 **Interfaces:**
 - Produces: `export async function main(argv: string[], deps: { stdin: () => Promise<string>; vault: { set(name: string, v: string): void; has(name: string): boolean }; storeDir: string; envExists: boolean }): Promise<string>`
-  - `set`: reads the key from stdin, trims, rejects anything not starting `sk-ant-api` with `That doesn't look like an Anthropic API key.`, stores `ANTHROPIC_API_KEY` in the vault, writes `managed-ai.json`, clears any limit marker. Output: `Managed AI key saved.` plus, when `envExists`, `Restart the service to use it: sudo systemctl restart havn`.
+  - `set`: reads the key from stdin, trims, rejects anything that is not an Anthropic API key with `That doesn't look like an Anthropic API key.` (since card #295 every API key type is taken, Admin keys and sign-in tokens are refused; see `checkAnthropicKey`), stores `ANTHROPIC_API_KEY` in the vault, writes `managed-ai.json`, clears any limit marker. Output: `Managed AI key saved.` plus, when `envExists`, `Restart the service to use it: sudo systemctl restart havn`.
   - `status`: `Managed: yes|no. Key: stored|missing. Limit: none|<kind> since <since>.` Never prints the key.
   - `off`: removes `managed-ai.json` and prints `Managed AI is off. The stored key was left in the vault.`
   - anything else: usage line, exit 1.

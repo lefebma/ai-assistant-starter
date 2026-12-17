@@ -97,6 +97,28 @@ export function reconcileManagedKey(currentKey: string | undefined, storeDir: st
   return 'dropped'
 }
 
+/**
+ * Which Anthropic keys `set` takes for the Claude engine (card #295).
+ *
+ * The Console makes several key types: legacy keys (sk-ant-api), keys linked to
+ * a person (sk-ant-usr, now the default) and service account keys. All of them
+ * call the API, so any sk-ant- key of a plausible shape is accepted, including a
+ * type we have not seen yet. Refused: the types that are known not to work as
+ * the engine's API key (Admin API keys, Claude sign-in tokens), anything cut
+ * off or with spaces in it, and anything that is not an Anthropic key at all.
+ * Messages never include the key.
+ */
+const ANTHROPIC_KEY_SHAPE = /^sk-ant-[a-z]+\d*-[A-Za-z0-9_-]{20,}$/
+export function checkAnthropicKey(key: string): void {
+  if (/^sk-ant-admin/.test(key)) {
+    throw new Error('That is an Admin API key, which cannot run the assistant. Create a regular API key in the workspace instead.')
+  }
+  if (/^sk-ant-o[ar]t/.test(key)) {
+    throw new Error('That is a Claude sign-in token, not an API key. Create an API key in the Console for this workspace.')
+  }
+  if (!ANTHROPIC_KEY_SHAPE.test(key)) throw new Error("That doesn't look like an Anthropic API key.")
+}
+
 function money(usd: number): string {
   return `$${usd.toFixed(2)}`
 }
@@ -114,7 +136,7 @@ export async function main(argv: string[], deps: ManagedAiDeps): Promise<string>
       const engine: ManagedEngine = openModel ? 'open-model' : 'claude'
       const key = (await deps.stdin()).trim()
       if (!key) throw new Error('No key received on stdin.')
-      if (engine === 'claude' && !key.startsWith('sk-ant-api')) throw new Error("That doesn't look like an Anthropic API key.")
+      if (engine === 'claude') checkAnthropicKey(key)
       if (engine === 'open-model' && key.startsWith('sk-ant-')) {
         throw new Error('That is an Anthropic key. Run managed-ai set without --open-model for Claude.')
       }
