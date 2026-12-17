@@ -2,7 +2,7 @@
 
 ## 1.107.2 - 2026-12-17
 
-- **Fixed: the assistant said no email account was connected right after one was.** On a hosted assistant, `/connect outlook` and `/connect gmail` stored the sign-in but did not add the skill the assistant reads mail and calendar with, because only `npm run setup` did that, when given an address. Connecting a mailbox now adds its skill straight away, no restart needed, and a second address of the same kind gets its own. An assistant whose mailbox was connected before this release gets the missing skill when it starts after updating. Skills that are already there are never changed.
+- **Fixed: the assistant said no email account was connected right after one was.** On a hosted assistant, `/connect outlook` and `/connect gmail` stored the sign-in but did not add the skill the assistant reads mail and calendar with, because only `npm run setup` did that, when given an address. Connecting a mailbox now adds its skill straight away, no restart needed, and a second address of the same kind gets its own. Disconnecting a mailbox takes that skill away again unless you edited it, so swapping a wrong account for the right one leaves nothing behind. An assistant with a connected mailbox and no skill of that kind gets it when it starts. Skills that are already there are never changed, and if the skill cannot be added the reply now says so instead of reporting that mail is working.
 
 ## 1.107.1 - 2026-12-17
 

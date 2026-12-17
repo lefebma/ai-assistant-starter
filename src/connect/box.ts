@@ -68,6 +68,8 @@ export interface ConnectOpts {
   onChange?: (provider: string) => void | Promise<void>
   /** Called with the account after a sign-in is stored. A failure here does not undo the sign-in. */
   onConnected?: (provider: string, account: string) => void | Promise<void>
+  /** Called with the account after it is gone from this box. */
+  onDisconnected?: (provider: string, account: string) => void | Promise<void>
 }
 
 export interface HandoffResult {
@@ -164,7 +166,10 @@ export class ConnectFlow {
         reply += ' This also disconnected Google Drive for that account.'
         await this.o.onChange?.('drive')
       }
-      if (!readGmailEntries(this.o.vault).has(e.account.toLowerCase())) await this.o.onChange?.('gmail')
+      if (!readGmailEntries(this.o.vault).has(e.account.toLowerCase())) {
+        await this.o.onChange?.('gmail')
+        await this.after(() => this.o.onDisconnected?.('gmail', e.account))
+      }
       return { reply }
     }
     if (provider === 'drive') {
@@ -193,6 +198,7 @@ export class ConnectFlow {
       if (!t) return { reply: `Nothing connected for outlook ${account}.` }
       this.o.msTokens.clear(account)
       await this.o.onChange?.('outlook')
+      await this.after(() => this.o.onDisconnected?.('outlook', account))
       return { reply: `Removed outlook ${account} from this box. ${OUTLOOK_WITHDRAW}` }
     }
     return { reply: 'Usage: /connect remove gmail <account>, /connect remove outlook <account>, or /connect remove drive <account>' }
@@ -259,16 +265,25 @@ export class ConnectFlow {
       }
     }
     await this.o.onChange?.(provider)
-    try {
-      await this.o.onConnected?.(provider, account)
-    } catch (err) {
-      logger.warn({ provider, err: err instanceof Error ? err.message : 'error' }, 'connect: the step after a sign-in failed')
-    }
+    const ready = await this.after(() => this.o.onConnected?.(provider, account))
     const message = provider === 'drive'
       ? `Connected ${account}. Google Drive is now in the files panel, read only.`
-      : `Connected ${account}, mail and calendar working.` +
+      : (ready
+          ? `Connected ${account}, mail and calendar working.`
+          : `Connected ${account}, but I could not finish setting it up, so I cannot use its mail and calendar yet. Please tell whoever set up this assistant.`) +
         (replaced ? ` This replaces its app-password connection; you can delete that app password at myaccount.google.com/apppasswords.` : '')
     return { status: 200, chatId: p.chatId, message }
+  }
+
+  /** Runs a follow-up step that must not undo what came before it. False if it failed. */
+  private async after(step: () => void | Promise<void>): Promise<boolean> {
+    try {
+      await step()
+      return true
+    } catch (err) {
+      logger.warn({ err: err instanceof Error ? err.message : 'error' }, 'connect: the step after a sign-in or removal failed')
+      return false
+    }
   }
 
   private sweep(): void {

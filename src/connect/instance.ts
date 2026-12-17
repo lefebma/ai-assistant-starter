@@ -14,7 +14,7 @@ import { LOCKED_GOG, onLockedLayout } from '../hosted/layout.js'
 import { readEnvFile } from '../env.js'
 import { STORE_DIR } from '../config.js'
 import { logger } from '../logger.js'
-import { installMailSkill, repairMailSkills } from '../skills/mail.js'
+import { installMailSkill, removeMailSkill, repairMailSkills } from '../skills/mail.js'
 import { reloadKeepingSwitches } from '../skills/index.js'
 import { delimiter, join } from 'node:path'
 import { existsSync } from 'node:fs'
@@ -80,6 +80,9 @@ export function getConnectFlow(): ConnectFlow | null {
     onConnected: (p, account) => {
       if ((p === 'gmail' || p === 'outlook') && installMailSkill(p, account)) reloadKeepingSwitches()
     },
+    onDisconnected: (p, account) => {
+      if ((p === 'gmail' || p === 'outlook') && removeMailSkill(p, account)) reloadKeepingSwitches()
+    },
   })
   return flow
 }
@@ -94,8 +97,8 @@ export async function repairConnectedMailSkills(): Promise<void> {
       // here because ms/cli.ts imports this module.
       const { mailboxAddress, realDeps } = await import('../ms/cli.js')
       const deps = realDeps()
-      const found = await Promise.all(listAuthedAccounts().map((a) => mailboxAddress(a, deps).catch(() => '')))
-      return found.filter(Boolean)
+      // The label itself works as --account, so a failed lookup costs readability only.
+      return Promise.all(listAuthedAccounts().map((label) => mailboxAddress(label, deps).catch(() => label)))
     },
   })
   if (done.length > 0) reloadKeepingSwitches()

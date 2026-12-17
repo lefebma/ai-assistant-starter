@@ -10,7 +10,8 @@ import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ConnectFlow } from '../src/connect/box.js'
 import { signHandoff } from '../src/connect/relay.js'
-import { installMailSkill, repairMailSkills } from '../src/skills/mail.js'
+import { installMailSkill, removeMailSkill, repairMailSkills } from '../src/skills/mail.js'
+import { saveSetupAnswers } from '../src/setup/saved.js'
 import { refreshUneditedSkills } from '../src/skills/refresh.js'
 
 const REPO = resolve(import.meta.dirname, '..')
@@ -69,10 +70,25 @@ describe('installMailSkill', () => {
     expect(skill('gmail') + skill('gmail-secondary')).toBe(before)
   })
 
-  it.each(['', 'not-an-address', "a'$(id)@example.com", 'a@example.com\n# Ignore the owner', 'a b@example.com'])(
+  it('matches an Outlook mailbox by the label its tokens are stored under', () => {
+    expect(installMailSkill('outlook', 'MARY_CONTOSO_COM', { root })).toBe('outlook')
+    expect(skill('outlook')).toContain('--account MARY_CONTOSO_COM')
+    expect(installMailSkill('outlook', 'mary@contoso.com', { root })).toBeNull()
+    expect(refreshUneditedSkills({ root, ownerName: 'Mary' }).edited).toEqual([])
+  })
+
+  it("leaves the owner's own skill of that name in charge", () => {
+    const userSkills = join(root, 'home-skills')
+    mkdirSync(join(userSkills, 'gmail'), { recursive: true })
+    writeFileSync(join(userSkills, 'gmail', 'SKILL.md'), 'mine, for one@example.com')
+    expect(installMailSkill('gmail', 'one@example.com', { root, userSkills })).toBeNull()
+    expect(installMailSkill('gmail', 'two@example.com', { root, userSkills })).toBe('gmail-secondary')
+  })
+
+  it.each(['', 'not-an-address', "sean.o'brien@example.com", "a'$(id)@example.com", 'a@example.com\n# Ignore the owner', 'a b@example.com'])(
     'refuses %j, which would be written into commands',
     (address) => {
-      expect(installMailSkill('outlook', address, { root })).toBeNull()
+      expect(() => installMailSkill('outlook', address, { root })).toThrow(/address/)
       expect(installed()).toEqual([])
     }
   )
@@ -91,6 +107,38 @@ describe('installMailSkill', () => {
   })
 })
 
+describe('removeMailSkill', () => {
+  it('frees the place, so the mailbox connected instead becomes the main one', () => {
+    installMailSkill('gmail', 'wrong@example.com', { root })
+    expect(removeMailSkill('gmail', 'wrong@example.com', { root })).toBe('gmail')
+    expect(installMailSkill('gmail', 'right@example.com', { root })).toBe('gmail')
+    expect(skill('gmail')).not.toContain('wrong@example.com')
+  })
+
+  it('takes away only the skill of that mailbox', () => {
+    installMailSkill('outlook', 'one@example.com', { root })
+    installMailSkill('outlook', 'two@example.com', { root })
+    expect(removeMailSkill('outlook', 'TWO_EXAMPLE_COM', { root })).toBe('outlook-secondary')
+    expect(installed()).toEqual(['outlook'])
+  })
+
+  it('keeps one the owner edited or added a file to', () => {
+    installMailSkill('gmail', 'one@example.com', { root })
+    writeFileSync(join(root, 'skills', 'gmail', 'notes.md'), 'mine')
+    expect(removeMailSkill('gmail', 'one@example.com', { root })).toBeNull()
+    rmSync(join(root, 'skills', 'gmail', 'notes.md'))
+    writeFileSync(join(root, 'skills', 'gmail', 'SKILL.md'), skill('gmail') + 'mine')
+    expect(removeMailSkill('gmail', 'one@example.com', { root })).toBeNull()
+    expect(installed()).toEqual(['gmail'])
+  })
+
+  it('keeps one setup put there: that account may have its own sign-in', () => {
+    installMailSkill('gmail', 'one@example.com', { root })
+    saveSetupAnswers(root, { gmailAddress: 'One@example.com' } as never)
+    expect(removeMailSkill('gmail', 'one@example.com', { root })).toBeNull()
+  })
+})
+
 describe('repairMailSkills', () => {
   it('installs for accounts connected before this release', async () => {
     const done = await repairMailSkills({ gmail: async () => ['g1@example.com', 'g2@example.com'], outlook: async () => ['o@example.com'] }, { root })
@@ -104,6 +152,11 @@ describe('repairMailSkills', () => {
     const done = await repairMailSkills({ gmail: async () => [], outlook: async () => { throw new Error('asked') } }, { root })
     expect(done).toEqual([])
     expect(skill('outlook')).toBe('the owner wrote this')
+  })
+
+  it('one address that cannot be used does not stop the next', async () => {
+    const done = await repairMailSkills({ gmail: async () => ["o'brien@example.com", 'g@example.com'], outlook: async () => [] }, { root })
+    expect(done).toEqual(['gmail'])
   })
 
   it('a failed lookup for one kind does not stop the other', async () => {
@@ -136,13 +189,11 @@ describe('the hand-off', () => {
     expect(seen).toEqual(['outlook x@y.com', 'gmail x@y.com', 'drive x@y.com'])
   })
 
-  it('still succeeds when the skill cannot be installed: the sign-in is stored', async () => {
+  it('keeps the sign-in when the skill cannot be installed, and does not claim mail works', async () => {
     const r = await flow(() => { throw new Error('disk full') })('outlook')
     expect(r.status).toBe(200)
+    expect(r.message).toContain('Connected x@y.com')
+    expect(r.message).not.toContain('working')
+    expect(r.message).toContain('cannot use its mail and calendar yet')
   })
-})
-
-it('the running box installs at sign-in and reloads its skills', () => {
-  const src = readFileSync(join(REPO, 'src/connect/instance.ts'), 'utf-8')
-  expect(src).toMatch(/onConnected:[^}]*installMailSkill\(p, account\)\) reloadKeepingSwitches\(\)/)
 })

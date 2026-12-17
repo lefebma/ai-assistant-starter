@@ -22,6 +22,7 @@ import {
   loadPending,
   loadTokens,
   savePending,
+  tokenSecretName,
   saveTokens,
   type TokenVault,
 } from './store.js'
@@ -157,17 +158,27 @@ function clientFor(account: string, deps: CliDeps): GraphClient {
   })
 }
 
-async function whoAmI(client: GraphClient): Promise<string> {
-  const me = (await client.get('/me?$select=displayName,mail,userPrincipalName')) as {
+async function me(client: GraphClient) {
+  return (await client.get('/me?$select=displayName,mail,userPrincipalName')) as {
     mail?: string | null
     userPrincipalName?: string
   }
-  return me.mail || me.userPrincipalName || ''
 }
 
-/** The address behind a connected account's label. Needs the network. */
-export function mailboxAddress(account: string, deps: CliDeps): Promise<string> {
-  return whoAmI(clientFor(account, deps))
+async function whoAmI(client: GraphClient): Promise<string> {
+  const who = await me(client)
+  return who.mail || who.userPrincipalName || ''
+}
+
+/**
+ * The address behind a connected account's label, for use as --account. The
+ * mail address and the sign-in name can differ, and tokens are stored under
+ * the one used to sign in, so only one that leads back to them will do. The
+ * label always does. Needs the network.
+ */
+export async function mailboxAddress(label: string, deps: CliDeps): Promise<string> {
+  const who = await me(clientFor(label, deps))
+  return [who.mail, who.userPrincipalName].find((a) => a && tokenSecretName(a) === tokenSecretName(label)) ?? label
 }
 
 function usageOr(cmd: string, usage: string): string {
