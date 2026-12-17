@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.107.3 - 2026-12-17
+
+- **Fixed: on a hosted assistant, a Gmail account connected with `/connect gmail` could not be read.** The sign-in worked, but when the assistant ran `gog` it reached a copy of the Gmail tool that does not hold the sign-in, and it reported that Gmail still needed OAuth credentials. The assistant now uses the copy that holds it. This affected assistants on the root-owned hosted layout (`/opt/havn`) since 1.92.0. Outlook and assistants installed on your own computer were not affected.
+
 ## 1.107.2 - 2026-12-17
 
 - **Fixed: the assistant said no email account was connected right after one was.** On a hosted assistant, `/connect outlook` and `/connect gmail` stored the sign-in but did not add the skill the assistant reads mail and calendar with, because only `npm run setup` did that, when given an address. Connecting a mailbox now adds its skill straight away, no restart needed, and a second address of the same kind gets its own. Disconnecting a mailbox takes that skill away again unless you edited it, so swapping a wrong account for the right one leaves nothing behind. An assistant with a connected mailbox and no skill of that kind gets it when it starts. Skills that are already there are never changed, and if the skill cannot be added the reply now says so instead of reporting that mail is working.
