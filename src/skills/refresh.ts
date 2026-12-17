@@ -75,7 +75,7 @@ export function listSkillFiles(dir: string, prefix = ''): string[] {
  * the two do not collide (buildSkillPlan in src/setup/plan.ts). Same rename
  * here, so the copy is recognised and stays a second mailbox.
  */
-function asInstalled(file: string, text: string, id: string, templateId: string): string {
+export function asInstalled(file: string, text: string, id: string, templateId: string): string {
   if (id === templateId || file !== 'manifest.json') return text
   return text
     .replace(`"id": "${templateId}"`, `"id": "${id}"`)

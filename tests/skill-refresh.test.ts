@@ -484,7 +484,7 @@ describe('boot', () => {
     const index = readFileSync(join(REPO, 'src', 'index.ts'), 'utf-8')
     const call = index.indexOf('refreshUneditedSkills()')
     expect(call).toBeGreaterThan(index.indexOf('syncAlwaysOnSkills()'))
-    expect(index.slice(call, call + 500)).toContain('reloadSkills()')
+    expect(index.slice(call, call + 500)).toContain('reloadKeepingSwitches()')
     expect(index.slice(call, call + 1200)).toContain('}, REFRESH_DELAY_MS)')
   })
 

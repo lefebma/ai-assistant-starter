@@ -4,7 +4,7 @@
  * (http-server -> web -> bot).
  */
 import { ConnectFlow } from './box.js'
-import { GmailTokenKeeper, relayRevoker } from './gmail-token.js'
+import { GmailTokenKeeper, readGmailEntries, relayRevoker } from './gmail-token.js'
 import { DriveTokenKeeper } from './drive-token.js'
 import { getSecret, defaultVault } from '../vault/index.js'
 import { saveTokens, loadTokens, clearTokens, listAuthedAccounts } from '../ms/store.js'
@@ -14,6 +14,8 @@ import { LOCKED_GOG, onLockedLayout } from '../hosted/layout.js'
 import { readEnvFile } from '../env.js'
 import { STORE_DIR } from '../config.js'
 import { logger } from '../logger.js'
+import { installMailSkill, removeMailSkill, repairMailSkills } from '../skills/mail.js'
+import { reloadKeepingSwitches } from '../skills/index.js'
 import { delimiter, join } from 'node:path'
 import { existsSync } from 'node:fs'
 
@@ -54,13 +56,14 @@ export function connectSettings(): { relayUrl: string; boxId: string; handoffKey
   return { relayUrl, boxId, handoffKey }
 }
 
+const vault = { get: (n: string) => defaultVault().get(n), set: (n: string, v: string) => defaultVault().set(n, v), delete: (n: string) => defaultVault().delete(n) }
+
 export function getConnectFlow(): ConnectFlow | null {
   if (flow !== undefined) return flow
   const settings = connectSettings()
   if (!settings) return (flow = null)
   const { relayUrl, boxId, handoffKey } = settings
   const shim = setUpGogShim()
-  const vault = { get: (n: string) => defaultVault().get(n), set: (n: string, v: string) => defaultVault().set(n, v), delete: (n: string) => defaultVault().delete(n) }
   const k = new GmailTokenKeeper({ relayUrl, boxId, handoffKey, vault, shim, onRevoked: (a) => onRevoked?.(a) })
   keeper = k
   const dk = new DriveTokenKeeper({ relayUrl, boxId, handoffKey, vault, onRevoked: (a) => onDriveRevoked?.(a) })
@@ -74,8 +77,34 @@ export function getConnectFlow(): ConnectFlow | null {
       if (p === 'gmail') await k.tick()
       if (p === 'drive') await dk.tick()
     },
+    onConnected: (p, account) => {
+      if ((p === 'gmail' || p === 'outlook') && installMailSkill(p, account)) reloadKeepingSwitches()
+    },
+    onDisconnected: (p, account) => {
+      if ((p === 'gmail' || p === 'outlook') && removeMailSkill(p, account)) reloadKeepingSwitches()
+    },
   })
   return flow
+}
+
+/** Mailboxes connected before /connect installed their skill get it at the next start. */
+export async function repairConnectedMailSkills(): Promise<void> {
+  if (!getConnectFlow()) return
+  const done = await repairMailSkills({
+    gmail: async () => [...readGmailEntries(vault).values()].map((e) => e.account),
+    outlook: async () => {
+      // The token store keeps a label, not the address, so ask Microsoft. Loaded
+      // here because ms/cli.ts imports this module.
+      const { mailboxAddress, realDeps } = await import('../ms/cli.js')
+      const deps = realDeps()
+      // The label itself works as --account, so a failed lookup costs readability only.
+      const found = await Promise.all(listAuthedAccounts().map(async (label) => ({ label, address: await mailboxAddress(label, deps).catch(() => label) })))
+      // One may have been removed while Microsoft was being asked.
+      const still = new Set(listAuthedAccounts())
+      return found.filter((f) => still.has(f.label)).map((f) => f.address)
+    },
+  })
+  if (done.length > 0) reloadKeepingSwitches()
 }
 
 /**
