@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { rolesFile, PROJECT_ROOT } from '../src/config.js'
 import { setUpGogShim } from '../src/connect/instance.js'
@@ -32,6 +33,12 @@ describe('locked layout settings', () => {
       process.env.PATH = pathBefore
       setGogShim(undefined)
     }
+  })
+
+  // /opt/havn/bin is first on PATH, and havn-root installs a release's bin/ there
+  // as code. A bin/ in the repo would put its files ahead of /usr/bin.
+  it('the repo has no top-level bin/ that would land on PATH', () => {
+    expect(existsSync(resolve(PROJECT_ROOT, 'bin'))).toBe(false)
   })
 
   it('leaves PATH alone when the root-owned gog is missing', () => {
