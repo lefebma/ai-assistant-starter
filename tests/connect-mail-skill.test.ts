@@ -62,11 +62,11 @@ describe('installMailSkill', () => {
     expect(installMailSkill('gmail', 'ann@example.com', { root })).toBe('gmail-secondary')
   })
 
-  it('never overwrites: a third address changes nothing', () => {
+  it('never overwrites: a third address changes nothing, and says so', () => {
     installMailSkill('gmail', 'one@example.com', { root })
     installMailSkill('gmail', 'two@example.com', { root })
     const before = skill('gmail') + skill('gmail-secondary')
-    expect(installMailSkill('gmail', 'three@example.com', { root })).toBeNull()
+    expect(() => installMailSkill('gmail', 'three@example.com', { root })).toThrow(/two/)
     expect(skill('gmail') + skill('gmail-secondary')).toBe(before)
   })
 
@@ -74,6 +74,11 @@ describe('installMailSkill', () => {
     expect(installMailSkill('outlook', 'MARY_CONTOSO_COM', { root })).toBe('outlook')
     expect(skill('outlook')).toContain('--account MARY_CONTOSO_COM')
     expect(installMailSkill('outlook', 'mary@contoso.com', { root })).toBeNull()
+    expect(refreshUneditedSkills({ root, ownerName: 'Mary' }).edited).toEqual([])
+  })
+
+  it('takes the one-word label of a sign-in made without an account name', () => {
+    expect(installMailSkill('outlook', 'DEFAULT', { root })).toBe('outlook')
     expect(refreshUneditedSkills({ root, ownerName: 'Mary' }).edited).toEqual([])
   })
 

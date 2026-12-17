@@ -31,7 +31,7 @@ export interface MatchContext {
  */
 const SHAPES: Record<string, RegExp> = {
   // Or an Outlook mailbox by its token label (src/skills/mail.ts).
-  EMAIL_ADDRESS: /^([\w.+'-]+@[\w-]+(\.[\w-]+)+|[A-Z0-9]+(_[A-Z0-9]+)+)$/,
+  EMAIL_ADDRESS: /^([\w.+'-]+@[\w-]+(\.[\w-]+)+|[A-Z0-9]+(_[A-Z0-9]+)*)$/,
   WP_SITE_URL: /^[^\s"'`()<>;|&$]+$/,
   WP_USERNAME: /^[\w.@ -]+$/,
   TEMP_UNIT: /^(celsius|fahrenheit)$/,

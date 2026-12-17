@@ -98,7 +98,10 @@ export async function repairConnectedMailSkills(): Promise<void> {
       const { mailboxAddress, realDeps } = await import('../ms/cli.js')
       const deps = realDeps()
       // The label itself works as --account, so a failed lookup costs readability only.
-      return Promise.all(listAuthedAccounts().map((label) => mailboxAddress(label, deps).catch(() => label)))
+      const found = await Promise.all(listAuthedAccounts().map(async (label) => ({ label, address: await mailboxAddress(label, deps).catch(() => label) })))
+      // One may have been removed while Microsoft was being asked.
+      const still = new Set(listAuthedAccounts())
+      return found.filter((f) => still.has(f.label)).map((f) => f.address)
     },
   })
   if (done.length > 0) reloadKeepingSwitches()

@@ -33,7 +33,7 @@ export interface MailSkillOptions {
 /** The address goes into shell commands and the prompt, and it comes from the provider. */
 const ADDRESS = /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/
 /** How src/ms/store.ts names a mailbox; every ms-* command takes it as --account. */
-const OUTLOOK_LABEL = /^[A-Z0-9]+(_[A-Z0-9]+)+$/
+const OUTLOOK_LABEL = /^[A-Z0-9]+(_[A-Z0-9]+)*$/
 
 const places = (kind: MailSkill): string[] => [kind, `${kind}-secondary`]
 
@@ -66,8 +66,8 @@ function filled(kind: MailSkill, id: string, address: string, root: string): Map
 
 /**
  * Install the skill for one mailbox. Returns the id it was installed under, or
- * null when the mailbox already has one or both places are taken by others.
- * Throws when it cannot be installed, so the owner is not told mail works.
+ * null when the mailbox already has one. Throws when it cannot be installed,
+ * both places being taken by others included, so the owner is not told mail works.
  */
 export function installMailSkill(kind: MailSkill, address: string, options: MailSkillOptions = {}): string | null {
   const root = options.root ?? PROJECT_ROOT
@@ -80,10 +80,7 @@ export function installMailSkill(kind: MailSkill, address: string, options: Mail
   if (places(kind).some((id) => folders(id).some((dir) => namedAs(kind, dir, address)))) return null
   // One in the owner's own folder counts as taken: ours would replace it when loaded.
   const id = places(kind).find((i) => !folders(i).some((dir) => existsSync(dir)))
-  if (!id) {
-    logger.info({ kind }, 'a connected mailbox has no skill of its own: both places are taken')
-    return null
-  }
+  if (!id) throw new Error(`there are skills for two ${kind} mailboxes already`)
 
   // Written elsewhere, then moved in whole: the loader never sees half of one.
   const staging = resolve(root, 'store', `skill-install-${randomBytes(6).toString('hex')}`)

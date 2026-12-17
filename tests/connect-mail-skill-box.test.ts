@@ -16,7 +16,7 @@ vi.mock('../src/skills/index.js', async (orig) => ({
 
 import { getConnectFlow, repairConnectedMailSkills, resetConnectFlowForTests } from '../src/connect/instance.js'
 import { signHandoff } from '../src/connect/relay.js'
-import { saveTokens } from '../src/ms/store.js'
+import { clearTokens, saveTokens } from '../src/ms/store.js'
 import { defaultVault } from '../src/vault/index.js'
 
 const KEY = 'box-handoff-key-for-tests-0123456789abcdef'
@@ -78,5 +78,11 @@ describe('the running box', () => {
     vi.stubGlobal('fetch', async () => { throw new Error('offline') })
     await repairConnectedMailSkills()
     expect(skill('outlook')).toContain('--account ALIAS_CONTOSO_COM')
+  })
+  it('does not install for a mailbox removed while Microsoft was being asked', async () => {
+    saveTokens('mary@contoso.com', tokens)
+    vi.stubGlobal('fetch', async () => { clearTokens('mary@contoso.com'); throw new Error('offline') })
+    await repairConnectedMailSkills()
+    expect(existsSync(join(h.root, 'skills', 'outlook'))).toBe(false)
   })
 })
