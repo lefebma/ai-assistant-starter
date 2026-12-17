@@ -113,8 +113,8 @@ export function reconcileManagedKey(currentKey: string | undefined, storeDir: st
  * Messages never include the key.
  */
 const ANTHROPIC_KEY_SHAPE = /^sk-ant-[a-z]+\d*-[A-Za-z0-9_-]{20,}$/
-/** sk-ant-api03- (13) plus a body of about 95; 90 leaves room for a shorter variant. */
-const LEGACY_KEY_MIN = 90
+/** Whole-key length: sk-ant-api03- (13) plus a body of about 95, so about 108. 100 leaves room for a slightly shorter variant. */
+const LEGACY_KEY_MIN = 100
 export function checkAnthropicKey(key: string): void {
   if (/^sk-ant-admin/.test(key)) {
     throw new Error('That is an Admin API key, which cannot run the assistant. Create a regular API key in the workspace instead.')

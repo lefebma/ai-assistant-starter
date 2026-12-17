@@ -87,6 +87,7 @@ describe('managed-ai CLI', () => {
     ['the claude.ai session cookie', 'sk-ant-sid01-SECRETVALUE1234567890abcd', 'That is a Claude sign-in token'],
     ['a very short key', 'sk-ant-api03-short', "That doesn't look like an Anthropic API key."],
     ['a legacy key that lost its end', 'sk-ant-api03-SECRETVALUE' + 'a'.repeat(40), 'That key looks cut off.'],
+    ['a legacy key missing its last 20 characters', 'sk-ant-api03-SECRETVALUE' + 'a'.repeat(66), 'That key looks cut off.'],
     ['a key in quotes', '"sk-ant-api03-SECRETVALUE' + 'a'.repeat(84) + '"', 'Paste the key without quotes around it.'],
     ['a key with a space in it', 'sk-ant-api03-SECRETVALUE 1234567890abcd', "That doesn't look like an Anthropic API key."],
     ['the bare prefix', 'sk-ant-', "That doesn't look like an Anthropic API key."],
