@@ -3,7 +3,7 @@
  * token keeper's timer, which runs only when /connect is configured.
  */
 import { SIGNATURE_HEADER, HANDOFF_PATH } from './relay.js'
-import { getConnectFlow, getGmailKeeper, getDriveKeeper, setGmailRevokedHandler, setDriveRevokedHandler } from './instance.js'
+import { getConnectFlow, getGmailKeeper, getDriveKeeper, setGmailRevokedHandler, setDriveRevokedHandler, repairConnectedMailSkills } from './instance.js'
 import { KEEPER_TICK_MS } from './gmail-token.js'
 import { PRIMARY_CHAT_ID } from '../config.js'
 import { registerHttpRoute, readBodyCapped } from '../http-server.js'
@@ -57,6 +57,7 @@ function startDriveKeeper(): void {
 export function registerConnectRoute(): void {
   startGmailKeeper()
   startDriveKeeper()
+  repairConnectedMailSkills().catch((err) => logger.warn({ err: err instanceof Error ? err.message : 'error' }, 'connect: mail skill check failed'))
   registerHttpRoute('POST', HANDOFF_PATH, async (req, res) => {
     const f = getConnectFlow()
     const reply = (code: number) => { res.writeHead(code); res.end() }

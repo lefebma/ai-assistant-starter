@@ -165,6 +165,11 @@ async function whoAmI(client: GraphClient): Promise<string> {
   return me.mail || me.userPrincipalName || ''
 }
 
+/** The address behind a connected account's label. Needs the network. */
+export function mailboxAddress(account: string, deps: CliDeps): Promise<string> {
+  return whoAmI(clientFor(account, deps))
+}
+
 function usageOr(cmd: string, usage: string): string {
   if (cmd === '' || cmd === 'help') return usage
   throw new Error(`Unknown command "${cmd}".\n${usage}`)

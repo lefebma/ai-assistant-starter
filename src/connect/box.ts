@@ -22,6 +22,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { dropGmailEntry, readGmailEntries, saveGmailEntry } from './gmail-token.js'
 import { dropDriveEntry, readDriveEntries, saveDriveEntry } from './drive-token.js'
+import { logger } from '../logger.js'
 import { registerRotatingSecret } from '../log-redact.js'
 import { accountSecretName as imapAccountName, passwordSecretName as imapPasswordName } from '../imap/store.js'
 
@@ -65,6 +66,8 @@ export interface ConnectOpts {
   ttlMs?: number
   /** Called after a provider is connected or removed. */
   onChange?: (provider: string) => void | Promise<void>
+  /** Called with the account after a sign-in is stored. A failure here does not undo the sign-in. */
+  onConnected?: (provider: string, account: string) => void | Promise<void>
 }
 
 export interface HandoffResult {
@@ -256,6 +259,11 @@ export class ConnectFlow {
       }
     }
     await this.o.onChange?.(provider)
+    try {
+      await this.o.onConnected?.(provider, account)
+    } catch (err) {
+      logger.warn({ provider, err: err instanceof Error ? err.message : 'error' }, 'connect: the step after a sign-in failed')
+    }
     const message = provider === 'drive'
       ? `Connected ${account}. Google Drive is now in the files panel, read only.`
       : `Connected ${account}, mail and calendar working.` +

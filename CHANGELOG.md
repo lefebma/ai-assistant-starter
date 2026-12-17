@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.107.2 - 2026-12-17
+
+- **Fixed: the assistant said no email account was connected right after one was.** On a hosted assistant, `/connect outlook` and `/connect gmail` stored the sign-in but did not add the skill the assistant reads mail and calendar with, because only `npm run setup` did that, when given an address. Connecting a mailbox now adds its skill straight away, no restart needed, and a second address of the same kind gets its own. An assistant whose mailbox was connected before this release gets the missing skill when it starts after updating. Skills that are already there are never changed.
+
 ## 1.107.1 - 2026-12-17
 
 - **Fixed: managed AI setup refused the newer Anthropic key types.** `managed-ai set` only took legacy keys (`sk-ant-api`), but the Anthropic Console now creates keys linked to a person (`sk-ant-usr-`) by default, and service account keys for an organization. It now takes any Anthropic API key, and gives a clear reason when someone pastes an Admin API key or a Claude sign-in token or session cookie, which cannot run the assistant, or a key in quotes. A legacy key that lost its end in the paste is caught; anything with spaces in it, or too short to be a key, is still refused. For a client box, a service account key is the better choice: a key linked to a person stops working if that person leaves the organization (docs/MANAGED-AI-KEY.md).
