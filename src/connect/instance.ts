@@ -16,7 +16,7 @@ import { STORE_DIR } from '../config.js'
 import { logger } from '../logger.js'
 import { installMailSkill, removeMailSkill, repairMailSkills } from '../skills/mail.js'
 import { reloadKeepingSwitches } from '../skills/index.js'
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { existsSync } from 'node:fs'
 
 let flow: ConnectFlow | null | undefined
@@ -118,10 +118,16 @@ export function setUpGogShim(deps: { locked?: boolean; exists?: (p: string) => b
   try {
     if (deps.locked ?? onLockedLayout()) {
       // The wrapper is root-owned in /opt/havn/bin. Nothing is installed into
-      // the havn-writable store and PATH is left alone. The real gog comes
-      // from HAVN_GOG_REAL in the unit environment (default /usr/local/bin/gog).
+      // the havn-writable store. Its folder goes first on PATH, which the
+      // agent's shell inherits, because the skills call plain `gog`: left off
+      // it, they reached the real gog, which holds no relay token. The folder
+      // is root-owned and holds only the wrapper, so the service cannot put
+      // anything there. The real gog comes from HAVN_GOG_REAL in the unit
+      // environment (default /usr/local/bin/gog).
       if (!(deps.exists ?? existsSync)(LOCKED_GOG)) return false
       setGogShim(LOCKED_GOG, process.env.HAVN_GOG_REAL || '/usr/local/bin/gog')
+      const bin = dirname(LOCKED_GOG)
+      process.env.PATH = [bin, ...(process.env.PATH ?? '').split(delimiter).filter((d) => d && d !== bin)].join(delimiter)
       return true
     }
     const dir = join(STORE_DIR, 'connect-bin')
