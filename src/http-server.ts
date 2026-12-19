@@ -402,6 +402,9 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
     return
   }
 
+  // Again: the chat may have lost access while the body was on its way (card #293).
+  if (!requireAuth(req, res)) return
+
   const lastUser = [...(payload.messages ?? [])].reverse().find((m) => m.role === 'user')
   if (!lastUser) {
     res.writeHead(400, { 'Content-Type': 'application/json' })
@@ -557,6 +560,8 @@ async function handleTranscribe(req: IncomingMessage, res: ServerResponse): Prom
 
   const chunks: Buffer[] = []
   for await (const chunk of req) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+  // Again: the chat may have lost access while the body was on its way (card #293).
+  if (!requireAuth(req, res)) return
   const body = Buffer.concat(chunks)
 
   if (body.length === 0) {
@@ -599,6 +604,8 @@ async function handleSpeak(req: IncomingMessage, res: ServerResponse): Promise<v
 
   const chunks: Buffer[] = []
   for await (const chunk of req) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+  // Again: the chat may have lost access while the body was on its way (card #293).
+  if (!requireAuth(req, res)) return
 
   // Shape before capability: a malformed request is malformed on every box,
   // and answering that first is what makes these paths testable without a TTS
@@ -671,6 +678,8 @@ async function handleSetVoice(req: IncomingMessage, res: ServerResponse): Promis
 
   const chunks: Buffer[] = []
   for await (const chunk of req) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+  // Again: the chat may have lost access while the body was on its way (card #293).
+  if (!requireAuth(req, res)) return
 
   let voice = ''
   try {

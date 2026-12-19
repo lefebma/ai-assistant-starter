@@ -9,7 +9,7 @@ import { rmSync } from 'node:fs'
 
 const h = vi.hoisted(() => {
   process.env.AGENT_STORE_DIR = `${process.env.AGENT_STORE_DIR ?? '/tmp'}-schedcancel`
-  return { runAgent: vi.fn(), sent: [] as Array<[string, string]> }
+  return { runAgent: vi.fn(), sent: [] as Array<[string, string]>, onSend: undefined as undefined | ((text: string, stopped?: () => boolean) => void) }
 })
 
 vi.mock('../src/agent.js', () => ({
@@ -45,7 +45,7 @@ const results = () => h.sent.filter(([, t]) => !t.startsWith('Running:'))
 
 beforeAll(async () => {
   initDatabase()
-  initScheduler(async (chatId, text) => { h.sent.push([chatId, text]) })
+  initScheduler(async (chatId, text, stopped) => { h.sent.push([chatId, text]); h.onSend?.(text, stopped) })
   stopScheduler()
   await new Promise((r) => setTimeout(r, 10))
 })
@@ -53,6 +53,7 @@ beforeAll(async () => {
 afterEach(() => {
   h.runAgent.mockReset()
   h.sent.length = 0
+  h.onSend = undefined
   vi.useRealTimers()
 })
 
@@ -122,6 +123,26 @@ describe('cancel reaches the overload retry', () => {
     await vi.advanceTimersByTimeAsync(11 * 60_000)
     expect(h.runAgent).toHaveBeenCalledTimes(1)
     expect(getTask('r-1')?.last_result).toBe('CANCELLED')
+  })
+
+  it('cancel still reaches a retry whose result is going out, and keeps its one-shot (card #293)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let stoppedDuring: boolean | undefined
+    let cancelled: ReturnType<typeof cancelScheduledTask> | undefined
+    h.onSend = (text, stopped) => {
+      if (!text.includes('the answer')) return
+      cancelled = cancelScheduledTask('r-3')
+      stoppedDuring = stopped?.()
+    }
+    createTask('r-3', 'chat-a', 'retry once', '0 9 * * *', due(), 'Retry three', 'announce', 'America/Toronto', true)
+    h.runAgent.mockResolvedValueOnce({ text: OVERLOADED, newSessionId: 's3' }).mockResolvedValueOnce({ text: 'the answer' })
+    await runDueTasks()
+    expect(getTask('r-3')?.last_result).toMatch(/^DEFERRED/)
+    await vi.advanceTimersByTimeAsync(11 * 60_000)
+    expect(cancelled?.stopped).toEqual(['Retry three'])
+    expect(stoppedDuring).toBe(true)
+    expect(getTask('r-3')?.status).toBe('paused')
+    expect(isScheduledTaskRunning('r-3')).toBe(false)
   })
 
   it('the retry\'s own run gets a signal, and cancel stops it before it delivers', async () => {

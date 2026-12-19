@@ -470,6 +470,7 @@ export async function runDueTasks(): Promise<void> {
         logger.info({ taskId: task.id, retryIn: RETRY_DELAY_MS }, 'API overloaded, deferring retry in 10 min')
         const retryHandle = setTimeout(async () => {
           deferredRetries.delete(task.id)
+          let retryRunId: number | undefined
           try {
             // The task as it is now, not as the first attempt saw it (card #230).
             const now = getTask(task.id)
@@ -481,6 +482,7 @@ export async function runDueTasks(): Promise<void> {
             logger.info({ taskId: task.id, resume: Boolean(newSessionId), role: now.role }, 'Running deferred retry')
             markTaskRunning(task.id, runKey, nextRun, 'RUNNING... (retry)')
             const retry = registerRun(now, label)
+            retryRunId = retry.runId
             const retryStopped = stopCheck(task.chat_id, retry.controller.signal)
             let retryRun: TrackedRun | undefined
             let retryText: AgentResult['text']
@@ -493,7 +495,6 @@ export async function runDueTasks(): Promise<void> {
               try { retryRun?.authority.fail(String(err)) } catch { /* already closed */ }
               throw err
             } finally {
-              runningRuns.delete(retry.runId)
               retryRun?.end()
               // Shutdown keeps the key for the boot sweep; a cancel already cleared it.
               if (!retry.controller.signal.aborted) clearTaskRun(task.id, runKey)
@@ -533,12 +534,15 @@ export async function runDueTasks(): Promise<void> {
             }
 
             // One-shot tasks self-delete once the retry actually completed
-            if (task.run_once && !OVERLOAD_PATTERN.test(retryResult)) {
+            if (task.run_once && !retryStopped() && !OVERLOAD_PATTERN.test(retryResult)) {
               deleteTask(task.id)
               logger.info({ taskId: task.id, name: task.name }, 'One-shot task completed (deferred retry) and deleted')
             }
           } catch (err) {
             logger.error({ err, taskId: task.id }, 'Deferred retry failed')
+          } finally {
+            // Only now: until its result is out, a cancel must still find it.
+            if (retryRunId !== undefined) runningRuns.delete(retryRunId)
           }
         }, RETRY_DELAY_MS)
         deferredRetries.set(task.id, retryHandle)
@@ -570,8 +574,9 @@ export async function runDueTasks(): Promise<void> {
         }
       }
 
-      // One-shot tasks self-delete after a completed run so they never re-fire
-      if (task.run_once) {
+      // One-shot tasks self-delete after a completed run so they never re-fire.
+      // One cancelled while its result was going out was paused instead, and stays.
+      if (task.run_once && !stopped()) {
         deleteTask(task.id)
         logger.info({ taskId: task.id, name: task.name }, 'One-shot task completed and deleted')
       }

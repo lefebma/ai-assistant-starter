@@ -189,6 +189,25 @@ describe('POST /api/shortcut', () => {
     }
   })
 
+  it('sends no late answer to a chat that was removed while it waited (card #293)', async () => {
+    for (const fails of [false, true]) {
+      delivered.length = 0
+      let allowed = true
+      let settled = false
+      deps = { ...defaults(), waitMs: 20, isChatAllowed: () => allowed, runTurn: async () => {
+        await new Promise((r) => setTimeout(r, 60))
+        allowed = false
+        settled = true
+        if (fails) throw new Error('stopped')
+        return 'PRIVATE'
+      } }
+      expect((await ask('{"text":"hello"}')).status).toBe(202)
+      await new Promise((r) => setTimeout(r, 120))
+      expect(settled).toBe(true)
+      expect(delivered).toEqual([])
+    }
+  })
+
   it('will not run beside a turn already going in that chat', async () => {
     let ran = false
     deps = { ...defaults(), isChatBusy: () => true, runTurn: async () => ((ran = true), 'x') }

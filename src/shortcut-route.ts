@@ -166,6 +166,7 @@ export async function handleShortcut(req: IncomingMessage, res: ServerResponse, 
     clearTimeout(timer)
     logger.error({ err, chatId }, 'shortcut turn failed')
     if (handedOff) {
+      if (!deps.isChatAllowed(chatId)) return
       await deps.deliverToChat(chatId, lateAnswerMessage(question, 'That one failed on my side. Ask again here.')).catch(() => {})
     } else {
       handedOff = true
@@ -177,6 +178,8 @@ export async function handleShortcut(req: IncomingMessage, res: ServerResponse, 
   const text = reply?.trim() ? reply : 'I had nothing to say to that.'
 
   if (handedOff) {
+    // Removed while it waited: nothing more goes to that chat (card #293).
+    if (!deps.isChatAllowed(chatId)) return
     const ok = await deps.deliverToChat(chatId, lateAnswerMessage(question, text)).catch((err: unknown) => {
       logger.error({ err, chatId }, 'delivering a late shortcut answer failed')
       return false

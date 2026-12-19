@@ -149,6 +149,15 @@ describe('/api/live/*', () => {
     })
   })
 
+  it.each(['/v1/chat/completions', '/api/speak', '/api/voice'])('%s does nothing once the sign-in went while the body was arriving (card #293)', async (path) => {
+    const { revokeVoiceSessions } = await import('../src/voice-sessions.js')
+    await withServer(async (port) => {
+      const cookie = await signedInCookie(port, 'chat-live-body')
+      const r = await postHeld(port, path, { Cookie: cookie }, JSON.stringify({ messages: [] }), () => { revokeVoiceSessions('chat-live-body') })
+      expect(r.status).toBe(401)
+    })
+  })
+
   it('a voice answer the privacy filter blocks leaves nothing tracked as running (card #293)', async () => {
     const { abortVoiceRuns } = await import('../src/voice-conversations.js')
     const { setChatPrivacy } = await import('../src/privacy/store.js')

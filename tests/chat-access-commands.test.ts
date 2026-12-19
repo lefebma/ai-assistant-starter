@@ -442,6 +442,28 @@ describe('work already running when a chat loses access', () => {
     } finally { scheduler.stopScheduler() }
   })
 
+  it('a one-time task cancelled while its result is going out is paused, not deleted', async () => {
+    const scheduler = await import('../src/scheduler.js')
+    const { sendTextWithFiles } = await import('../src/outbound-delivery.js')
+    for (const cancel of [true, false]) {
+      getDb().prepare('DELETE FROM scheduled_tasks').run()
+      const posted: string[] = []
+      const adapter = {
+        formatText: (s: string) => s, splitMessage: (s: string) => s.split('|'),
+        sendMessage: async (_c: string, t: string) => { posted.push(t); if (cancel && t.includes('part one')) scheduler.cancelScheduledTask('once-1'); return '1' },
+      }
+      scheduler.initScheduler((c, t, stopped) => sendTextWithFiles(adapter as never, c, t, stopped))
+      createTask('once-1', 'owner', 'report', '0 9 * * *', Math.floor(Date.now() / 1000) - 5, 'Report')
+      getDb().prepare("UPDATE scheduled_tasks SET run_once = 1 WHERE id = 'once-1'").run()
+      h.runAgent.mockResolvedValueOnce({ text: 'part one|part two' })
+      try {
+        await scheduler.runDueTasks()
+      } finally { scheduler.stopScheduler() }
+      expect(posted.includes('part two')).toBe(!cancel)
+      expect(getAllTasks().find((t) => t.id === 'once-1')?.status).toBe(cancel ? 'paused' : undefined)
+    }
+  })
+
   it('passes on no live web text after access is lost', async () => {
     const { runWebTurn } = await import('../src/bot.js')
     addAuthorizedChat('group', null, 'owner')
