@@ -121,6 +121,11 @@ export async function handleShortcut(req: IncomingMessage, res: ServerResponse, 
     send(res, { status: 413, body: 'That is too long for a shortcut. Send it in the chat instead.' })
     return
   }
+  // Again: the chat may have lost access while the question was arriving (card #293).
+  if (deps.resolveToken(bearer(req)) !== chatId || !deps.isChatAllowed(chatId)) {
+    send(res, { status: 403, body: 'This chat no longer has access to the assistant.' })
+    return
+  }
   const question = parseShortcutBody(raw, req.headers['content-type'])
   if (question === null) {
     send(res, { status: 400, body: 'The shortcut sent something I could not read. Its request body should be JSON with a text field.' })

@@ -178,6 +178,17 @@ describe('POST /api/shortcut', () => {
     expect((await ask('{"text":"hello"}')).status).toBe(403)
   })
 
+  it('asks nothing when the key or the chat lost access while the question was arriving (card #293)', async () => {
+    for (const lose of ['key', 'chat'] as const) {
+      let checks = 0, ran = false
+      const second = () => ++checks > 1
+      deps = { ...defaults(), runTurn: async () => { ran = true; return 'x' },
+        ...(lose === 'key' ? { resolveToken: () => (second() ? null : 'chat-1') } : { isChatAllowed: () => !second() }) }
+      expect((await ask('{"text":"hello"}')).status, lose).toBe(403)
+      expect(ran, lose).toBe(false)
+    }
+  })
+
   it('will not run beside a turn already going in that chat', async () => {
     let ran = false
     deps = { ...defaults(), isChatBusy: () => true, runTurn: async () => ((ran = true), 'x') }

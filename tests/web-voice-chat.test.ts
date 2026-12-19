@@ -182,6 +182,31 @@ describe('a chat that loses access (card #293)', () => {
     }
     expect((await postHeld(port, path, { Cookie: otherCookie }, body, () => {})).status).toBe(201)
   })
+
+  it('starts no turn and keeps no upload from a request that was still arriving', async () => {
+    const db = await import('../src/db.js')
+    const { trayDir } = await import('../src/web/file-access.js')
+    const { existsSync, readdirSync } = await import('node:fs')
+    const runtime = new FakeRuntime()
+    runtimeMod.setAgentRuntime(runtime)
+    const c = conv.createConversation('5555', '')
+    const lower = () => { db.setAuthorizedChatLevel('5555', 'limited') }
+    const files = () => (existsSync(trayDir('5555')) ? readdirSync(trayDir('5555')) : [])
+    const before = files()
+    try {
+      expect((await postHeld(port, `/api/web/conversations/${c.id}/chat`, { Cookie: otherCookie }, JSON.stringify({ text: 'read my files' }), lower)).status).toBe(401)
+      await bot.turnsIdle()
+      expect(runtime.calls).toEqual([])
+      expect(conv.listMessages(c.id)).toEqual([])
+      db.setAuthorizedChatLevel('5555', 'full')
+      const up = await postHeld(port, '/api/web/files/upload?name=late.txt', { Cookie: otherCookie, 'Content-Type': 'application/octet-stream', 'x-havn-web': '1' }, 'some file text', lower)
+      expect(up.status).toBe(400)
+      expect(files()).toEqual(before)
+    } finally {
+      db.setAuthorizedChatLevel('5555', 'full')
+      runtimeMod.setAgentRuntime(null)
+    }
+  })
 })
 
 describe('voice chat capability flag', () => {

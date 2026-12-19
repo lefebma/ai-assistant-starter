@@ -59,7 +59,12 @@ afterAll(() => {
   for (const k of KEYS) saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k])
   server.closeAllConnections()
   server.close()
-  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  try {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  } catch {
+    // Windows can hold the folder for a moment after the CLI exits. A temp
+    // folder that outlives the run is not worth failing over.
+  }
 })
 
 it('the probe sees the leak when nothing stops it', async () => {

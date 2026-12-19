@@ -28,11 +28,11 @@ export async function deliverFiles(
   adapter: PlatformAdapter,
   chatId: string,
   requests: OutboundFileRequest[],
-  signal?: AbortSignal
+  stopped: () => boolean = () => false
 ): Promise<void> {
   for (const { requested } of requests) {
     // Cancelled, or the chat lost access: not even a line naming the file.
-    if (signal?.aborted) return
+    if (stopped()) return
     const resolved = resolveOutboundFile(requested, { projectRoot: PROJECT_ROOT, uploadsDir: UPLOADS_DIR, limited: isLimitedChat(chatId) })
     if (!resolved.ok) {
       logger.warn({ requested, reason: resolved.reason }, 'refused to send a file')
@@ -43,17 +43,25 @@ export async function deliverFiles(
       await adapter.sendFile(chatId, resolved.path, resolved.kind)
     } catch (err) {
       logger.error({ err, path: resolved.path }, 'sending a file failed')
+      if (stopped()) return
       await adapter.sendMessage(chatId, `${resolved.name} did not send. It is on my machine at ${resolved.path}`)
     }
   }
+}
+
+function lostAccessCheck(chatId: string): () => boolean {
+  const hadFull = !isLimitedChat(chatId)
+  return () => hadFull && isLimitedChat(chatId)
 }
 
 /**
  * Text then files, for a sender with no interactive machinery around it (the
  * scheduler). bot.ts does not use this: its own path has a streaming preview
  * to replace and buttons to attach, so it drives the pieces itself.
+ * `stopped` is asked before each part: once true, nothing more goes out. Left
+ * out, it stops when the chat loses the full access it had at the start.
  */
-export async function sendTextWithFiles(adapter: PlatformAdapter, chatId: string, text: string): Promise<void> {
+export async function sendTextWithFiles(adapter: PlatformAdapter, chatId: string, text: string, stopped: () => boolean = lostAccessCheck(chatId)): Promise<void> {
   const { cleanText, requests } = extractFileMarkers(text)
   // Empty chunks are dropped rather than sent. A reply that was nothing but a
   // marker leaves no text behind, and an empty send is not a no-op: Teams
@@ -61,9 +69,11 @@ export async function sendTextWithFiles(adapter: PlatformAdapter, chatId: string
   // the file the message existed to carry.
   const chunks = adapter.splitMessage(adapter.formatText(cleanText)).filter((chunk) => chunk.trim().length > 0)
   for (const chunk of chunks) {
+    if (stopped()) return
     try {
       await adapter.sendMessage(chatId, chunk, { parseMode: 'html' })
     } catch (err) {
+      if (stopped()) return
       try {
         await adapter.sendMessage(chatId, chunk)
       } catch (plainErr) {
@@ -72,5 +82,5 @@ export async function sendTextWithFiles(adapter: PlatformAdapter, chatId: string
       }
     }
   }
-  if (requests.length > 0) await deliverFiles(adapter, chatId, requests)
+  if (requests.length > 0) await deliverFiles(adapter, chatId, requests, stopped)
 }

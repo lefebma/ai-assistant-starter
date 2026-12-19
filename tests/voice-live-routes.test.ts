@@ -66,6 +66,12 @@ async function signedInCookie(port: number, chatId: string): Promise<string> {
   return line.split(';')[0] ?? ''
 }
 
+async function fullAccess(chatId: string): Promise<void> {
+  const db = await import('../src/db.js')
+  db.addAuthorizedChat(chatId, null, 'owner')
+  db.setAuthorizedChatLevel(chatId, 'full')
+}
+
 /** Send the headers and half the body, run `between`, then send the rest. */
 function postHeld(port: number, path: string, headers: Record<string, string>, body: string, between: () => void): Promise<{ status: number; body: string }> {
   return new Promise((done, fail) => {
@@ -131,10 +137,15 @@ describe('/api/live/*', () => {
   it('starts no call when the chat lost access while its request was still arriving (card #293)', async () => {
     const { revokeVoiceSessions } = await import('../src/voice-sessions.js')
     await withServer(async (port) => {
+      await fullAccess('chat-live-held')
       const cookie = await signedInCookie(port, 'chat-live-held')
       const body = JSON.stringify({ sdp: 'v=0' })
       expect((await postHeld(port, '/api/live/session', { Cookie: cookie }, body, () => {})).status).toBe(503)
       expect((await postHeld(port, '/api/live/session', { Cookie: cookie }, body, () => { revokeVoiceSessions('chat-live-held') })).status).toBe(401)
+      // Also when only the level changed, because taking the sign-in back failed.
+      const kept = await signedInCookie(port, 'chat-live-held')
+      const { setAuthorizedChatLevel } = await import('../src/db.js')
+      expect((await postHeld(port, '/api/live/session', { Cookie: kept }, body, () => { setAuthorizedChatLevel('chat-live-held', 'limited') })).status).toBe(401)
     })
   })
 
@@ -160,6 +171,7 @@ describe('/api/live/*', () => {
 
   it('says live voice is off, rather than failing upstream, when the box has no OpenAI key', async () => {
     await withServer(async (port) => {
+      await fullAccess('chat-live-nokey')
       const cookie = await signedInCookie(port, 'chat-live-nokey')
       const status = await fetch(`http://127.0.0.1:${port}/api/live/status`, { headers: { Cookie: cookie } })
       expect(status.status).toBe(200)

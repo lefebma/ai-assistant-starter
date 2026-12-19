@@ -9,7 +9,7 @@ import { closeSavedRun, markRunUnknown } from './assurance/run-state.js'
 import { obligationNote, obligationsFor, recordFinished, trackRun, verdictNote, type TrackedRun } from './assurance/run-obligations.js'
 import { resolveRole } from './assurance/scope-gate.js'
 import { taskGrant, withGrant } from './assurance/grant.js'
-import { isLimitedChat } from './chat-access.js'
+import { chatAccessLevel, isLimitedChat } from './chat-access.js'
 import { expandTaskPrompt } from './audit/schedule.js'
 import { collectAudit, defaultAuditIO } from './audit/index.js'
 import { buildAuditPrompt } from './audit/report.js'
@@ -20,7 +20,18 @@ import { projectBlock, scopeFor } from './projects/store.js'
 import { dashboardDataFile } from './cockpit/paths.js'
 import { shouldSuppressResult } from './suppression.js'
 
-type Sender = (chatId: string, text: string) => Promise<void>
+/** `stopped` turns true when the rest of a result must not go out (card #293). */
+type Sender = (chatId: string, text: string, stopped?: () => boolean) => Promise<void>
+
+/**
+ * True once a run was cancelled, or its chat no longer has the access the run
+ * started with. Access is compared as well because a run that has finished its
+ * work can no longer be cancelled while its result is still being sent.
+ */
+function stopCheck(chatId: string, signal: AbortSignal): () => boolean {
+  const before = chatAccessLevel(chatId)
+  return () => signal.aborted || chatAccessLevel(chatId) !== before
+}
 type AgentResult = Awaited<ReturnType<typeof runAgent>>
 
 let sender: Sender | null = null
@@ -406,6 +417,7 @@ export async function runDueTasks(): Promise<void> {
     markTaskRunning(task.id, runKey, nextRun, resuming ? RESUMED_RUNNING : undefined)
     markLane(task.chat_id, 'cron')
     const { runId, controller } = registerRun(task, label)
+    const stopped = stopCheck(task.chat_id, controller.signal)
     let deferred = false
     let tracked: TrackedRun | undefined
 
@@ -469,6 +481,7 @@ export async function runDueTasks(): Promise<void> {
             logger.info({ taskId: task.id, resume: Boolean(newSessionId), role: now.role }, 'Running deferred retry')
             markTaskRunning(task.id, runKey, nextRun, 'RUNNING... (retry)')
             const retry = registerRun(now, label)
+            const retryStopped = stopCheck(task.chat_id, retry.controller.signal)
             let retryRun: TrackedRun | undefined
             let retryText: AgentResult['text']
             let retryPaused: AgentResult['aiPaused']
@@ -508,7 +521,7 @@ export async function runDueTasks(): Promise<void> {
                 logger.info({ taskId: task.id }, 'Deferred retry suppressed (silent)')
               } else {
                 try {
-                  await sender(task.chat_id, `${label}:\n\n${withNote(rv.note, retryResult)}`)
+                  await sender(task.chat_id, `${label}:\n\n${withNote(rv.note, retryResult)}`, retryStopped)
                 } catch (err) {
                   retryRun!.authority.fail(`the answer could not be delivered: ${String(err)}`)
                   throw err
@@ -549,7 +562,7 @@ export async function runDueTasks(): Promise<void> {
           logger.info({ taskId: task.id, name: task.name }, 'Silent task suppressed')
         } else {
           try {
-            await sender(task.chat_id, `${label}:\n\n${withNote(verdict.note, hideRememberMarkers(result))}`)
+            await sender(task.chat_id, `${label}:\n\n${withNote(verdict.note, hideRememberMarkers(result))}`, stopped)
           } catch (err) {
             run.authority.fail(`the answer could not be delivered: ${String(err)}`)
             throw err
@@ -567,7 +580,7 @@ export async function runDueTasks(): Promise<void> {
     } catch (err) {
       logger.error({ err, taskId: task.id }, 'Scheduled task failed')
       try { tracked?.authority.fail(String(err)) } catch { /* already closed */ }
-      if (sender) {
+      if (sender && !stopped()) {
         await sender(task.chat_id, `Scheduled task "${label}" failed: ${String(err)}`)
       }
       // Still advance next_run so a broken task doesn't block the queue

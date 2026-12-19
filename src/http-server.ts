@@ -273,6 +273,12 @@ async function handleLiveSession(req: IncomingMessage, res: ServerResponse): Pro
   }
   // Again: the chat may have lost access while the body was on its way.
   if (!requireAuth(req, res)) return
+  // Its sign-in normally goes with its access. If taking that back failed, the level still says no.
+  if (auth.chatId && isLimitedChat(auth.chatId)) {
+    res.writeHead(401, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: 'unauthorized' }))
+    return
+  }
   try {
     const result = await createLiveSession(payload.sdp, typeof payload.voice === 'string' ? payload.voice : undefined, auth.chatId, deliverToChat)
     res.writeHead(201, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })

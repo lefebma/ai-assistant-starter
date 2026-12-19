@@ -40,6 +40,7 @@ import {
   requireJson,
   readJsonCapped,
   BodyError,
+  setRequestGate,
 } from './respond.js'
 
 export interface WebContext {
@@ -318,6 +319,8 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
       }
       chatId = session.chatId
       sessionIdHash = session.idHash
+      const owner = session.chatId
+      setRequestGate(req, () => isChatAllowed(owner) && !isLimitedChat(owner) && resolveWebSession(presented) !== null)
       // The session slid on the server: tell the browser too, or it drops the
       // cookie at the Max-Age it was first given. A handler that sets its own
       // cookie (sign out) overrides this through writeHead.

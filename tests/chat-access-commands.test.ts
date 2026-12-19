@@ -418,6 +418,67 @@ describe('work already running when a chat loses access', () => {
     expect(getSession('group')).toBeNull()
   })
 
+  it.each(steps.slice(0, 1).concat(steps.slice(2)))('%s stops a scheduled result that is going out in parts', async (cmd) => {
+    const scheduler = await import('../src/scheduler.js')
+    const { sendTextWithFiles } = await import('../src/outbound-delivery.js')
+    getDb().prepare('DELETE FROM scheduled_tasks').run()
+    addAuthorizedChat('group', null, 'owner')
+    setAuthorizedChatLevel('group', 'full')
+    const { as } = harness()
+    const posted: string[] = []
+    const adapter = {
+      formatText: (s: string) => s, splitMessage: (s: string) => s.split('|'),
+      sendMessage: async (_c: string, t: string) => { posted.push(t); if (t.includes('part one')) await as('owner')(cmd); return '1' },
+      sendFile: async () => { posted.push('FILE') },
+    }
+    scheduler.initScheduler((c, t, stopped) => sendTextWithFiles(adapter as never, c, t, stopped))
+    createTask('parts', 'group', 'report', '0 9 * * *', Math.floor(Date.now() / 1000) - 5, 'Report')
+    h.runAgent.mockResolvedValueOnce({ text: 'part one|PRIVATE two [[file: private.pdf]]' })
+    try {
+      await scheduler.runDueTasks()
+      expect(posted.join()).toContain('part one')
+      expect(posted.join().toLowerCase()).not.toContain('private')
+      expect(posted).not.toContain('FILE')
+    } finally { scheduler.stopScheduler() }
+  })
+
+  it('passes on no live web text after access is lost', async () => {
+    const { runWebTurn } = await import('../src/bot.js')
+    addAuthorizedChat('group', null, 'owner')
+    setAuthorizedChatLevel('group', 'full')
+    const { as } = harness()
+    const live: string[] = []
+    let lowering: Promise<void> | undefined
+    h.runAgent.mockImplementationOnce(async (...a: unknown[]) => {
+      const partial = a[3] as (t: string) => void, tool = a[4] as (t: string, s: string) => void
+      partial('first')
+      // Not awaited: the helper waits for running turns, and this is one.
+      lowering = as('owner')('/authorize level group limited')
+      await vi.waitFor(() => expect(chatAccessLevel('group')).toBe('limited'))
+      partial('first PRIVATE')
+      tool('Read', 'PRIVATE')
+      return { text: 'x' }
+    })
+    await runWebTurn({ chatId: 'group', conversationId: 'wc-live', text: 'hi', onPartial: (t) => live.push(t), onToolProgress: (_t, s) => live.push(s) })
+    await lowering
+    expect(live).toEqual(['first'])
+  })
+
+  it('removing a chat says when its tasks could not be paused, and doing it again pauses them', async () => {
+    getDb().prepare('DELETE FROM scheduled_tasks').run()
+    addAuthorizedChat('group', null, 'owner')
+    createTask('keeps', 'group', 'report', '0 9 * * *', Math.floor(Date.now() / 1000) + 9999, 'Report')
+    const { sent, as } = harness()
+    getDb().exec("CREATE TRIGGER stuck BEFORE UPDATE ON scheduled_tasks BEGIN SELECT RAISE(ABORT, 'disk'); END")
+    try {
+      await as('owner')('/authorize remove group')
+      expect(sent.at(-1)).toContain('could not be paused')
+    } finally { getDb().exec('DROP TRIGGER stuck') }
+    await as('owner')('/authorize remove group')
+    expect(sent.at(-1)).toContain('Paused its 1 scheduled task')
+    expect(getAllTasks().find((t) => t.id === 'keeps')?.status).toBe('paused')
+  })
+
   it('leaves the primary chat alone', async () => {
     const { as, sent } = harness()
     setSession('owner', 'mine')

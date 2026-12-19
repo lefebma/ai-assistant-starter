@@ -666,7 +666,7 @@ async function runTurn(
     // thing arrives. A file that cannot be sent says so on its own line
     // rather than silently not turning up.
     if (await halted(true)) return
-    if (fileRequests.length > 0) await deliverFiles(adapter, chatId, fileRequests, signal)
+    if (fileRequests.length > 0) await deliverFiles(adapter, chatId, fileRequests, () => signal.aborted)
     if (await halted(true)) return
 
     // Proposed decisions: one card each, pinned only by the owner's tap.
@@ -1014,8 +1014,11 @@ async function webTurn(input: WebTurnInput, key: string, signal: AbortSignal): P
     const memoryContext = await contextEngine.buildContext(scope, text)
     const fullMessage = [skillIndex, memoryContext, projectBlock(scope), ledgerBlock(scope), DECISION_INSTRUCTION, REMEMBER_INSTRUCTION, EGRESS === 'enforce' ? SITE_REFUSAL_INSTRUCTION : '', framing, text].filter(Boolean).join('\n\n')
     logger.info({ chatId, key, messageLength: text.length }, 'Processing web message')
+    // A runtime can still hand over buffered text after it was stopped.
+    const onPartial = input.onPartial && ((t: string) => { if (!signal.aborted) input.onPartial!(t) })
+    const onToolProgress = input.onToolProgress && ((tool: string, status: string) => { if (!signal.aborted) input.onToolProgress!(tool, status) })
     const { value: turn, sites } = await collectRefusedSites(() => withActor(`web:${chatId}`, () =>
-      runAgent(fullMessage, sessionId, undefined, input.onPartial, input.onToolProgress, 'chat', signal, undefined, {
+      runAgent(fullMessage, sessionId, undefined, onPartial, onToolProgress, 'chat', signal, undefined, {
         model: input.model,
         effort: input.effort,
         chatId,
@@ -1989,12 +1992,17 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
     let paused = 0
     // Also when it was already gone, so asking again finishes what failed.
     const stopped = takeBackAccess(targetId)
-    if (removed) {
-      // Its scheduled tasks would go on posting there.
+    // Its scheduled tasks would go on posting there.
+    let pauseFailed = false
+    try {
       for (const t of getAllTasks()) if (t.chat_id === targetId && t.status === 'active' && pauseTask(t.id)) paused++
+    } catch (err) {
+      pauseFailed = true
+      logger.error({ err, chatId: targetId }, 'could not pause the tasks of a removed chat')
     }
-    const tasks = paused ? ` Paused its ${paused} scheduled task${paused === 1 ? '' : 's'}.` : ''
-    await adapter.sendMessage(chatId, removed ? `Chat ${targetId} deauthorized.${tasks}${stopped}` : `Chat ${targetId} was not authorized.${stopped}`)
+    const tasks = (paused ? ` Paused its ${paused} scheduled task${paused === 1 ? '' : 's'}.` : '')
+      + (pauseFailed ? ' Some of its scheduled tasks could not be paused: do this again, or pause them with /schedule pause <id>.' : '')
+    await adapter.sendMessage(chatId, removed ? `Chat ${targetId} deauthorized.${tasks}${stopped}` : `Chat ${targetId} was not authorized.${tasks}${stopped}`)
     return
   }
 

@@ -72,11 +72,18 @@ afterEach(() => {
 })
 
 describe('a scheduled reply that carries a file', () => {
+  it('sends no fallback line when a file fails after access went (card #293)', async () => {
+    let gone = false
+    const { adapter, calls } = fakeAdapter({ sendFile: async () => { gone = true; throw new Error('refused') } } as never)
+    await deliverFiles(adapter, 'c1', [{ requested: target }] as never, () => gone)
+    expect(calls).toEqual([])
+  })
+
   it('stops between files once the turn is cancelled (card #293)', async () => {
     const stop = new AbortController()
     const sentFiles: string[] = []
     const { adapter, calls } = fakeAdapter({ sendFile: async (_c: string, path: string) => { sentFiles.push(path); stop.abort() } } as never)
-    await deliverFiles(adapter, 'c1', [{ requested: target }, { requested: target }, { requested: '/nowhere/private.pdf' }] as never, stop.signal)
+    await deliverFiles(adapter, 'c1', [{ requested: target }, { requested: target }, { requested: '/nowhere/private.pdf' }] as never, () => stop.signal.aborted)
     expect(sentFiles).toHaveLength(1)
     expect(calls).toEqual([])
   })
