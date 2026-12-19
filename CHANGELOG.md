@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.108.0 - 2026-12-19
+
+- **New: chats you authorize now start with limited access.** Until now, every chat or group added with `/authorize add` could do everything you can: read files, run commands and use your accounts. A newly authorized chat can now talk and search the web, and nothing else: no files, commands, mail, calendar, connections, web app, or files sent to it. It sees only its own memories. Its scheduled tasks have the same limits.
+- **Chats you had already authorized keep full access** until you change them, so nothing stops working when you update. `/authorize list` shows each chat's level. Lower one with `/authorize level <chat_id> limited`, or give a chat everything with `/authorize level <chat_id> full`. Your own chat always has full access. Authorizing a chat again resets it to limited.
+
 ## 1.107.4 - 2026-12-19
 
 - **Fixed: text in an incoming email could pull a file from the assistant's computer into the step that sorts email.** When email alerts are on, each new message is sorted by a model that has no tools. An email containing `@` followed by a file path made Claude's own software add that file to the text being sorted. The result only ever went to the owner, not to the sender. File references in an email are now plain text, and the sorting step no longer receives the assistant's saved memory notes either. The same applies to tidying a support or feature request.

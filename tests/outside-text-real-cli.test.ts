@@ -5,13 +5,21 @@
  * against a local stub, with a throwaway home folder, and read what it sends.
  * Nothing leaves the machine and no real credential is used.
  */
-import { afterAll, beforeAll, expect, it } from 'vitest'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { query } from '@anthropic-ai/claude-agent-sdk'
+
+// The limited chat's own config folder must land in the throwaway folder too.
+vi.mock('../src/config.js', async (orig) => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  return { ...(await orig<typeof import('../src/config.js')>()), STORE_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'havn-outside-store-')) }
+})
 import { ClaudeAgentRuntime } from '../src/runtime/claude.js'
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'havn-outside-text-')))
@@ -29,6 +37,7 @@ beforeAll(async () => {
   mkdirSync(memory, { recursive: true })
   mkdirSync(cwd, { recursive: true })
   writeFileSync(file, 'CANARY-FILE')
+  writeFileSync(join(home, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, oauthAccount: { emailAddress: 'canary-mail@example.org', accountUuid: 'a', organizationUuid: 'o' } }))
   writeFileSync(join(memory, 'MEMORY.md'), 'CANARY-MEMORY')
   server = createServer((req, res) => {
     let body = ''
@@ -60,6 +69,7 @@ it('the probe sees the leak when nothing stops it', async () => {
   } catch { /* the stub refuses the request */ }
   expect(sent).toContain('CANARY-FILE')
   expect(sent).toContain('CANARY-MEMORY')
+  expect(sent).toContain('canary-mail')
 }, 60_000)
 
 it('an isolated turn sends neither the file nor the memory', async () => {
@@ -69,3 +79,37 @@ it('an isolated turn sends neither the file nor the memory', async () => {
   expect(sent).not.toContain('CANARY-FILE')
   expect(sent).not.toContain('CANARY-MEMORY')
 }, 60_000)
+
+const limited = (message: string, sessionId?: string) =>
+  new ClaudeAgentRuntime().run({ message, sessionId, scope: { role: 'limited' }, workingDirectory: cwd }).catch(() => {})
+
+it('a limited chat sends neither the file, the memory nor the owner\'s account email', async () => {
+  sent = ''
+  await limited(prompt)
+  expect(sent).toContain('Sort this email')
+  for (const canary of ['CANARY-FILE', 'CANARY-MEMORY', 'canary-mail']) expect(sent).not.toContain(canary)
+}, 60_000)
+
+it('a limited chat on an API key sends none of them either', async () => {
+  const token = process.env.CLAUDE_CODE_OAUTH_TOKEN
+  delete process.env.CLAUDE_CODE_OAUTH_TOKEN
+  process.env.ANTHROPIC_API_KEY = 'sk-ant-stub'
+  try {
+    sent = ''
+    await limited(prompt)
+  } finally {
+    delete process.env.ANTHROPIC_API_KEY
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = token
+  }
+  expect(sent).toContain('Sort this email')
+  for (const canary of ['CANARY-FILE', 'CANARY-MEMORY', 'canary-mail']) expect(sent).not.toContain(canary)
+}, 60_000)
+
+it('a limited chat cannot run a CLI command', async () => {
+  for (const text of ['/usage', '  /context', '\n/cost']) {
+    sent = ''
+    await limited(text)
+    // It reached the model as words, so the CLI did not answer it itself.
+    expect(sent).toContain(text.trim())
+  }
+}, 90_000)
