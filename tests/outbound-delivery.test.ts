@@ -72,6 +72,15 @@ afterEach(() => {
 })
 
 describe('a scheduled reply that carries a file', () => {
+  it('stops between files once the turn is cancelled (card #293)', async () => {
+    const stop = new AbortController()
+    const sentFiles: string[] = []
+    const { adapter, calls } = fakeAdapter({ sendFile: async (_c: string, path: string) => { sentFiles.push(path); stop.abort() } } as never)
+    await deliverFiles(adapter, 'c1', [{ requested: target }, { requested: target }, { requested: '/nowhere/private.pdf' }] as never, stop.signal)
+    expect(sentFiles).toHaveLength(1)
+    expect(calls).toEqual([])
+  })
+
   it('sends the text without the marker, then the file', async () => {
     const { adapter, calls } = fakeAdapter()
     await sendTextWithFiles(adapter, 'chat-1', `Morning briefing: one chart.\n\n[[file: workspace/uploads/${NAME}]]`)

@@ -27,9 +27,12 @@ import type { PlatformAdapter } from './platform/types.js'
 export async function deliverFiles(
   adapter: PlatformAdapter,
   chatId: string,
-  requests: OutboundFileRequest[]
+  requests: OutboundFileRequest[],
+  signal?: AbortSignal
 ): Promise<void> {
   for (const { requested } of requests) {
+    // Cancelled, or the chat lost access: not even a line naming the file.
+    if (signal?.aborted) return
     const resolved = resolveOutboundFile(requested, { projectRoot: PROJECT_ROOT, uploadsDir: UPLOADS_DIR, limited: isLimitedChat(chatId) })
     if (!resolved.ok) {
       logger.warn({ requested, reason: resolved.reason }, 'refused to send a file')

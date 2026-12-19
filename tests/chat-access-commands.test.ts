@@ -298,6 +298,9 @@ describe('work already running when a chat loses access', () => {
       finish()
       await Promise.all([turn, command])
       expect(sent.join()).toContain('could not be taken back (web chats)')
+      sent.length = 0
+      await as('owner')('/authorize remove group')
+      expect(sent.join()).toContain('could not be taken back (web chats)')
       expect(resolveVoiceToken(typeof link === 'string' ? link : link.token)).toBeNull()
     } finally {
       getDb().exec('DROP TRIGGER broken')
@@ -325,6 +328,94 @@ describe('work already running when a chat loses access', () => {
     await handler({ chatId: 'group', type: 'text', text: 'read my files', isPrivate: true })
     await turnsIdle()
     expect(posted).toEqual(['part one'])
+  })
+
+  it('drops a decision card when access goes while the reply is being saved', async () => {
+    const { saveConversationTurn } = await import('../src/memory.js')
+    addAuthorizedChat('group', null, 'owner')
+    setAuthorizedChatLevel('group', 'full')
+    const { sent, as } = harness()
+    h.runAgent.mockResolvedValueOnce({ text: '[[decision: rates | PRIVATE fact]]' })
+    let lowering: Promise<void> | undefined
+    vi.mocked(saveConversationTurn).mockImplementationOnce(async () => { lowering = as('owner')('/authorize level group limited'); await new Promise((r) => setTimeout(r, 20)) })
+    await as('group')('what did we decide')
+    await lowering
+    expect(sent.join()).toContain('now has limited access')
+    expect(sent.join()).not.toContain('PRIVATE')
+  })
+
+  it('a limited chat\'s monthly audit carries no report', async () => {
+    const scheduler = await import('../src/scheduler.js')
+    const { AUDIT_PROMPT_TOKEN } = await import('../src/audit/schedule.js')
+    getDb().prepare('DELETE FROM scheduled_tasks').run()
+    addAuthorizedChat('group', null, 'owner')
+    scheduler.initScheduler(async () => {})
+    createTask('audit-1', 'group', AUDIT_PROMPT_TOKEN, '0 9 * * *', Math.floor(Date.now() / 1000) - 5, 'Audit')
+    try {
+      await scheduler.runDueTasks()
+      expect(String(h.runAgent.mock.calls[0]![0])).toContain('There is no report')
+    } finally { scheduler.stopScheduler() }
+  })
+
+  it('cancelling a streamed reply shows a chat that lost access nothing newer, and the owner the rest', async () => {
+    for (const [chat, command, newer] of [['group', '/authorize level group limited', false], ['owner', '/cancel', true]] as const) {
+      addAuthorizedChat('group', null, 'owner')
+      setAuthorizedChatLevel('group', 'full')
+      const shown: string[] = []
+      let handler: (m: unknown) => Promise<void> = async () => {}
+      createBot({
+        supportsEdit: true, supportsButtons: false, maxMessageLength: 4096,
+        onMessage: (fn: typeof handler) => { handler = fn },
+        formatText: (s: string) => s, splitMessage: (s: string) => [s],
+        sendMessage: async (c: string, t: string) => { if (c === chat) shown.push(t); return 'm1' },
+        editMessage: async (c: string, _m: string, t: string) => { if (c === chat) shown.push(t) },
+        deleteMessage: async () => true, sendTyping: async () => {}, clearButtons: async () => {}, sendFile: async () => {},
+      } as never)
+      let partial: (t: string) => void = () => {}
+      let finish = () => {}
+      h.runAgent.mockReset().mockImplementationOnce((...a: unknown[]) => { partial = a[3] as typeof partial; return new Promise((r) => { finish = () => r({ text: 'x' }) }) })
+      const turn = handler({ chatId: chat, type: 'text', text: 'read my files', isPrivate: true })
+      await vi.waitFor(() => expect(h.runAgent).toHaveBeenCalled())
+      partial('first part')
+      await vi.waitFor(() => expect(shown).toContain('first part'))
+      partial('first part NEWER PART')
+      const stop = handler({ chatId: 'owner', type: 'text', text: command, isPrivate: true })
+      await new Promise((r) => setTimeout(r, 20))
+      finish()
+      await Promise.all([turn, stop])
+      await turnsIdle()
+      expect(shown.join().includes('NEWER PART'), chat).toBe(newer)
+      expect(shown.join(), chat).toContain(`first part${newer ? ' NEWER PART' : ''}\n\n(cancelled)`)
+    }
+  })
+
+  it.each(['shortcut', 'web'] as const)('a %s reply is dropped when access goes while it is being saved', async (kind) => {
+    const { runShortcutTurn, runWebTurn } = await import('../src/bot.js')
+    const { saveConversationTurn } = await import('../src/memory.js')
+    addAuthorizedChat('group', null, 'owner')
+    setAuthorizedChatLevel('group', 'full')
+    const { as } = harness()
+    h.runAgent.mockResolvedValueOnce({ text: 'PRIVATE answer' })
+    let lowering: Promise<void> | undefined
+    vi.mocked(saveConversationTurn).mockImplementationOnce(async () => { lowering = as('owner')('/authorize level group limited'); await new Promise((r) => setTimeout(r, 20)) })
+    const out = kind === 'shortcut' ? await runShortcutTurn('group', 'hi') : await runWebTurn({ chatId: 'group', conversationId: 'wc-save', text: 'hi' })
+    await lowering
+    expect(lowering).toBeDefined()
+    expect(JSON.stringify(out)).not.toContain('PRIVATE')
+  })
+
+  it('giving full access to a chat that has it keeps its conversation; lowering again still cleans up', async () => {
+    addAuthorizedChat('group', null, 'owner')
+    setAuthorizedChatLevel('group', 'full')
+    const { sent, as } = harness()
+    setSession('group', 'talking')
+    await as('owner')('/authorize level group full')
+    expect(getSession('group')).toBe('talking')
+    expect(sent.at(-1)).toContain('already has full access')
+    await as('owner')('/authorize level group limited')
+    setSession('group', 'left behind')
+    await as('owner')('/authorize level group limited')
+    expect(getSession('group')).toBeNull()
   })
 
   it('leaves the primary chat alone', async () => {

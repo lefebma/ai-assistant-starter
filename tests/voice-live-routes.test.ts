@@ -12,6 +12,7 @@ import { startOnFreePort } from './helpers/free-port.js'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { request as httpRequest } from 'node:http'
 
 // Read at import time, so set before anything loads config.js or db.js.
 const STORE = mkdtempSync(join(tmpdir(), 'havn-voice-live-'))
@@ -65,6 +66,20 @@ async function signedInCookie(port: number, chatId: string): Promise<string> {
   return line.split(';')[0] ?? ''
 }
 
+/** Send the headers and half the body, run `between`, then send the rest. */
+function postHeld(port: number, path: string, headers: Record<string, string>, body: string, between: () => void): Promise<{ status: number; body: string }> {
+  return new Promise((done, fail) => {
+    const req = httpRequest({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)), ...headers } }, (res) => {
+      let text = ''
+      res.on('data', (d) => { text += d })
+      res.on('end', () => done({ status: res.statusCode ?? 0, body: text }))
+    })
+    req.on('error', fail)
+    req.write(body.slice(0, 5))
+    setTimeout(() => { between(); req.end(body.slice(5)) }, 100)
+  })
+}
+
 describe('/voice/live', () => {
   it('refuses the page to someone with neither a link nor a session', async () => {
     await withServer(async (port) => {
@@ -110,6 +125,36 @@ describe('/api/live/*', () => {
       const empty = await post(JSON.stringify({ sdp: '  ' }))
       expect(empty.status).toBe(400)
       expect((await empty.json()).error).toBe('sdp_required')
+    })
+  })
+
+  it('starts no call when the chat lost access while its request was still arriving (card #293)', async () => {
+    const { revokeVoiceSessions } = await import('../src/voice-sessions.js')
+    await withServer(async (port) => {
+      const cookie = await signedInCookie(port, 'chat-live-held')
+      const body = JSON.stringify({ sdp: 'v=0' })
+      expect((await postHeld(port, '/api/live/session', { Cookie: cookie }, body, () => {})).status).toBe(503)
+      expect((await postHeld(port, '/api/live/session', { Cookie: cookie }, body, () => { revokeVoiceSessions('chat-live-held') })).status).toBe(401)
+    })
+  })
+
+  it('a voice answer the privacy filter blocks leaves nothing tracked as running (card #293)', async () => {
+    const { abortVoiceRuns } = await import('../src/voice-conversations.js')
+    const { setChatPrivacy } = await import('../src/privacy/store.js')
+    await withServer(async (port) => {
+      const cookie = await signedInCookie(port, 'chat-live-private')
+      setChatPrivacy('chat-live-private', true)
+      try {
+        const r = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie },
+          body: JSON.stringify({ stream: false, messages: [{ role: 'user', content: 'hi' }] }),
+        })
+        expect(r.status).toBe(200)
+        expect(abortVoiceRuns('chat-live-private')).toBe(0)
+      } finally {
+        setChatPrivacy('chat-live-private', false)
+      }
     })
   })
 

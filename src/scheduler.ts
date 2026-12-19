@@ -9,6 +9,7 @@ import { closeSavedRun, markRunUnknown } from './assurance/run-state.js'
 import { obligationNote, obligationsFor, recordFinished, trackRun, verdictNote, type TrackedRun } from './assurance/run-obligations.js'
 import { resolveRole } from './assurance/scope-gate.js'
 import { taskGrant, withGrant } from './assurance/grant.js'
+import { isLimitedChat } from './chat-access.js'
 import { expandTaskPrompt } from './audit/schedule.js'
 import { collectAudit, defaultAuditIO } from './audit/index.js'
 import { buildAuditPrompt } from './audit/report.js'
@@ -421,8 +422,11 @@ export async function runDueTasks(): Promise<void> {
       // Task prompts are frozen in SQLite at creation, so a job that needs
       // current data carries a token instead of the data. Today that is only
       // the monthly audit; expandTaskPrompt is a no-op for every other job.
+      // It covers the whole install, so a limited chat gets none (card #293).
       const expanded = expandTaskPrompt(task.prompt, () =>
-        buildAuditPrompt(collectAudit(task.chat_id, defaultAuditIO()))
+        isLimitedChat(task.chat_id)
+          ? 'There is no report: this chat has limited access. Say so in one line, and that the owner can run /audit in their own chat. Do not write a report from memory.'
+          : buildAuditPrompt(collectAudit(task.chat_id, defaultAuditIO()))
       )
       // Picked up after a restart cut it off (card #234): tell the model so.
       // The chat's pinned decisions hold for its scheduled jobs too (card #235).

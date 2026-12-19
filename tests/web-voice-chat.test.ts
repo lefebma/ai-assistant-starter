@@ -9,6 +9,7 @@ import { startOnFreePort } from './helpers/free-port.js'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { request as httpRequest } from 'node:http'
 
 vi.mock('../src/config.js', async (orig) => ({
   ...(await orig<typeof import('../src/config.js')>()),
@@ -151,6 +152,37 @@ const post = (path: string, body: unknown, c: string | null = cookie) =>
   })
 const me = async (c = cookie) => (await (await fetch(base() + '/api/web/me', { headers: { Cookie: c } })).json()) as Record<string, unknown>
 const turn = (who: Turn['who'], text: string, start_ms: number): Turn => ({ who, text, start_ms, end_ms: start_ms + 500 })
+
+/** Send the headers and half the body, run `between`, then send the rest. */
+function postHeld(port: number, path: string, headers: Record<string, string>, body: string, between: () => void): Promise<{ status: number; body: string }> {
+  return new Promise((done, fail) => {
+    const req = httpRequest({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)), ...headers } }, (res) => {
+      let text = ''
+      res.on('data', (d) => { text += d })
+      res.on('end', () => done({ status: res.statusCode ?? 0, body: text }))
+    })
+    req.on('error', fail)
+    req.write(body.slice(0, 5))
+    setTimeout(() => { between(); req.end(body.slice(5)) }, 100)
+  })
+}
+
+describe('a chat that loses access (card #293)', () => {
+  it('starts no call from a request that was still arriving', async () => {
+    const db = await import('../src/db.js')
+    const c = conv.createConversation('5555', '')
+    const path = `/api/web/conversations/${c.id}/voice`
+    const body = JSON.stringify({ sdp: 'v=0 offer' })
+    try {
+      const r = await postHeld(port, path, { Cookie: otherCookie }, body, () => { db.setAuthorizedChatLevel('5555', 'limited') })
+      expect(r.status).toBe(401)
+      expect(live.started).toEqual([])
+    } finally {
+      db.setAuthorizedChatLevel('5555', 'full')
+    }
+    expect((await postHeld(port, path, { Cookie: otherCookie }, body, () => {})).status).toBe(201)
+  })
+})
 
 describe('voice chat capability flag', () => {
   it('/api/web/me says whether the chat bar may start a call', async () => {

@@ -271,6 +271,8 @@ async function handleLiveSession(req: IncomingMessage, res: ServerResponse): Pro
     res.end(JSON.stringify({ error: 'sdp_required' }))
     return
   }
+  // Again: the chat may have lost access while the body was on its way.
+  if (!requireAuth(req, res)) return
   try {
     const result = await createLiveSession(payload.sdp, typeof payload.voice === 'string' ? payload.voice : undefined, auth.chatId, deliverToChat)
     res.writeHead(201, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
@@ -430,6 +432,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   // Loaded here, not at the top: it pulls in the store, which some tests of this server do not set up.
   const privacy = await import('./privacy/index.js')
   if (privacy.privacyOnFor(undefined)) {
+    untrack()
     if (!stream) {
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(openaiComplete(completionId, model, privacy.PRIVATE_VOICE_NOTICE)))

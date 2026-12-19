@@ -18,7 +18,7 @@ import { getSession, setSession, clearSession, getMemoriesForChat, getSessionMet
 import { sessionToStore } from './runtime/missing-session.js'
 import { createTask, getAllTasks, deleteTask, pauseTask, resumeTask, setTaskRole } from './db.js'
 import { loadRoles } from './assurance/roles.js'
-import { addAuthorizedChat, removeAuthorizedChat, getAuthorizedChats, isAuthorizedChat, setAuthorizedChatLevel } from './db.js'
+import { addAuthorizedChat, removeAuthorizedChat, getAuthorizedChats, isAuthorizedChat, setAuthorizedChatLevel, getAuthorizedChatLevel } from './db.js'
 import { claimButtonClick } from './db.js'
 import { getChatModel, setChatModel } from './models/chat-model.js'
 import { modelMenu, switchModel, switchToRef, modelForClick, type ModelSwitch } from './models/command.js'
@@ -446,10 +446,13 @@ async function runTurn(
   const EDIT_THROTTLE_MS = 1500
   let lastEditMs = 0
   let lastRenderedPreview = ''
+  /** What the chat has really been shown, set once the platform took it. */
+  let shownPreview = ''
   let pendingEditTimer: NodeJS.Timeout | null = null
   let pendingPreviewText = ''
 
   async function renderPreview(raw: string): Promise<void> {
+    if (signal.aborted) return
     // Markers ([[remember:]], [[decision:]], [[buttons:]]) are stripped from
     // the final reply; the preview hides them too, half-written ones included.
     const text = hidePartialMarkers(raw)
@@ -463,6 +466,7 @@ async function runTurn(
       } else {
         await adapter.editMessage(chatId, previewMessageId, body)
       }
+      shownPreview = body
     } catch (err) {
       logger.debug({ err }, 'Preview edit skipped')
     }
@@ -511,7 +515,9 @@ async function runTurn(
     // killed mid-tool-call can wedge it), and save nothing to memory.
     if (signal.aborted) {
       logger.info({ chatId }, 'Agent turn cancelled')
-      const partial = hidePartialMarkers(pendingPreviewText).trim()
+      // Any chat but the owner's may have been stopped for losing access (card
+      // #293), so it keeps what it was already shown and gets nothing newer.
+      const partial = hidePartialMarkers(isPrimaryChat(chatId) ? pendingPreviewText : shownPreview).trim()
       if (previewMessageId != null) {
         await adapter.editMessage(chatId, previewMessageId, partial ? `${partial.slice(0, 3800)}\n\n(cancelled)` : 'Cancelled.').catch(() => {})
       } else {
@@ -549,16 +555,25 @@ async function runTurn(
       return
     }
 
+    // Cancelled, or the chat lost access, while the reply was being saved,
+    // spoken or sent: nothing more of it goes out (card #293).
+    const halted = async (sentSome: boolean): Promise<boolean> => {
+      if (!signal.aborted) return false
+      logger.info({ chatId, sentSome }, 'Turn cancelled during delivery')
+      if (!sentSome && previewMessageId != null) await adapter.editMessage(chatId, previewMessageId, 'Cancelled.').catch(() => {})
+      return true
+    }
     if (!response && proposals.length) {
       // The reply was only a proposed decision: the card is the answer.
       if (previewMessageId != null) await adapter.deleteMessage?.(chatId, previewMessageId).catch(() => false)
       if (!opts.skipMemory) await saveConversationTurn(scope, rawText, '', { reads, remembers })
-      await sendDecisionCards(adapter, chatId, proposals, scope)
+      await sendDecisionCards(adapter, chatId, proposals, scope, signal)
       return
     }
     if (!response && remembers.length) {
       // The reply was only a fact to remember: keep it, and say so.
       if (!opts.skipMemory) await saveConversationTurn(scope, rawText, '', { reads, remembers })
+      if (await halted(false)) return
       if (previewMessageId != null) await adapter.editMessage(chatId, previewMessageId, 'Noted.')
       else await adapter.sendMessage(chatId, 'Noted.')
       return
@@ -575,14 +590,6 @@ async function runTurn(
     // Save to memory
     if (!opts.skipMemory) await saveConversationTurn(scope, rawText, response, { reads, remembers })
 
-    // Cancelled, or the chat lost access, while the reply was being saved,
-    // spoken or sent: nothing more of it goes out (card #293).
-    const halted = async (sentSome: boolean): Promise<boolean> => {
-      if (!signal.aborted) return false
-      logger.info({ chatId, sentSome }, 'Turn cancelled during delivery')
-      if (!sentSome && previewMessageId != null) await adapter.editMessage(chatId, previewMessageId, 'Cancelled.').catch(() => {})
-      return true
-    }
     if (await halted(false)) return
 
     // Voice reply?
@@ -659,11 +666,12 @@ async function runTurn(
     // thing arrives. A file that cannot be sent says so on its own line
     // rather than silently not turning up.
     if (await halted(true)) return
-    if (fileRequests.length > 0) await deliverFiles(adapter, chatId, fileRequests)
+    if (fileRequests.length > 0) await deliverFiles(adapter, chatId, fileRequests, signal)
     if (await halted(true)) return
 
     // Proposed decisions: one card each, pinned only by the owner's tap.
-    if (proposals.length) await sendDecisionCards(adapter, chatId, proposals, scope)
+    if (proposals.length) await sendDecisionCards(adapter, chatId, proposals, scope, signal)
+    if (await halted(true)) return
 
     // A site this turn was refused: ask the owner about it (card #306).
     await sendSiteCards(adapter, chatId, refusedSites, { owner: rawText, reply: response ?? '' })
@@ -720,9 +728,10 @@ async function runTurn(
 // --- Pinned decisions (card #235) ---
 
 /** One card per proposed decision. Only a tap on Pin writes the ledger. */
-async function sendDecisionCards(adapter: PlatformAdapter, chatId: string, proposals: Array<{ topic: string | null; text: string }>, scope: string = chatId): Promise<void> {
+async function sendDecisionCards(adapter: PlatformAdapter, chatId: string, proposals: Array<{ topic: string | null; text: string }>, scope: string = chatId, signal?: AbortSignal): Promise<void> {
   if (scopeGone(scope)) return
   for (const p of proposals) {
+    if (signal?.aborted) return
     try {
       if (!adapter.supportsButtons) {
         await adapter.sendMessage(chatId, proposalHint(p))
@@ -733,7 +742,7 @@ async function sendDecisionCards(adapter: PlatformAdapter, chatId: string, propo
       if (cardId) setProposalCard(id, cardId)
     } catch (err) {
       logger.warn({ err: String(err), chatId }, 'Could not send a decision card')
-      await adapter.sendMessage(chatId, proposalHint(p)).catch(() => undefined)
+      if (!signal?.aborted) await adapter.sendMessage(chatId, proposalHint(p)).catch(() => undefined)
     }
   }
 }
@@ -877,6 +886,7 @@ async function shortcutTurn(chatId: string, rawText: string, signal: AbortSignal
     if (!clearedMidTurn) bumpSessionMessageCount(scope)
     // No marker instruction here either, so a stray [[remember:]] is dropped, never saved.
     if (text) await saveConversationTurn(scope, rawText, text, { reads })
+    if (signal.aborted) return 'Cancelled.'
     return text
   } finally {
     clearLane(chatId)
@@ -1024,6 +1034,7 @@ async function webTurn(input: WebTurnInput, key: string, signal: AbortSignal): P
     if (reply && !input.skipMemory) {
       const { cleanText, remembers } = extractReplyMarkers(reply)
       await saveConversationTurn(scope, text, cleanText, { reads, remembers })
+      if (signal.aborted) return { text: null, cancelled: true }
     }
     // Only the main chat is ever asked about a site (card #306).
     const offer = EGRESS === 'enforce' && isPrimaryChat(chatId) ? sitesToOffer(sites, { owner: text, reply: reply ?? '' }) : []
@@ -1949,6 +1960,11 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
       await adapter.sendMessage(chatId, 'The primary chat always has full access.')
       return
     }
+    // Nothing to raise, so its conversation stays. Lowering again still runs: that is how a failed step is retried.
+    if (level === 'full' && getAuthorizedChatLevel(targetId) === 'full') {
+      await adapter.sendMessage(chatId, `Chat ${targetId} already has full access.`)
+      return
+    }
     const changed = setAuthorizedChatLevel(targetId, level)
     const stopped = changed && level === 'limited' ? takeBackAccess(targetId) : ''
     // Raised: a fresh conversation, since a limited one may be kept where full access cannot resume it.
@@ -1971,13 +1987,14 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
     }
     const removed = removeAuthorizedChat(targetId)
     let paused = 0
+    // Also when it was already gone, so asking again finishes what failed.
+    const stopped = takeBackAccess(targetId)
     if (removed) {
-      takeBackAccess(targetId)
       // Its scheduled tasks would go on posting there.
       for (const t of getAllTasks()) if (t.chat_id === targetId && t.status === 'active' && pauseTask(t.id)) paused++
     }
     const tasks = paused ? ` Paused its ${paused} scheduled task${paused === 1 ? '' : 's'}.` : ''
-    await adapter.sendMessage(chatId, removed ? `Chat ${targetId} deauthorized.${tasks}` : `Chat ${targetId} was not authorized.`)
+    await adapter.sendMessage(chatId, removed ? `Chat ${targetId} deauthorized.${tasks}${stopped}` : `Chat ${targetId} was not authorized.${stopped}`)
     return
   }
 

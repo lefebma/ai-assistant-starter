@@ -4,6 +4,7 @@
  * as every other /api/web route, and a conversation of another chat is not
  * found. See voice-chat.ts for what a call does.
  */
+import { isLimitedChat } from '../chat-access.js'
 import { registerWebRoutes, type WebContext } from './http.js'
 import { sendJson, sendError, readJsonCapped, BodyError } from './respond.js'
 import { getConversation } from './conversations.js'
@@ -40,6 +41,8 @@ registerWebRoutes([
         if (typeof b.voice !== 'string' || !(LIVE_VOICES as readonly string[]).includes(b.voice)) return sendError(ctx.res, 400, 'invalid_voice')
         voice = b.voice
       }
+      // Again: the chat may have lost access while the body was on its way.
+      if (isLimitedChat(ctx.chatId)) return sendError(ctx.res, 401, 'unauthorized')
       try {
         const r = await startWebCall({ chatId: ctx.chatId, conversationId: id, sdp: b.sdp, voice })
         sendJson(ctx.res, 201, r)

@@ -7,7 +7,7 @@ vi.hoisted(() => {
 })
 
 import { rmSync } from 'node:fs'
-import { createTask, getAllTasks, getDb, getRecentMemories, getSession, initDatabase, insertMemory, searchMemories, setSession } from '../src/db.js'
+import { addAuthorizedChat, setAuthorizedChatLevel, createTask, getAllTasks, getDb, getRecentMemories, getSession, initDatabase, insertMemory, searchMemories, setSession } from '../src/db.js'
 import { projectCommand } from '../src/projects/command.js'
 import {
   MAX_INSTRUCTIONS,
@@ -42,7 +42,11 @@ const make = (name: string, chat = CHAT): Project => {
 const run = (arg: string, chat = CHAT, removed: string[] = []) =>
   projectCommand({ chatId: chat, current: activeProject(chat), web: false, remove: (id) => (removed.push(id), deleteProjectRows(chat, id) !== null) }, arg)
 
-beforeAll(() => initDatabase())
+beforeAll(() => {
+  initDatabase()
+  addAuthorizedChat(CHAT, null, 'owner')
+  setAuthorizedChatLevel(CHAT, 'full')
+})
 beforeEach(() => {
   for (const t of ['projects', 'memories', 'decisions', 'decision_proposals', 'sessions', 'scheduled_tasks', 'web_conversations', 'web_messages', 'app_state']) getDb().exec(`DELETE FROM ${t}`)
 })
