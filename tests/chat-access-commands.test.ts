@@ -8,11 +8,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 const h = vi.hoisted(() => {
   const store = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'chat-access-cmd-'))
   process.env['AGENT_STORE_DIR'] = store
-  return { runAgent: vi.fn(), steer: vi.fn() }
+  return { runAgent: vi.fn(), steer: vi.fn(), speak: vi.fn() }
 })
 
 vi.mock('../src/config.js', async (orig) => ({ ...((await orig()) as Record<string, unknown>), PRIMARY_CHAT_ID: 'owner' }))
 vi.mock('../src/agent.js', async (orig) => ({ ...((await orig()) as Record<string, unknown>), runAgent: h.runAgent, steerAgent: h.steer }))
+vi.mock('../src/voice.js', async (orig) => ({ ...((await orig()) as Record<string, unknown>), voiceCapabilities: () => ({ stt: false, tts: true }), synthesizeSpeech: h.speak }))
 vi.mock('../src/memory.js', async (orig) => ({ ...((await orig()) as Record<string, unknown>), saveConversationTurn: vi.fn() }))
 
 import { createBot, turnsIdle, LIMITED_CHAT_COMMANDS } from '../src/bot.js'
@@ -462,6 +463,48 @@ describe('work already running when a chat loses access', () => {
       expect(posted.includes('part two')).toBe(!cancel)
       expect(getAllTasks().find((t) => t.id === 'once-1')?.status).toBe(cancel ? 'paused' : undefined)
     }
+  })
+
+  it('a spoken reply stopped while its audio is made is neither sent nor saved', async () => {
+    const { saveConversationTurn } = await import('../src/memory.js')
+    addAuthorizedChat('group', null, 'owner')
+    setAuthorizedChatLevel('group', 'full')
+    for (const lowered of [false, true]) {
+      vi.mocked(saveConversationTurn).mockClear()
+      const { sent, as } = harness()
+      let lowering: Promise<void> | undefined
+      h.speak.mockReset().mockImplementationOnce(async () => {
+        if (lowered) {
+          lowering = as('owner')('/authorize level group limited')
+          await vi.waitFor(() => expect(chatAccessLevel('group')).toBe('limited'))
+        }
+        return Buffer.from('audio')
+      })
+      h.runAgent.mockResolvedValueOnce({ text: 'PRIVATE answer' })
+      if (!lowered) await as('group')('/voice')
+      await as('group')('read my private file out loud')
+      await lowering
+      expect(h.speak).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(saveConversationTurn)).toHaveBeenCalledTimes(lowered ? 0 : 1)
+      expect(sent.join().includes('PRIVATE')).toBe(!lowered)
+    }
+  })
+
+  it('a one-time task keeps its result and finishes when its chat is raised meanwhile', async () => {
+    const scheduler = await import('../src/scheduler.js')
+    getDb().prepare('DELETE FROM scheduled_tasks').run()
+    addAuthorizedChat('group', null, 'owner')
+    const { as } = harness()
+    const posted: string[] = []
+    let stoppedAt: boolean | undefined
+    scheduler.initScheduler(async (_c, t, stopped) => { posted.push(t); if (t.includes('the result')) stoppedAt = stopped?.() })
+    createTask('raised', 'group', 'report', '0 9 * * *', Math.floor(Date.now() / 1000) - 5, 'Report', 'announce', 'America/Toronto', true)
+    h.runAgent.mockImplementationOnce(async () => { await as('owner')('/authorize level group full'); return { text: 'the result' } })
+    try {
+      await scheduler.runDueTasks()
+    } finally { scheduler.stopScheduler() }
+    expect(stoppedAt).toBe(false)
+    expect(getAllTasks().find((t) => t.id === 'raised')).toBeUndefined()
   })
 
   it('passes on no live web text after access is lost', async () => {

@@ -24,13 +24,13 @@ import { shouldSuppressResult } from './suppression.js'
 type Sender = (chatId: string, text: string, stopped?: () => boolean) => Promise<void>
 
 /**
- * True once a run was cancelled, or its chat no longer has the access the run
- * started with. Access is compared as well because a run that has finished its
+ * True once a run was cancelled, or its chat lost the full access the run
+ * started with. Gaining access stops nothing. Access is compared as well because a run that has finished its
  * work can no longer be cancelled while its result is still being sent.
  */
 function stopCheck(chatId: string, signal: AbortSignal): () => boolean {
   const before = chatAccessLevel(chatId)
-  return () => signal.aborted || chatAccessLevel(chatId) !== before
+  return () => signal.aborted || (before === 'full' && chatAccessLevel(chatId) !== 'full')
 }
 type AgentResult = Awaited<ReturnType<typeof runAgent>>
 

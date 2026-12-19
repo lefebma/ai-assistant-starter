@@ -587,22 +587,32 @@ async function runTurn(
       return
     }
 
+    // A spoken reply is made before anything is saved: making it takes seconds,
+    // and a reply stopped meanwhile must not be readable in /memory (card #293).
+    let audioBuffer: Awaited<ReturnType<typeof synthesizeSpeech>> | undefined
+    if (willVoice) {
+      try {
+        audioBuffer = await synthesizeSpeech(response)
+      } catch (err) {
+        logger.error({ err }, 'TTS failed, sending text')
+      }
+      if (await halted(false)) return
+    }
+
     // Save to memory
     if (!opts.skipMemory) await saveConversationTurn(scope, rawText, response, { reads, remembers })
 
     if (await halted(false)) return
 
     // Voice reply?
-    if (willVoice) {
+    if (audioBuffer) {
       try {
-        const audioBuffer = await synthesizeSpeech(response)
-        if (await halted(false)) return
         const ext = OPENAI_API_KEY ? 'mp3' : 'm4a'
         const audioPath = resolve(UPLOADS_DIR, `tts_${Date.now()}.${ext}`)
         writeFileSync(audioPath, audioBuffer)
         await adapter.sendFile(chatId, audioPath, 'voice')
       } catch (err) {
-        logger.error({ err }, 'TTS failed, sending text')
+        logger.error({ err }, 'Voice reply failed, sending text')
       }
     }
 
