@@ -114,6 +114,18 @@ describe('createLiveSession for a web call', () => {
     expect(live.liveStatus().active).toBe(0)
   })
 
+  it('ends a call that was still being created when its chat was cancelled or lost access (card #293)', async () => {
+    let open = () => {}
+    fetchGate = new Promise((r) => { open = r })
+    const start = live.createLiveSession('v=0 offer', undefined, '4242').then(() => 'ok', (e) => e.code)
+    const other = live.createLiveSession('v=0 offer', undefined, '777').then(() => 'ok', (e) => e.code)
+    await vi.waitFor(() => expect(requests).toHaveLength(2))
+    live.cancelLiveForChat('4242')
+    open()
+    expect(await Promise.all([start, other])).toEqual(['call_cancelled', 'ok'])
+    expect(FakeSocket.all.filter((s) => s.sent.some((m) => m.type === 'session.close'))).toHaveLength(1)
+  })
+
   it('anyLiveVoiceActive is true while a call is open and false once it ends (final review fix 4)', async () => {
     expect(live.anyLiveVoiceActive()).toBe(false)
     const result = (await live.createLiveSession('v=0 offer', undefined, '4242')) as { session: { id: string } }

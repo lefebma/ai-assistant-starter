@@ -575,10 +575,21 @@ async function runTurn(
     // Save to memory
     if (!opts.skipMemory) await saveConversationTurn(scope, rawText, response, { reads, remembers })
 
+    // Cancelled, or the chat lost access, while the reply was being saved,
+    // spoken or sent: nothing more of it goes out (card #293).
+    const halted = async (sentSome: boolean): Promise<boolean> => {
+      if (!signal.aborted) return false
+      logger.info({ chatId, sentSome }, 'Turn cancelled during delivery')
+      if (!sentSome && previewMessageId != null) await adapter.editMessage(chatId, previewMessageId, 'Cancelled.').catch(() => {})
+      return true
+    }
+    if (await halted(false)) return
+
     // Voice reply?
     if (willVoice) {
       try {
         const audioBuffer = await synthesizeSpeech(response)
+        if (await halted(false)) return
         const ext = OPENAI_API_KEY ? 'mp3' : 'm4a'
         const audioPath = resolve(UPLOADS_DIR, `tts_${Date.now()}.${ext}`)
         writeFileSync(audioPath, audioBuffer)
@@ -598,6 +609,7 @@ async function runTurn(
     // empty send is not a no-op. Teams answers 400 BadSyntax ("Activity must
     // include non empty 'text' field or at least 1 attachment"), which threw
     // past the file delivery below and lost the very file the reply was for.
+    if (await halted(false)) return
     const formatted = adapter.formatText(cleanText)
     const chunks = adapter.splitMessage(formatted).filter((chunk) => chunk.trim().length > 0)
     const lastIdx = chunks.length - 1
@@ -622,6 +634,7 @@ async function runTurn(
           ...(lastIdx === 0 ? buttonOpts : {}),
         })
         for (let i = 0; i < rest.length; i++) {
+          if (await halted(true)) return
           await adapter.sendMessage(chatId, rest[i], {
             parseMode: 'html',
             ...(i + 1 === lastIdx ? buttonOpts : {}),
@@ -629,6 +642,7 @@ async function runTurn(
         }
       } else {
         for (let i = 0; i < chunks.length; i++) {
+          if (await halted(i > 0)) return
           await adapter.sendMessage(chatId, chunks[i], {
             parseMode: 'html',
             ...(i === lastIdx ? buttonOpts : {}),
@@ -644,7 +658,9 @@ async function runTurn(
     // Files after the text: the message says what the thing is, then the
     // thing arrives. A file that cannot be sent says so on its own line
     // rather than silently not turning up.
+    if (await halted(true)) return
     if (fileRequests.length > 0) await deliverFiles(adapter, chatId, fileRequests)
+    if (await halted(true)) return
 
     // Proposed decisions: one card each, pinned only by the owner's tap.
     if (proposals.length) await sendDecisionCards(adapter, chatId, proposals, scope)
@@ -1845,26 +1861,39 @@ async function handleSkillCommand(adapter: PlatformAdapter, chatId: string, text
  * tools it started with.
  */
 function takeBackAccess(chatId: string): string {
-  clearChatSessions(chatId)
-  clearConversationSessions(chatId)
-  revokeAllWebSessions(chatId)
-  revokeShortcutToken(chatId)
-  revokeVoiceLinks(chatId)
-  revokeVoiceSessions(chatId)
-  forgetVoiceConversations(chatId)
-  abortVoiceRuns(chatId)
-  try { cancelLiveForChat(chatId) } catch (err) { logger.error({ err, chatId }, 'could not end the voice call of a chat that lost access') }
-  secretFlow.cancelPending(chatId)
-  pendingSupport.delete(chatId)
-  awaitingSupportDescription.delete(chatId)
-  requestFlow.clear(chatId)
-  turnQueue.cancel(chatId)
-  // The waiting web messages first, or stopping the running one starts the next.
-  dropQueuedForChat(chatId)
-  cancelWebTurnsForChat(chatId)
-  // Scheduled runs too, and an overload retry, which would resume the old session.
-  const { pausedOneShots } = cancelScheduledForChat(chatId)
-  return pausedOneShots.length ? ` I stopped a one-time task that was running there and paused it: ${pausedOneShots.join(', ')}. Run it again with /schedule resume <id>.` : ''
+  let pausedOneShots: string[] = []
+  // What is running stops first, and one step failing never skips the rest.
+  const steps: Array<[string, () => unknown]> = [
+    ['turn', () => turnQueue.cancel(chatId)],
+    // The waiting web messages first, or stopping the running one starts the next.
+    ['web queue', () => dropQueuedForChat(chatId)],
+    ['web turns', () => cancelWebTurnsForChat(chatId)],
+    // Scheduled runs too, and an overload retry, which would resume the old session.
+    ['scheduled runs', () => { pausedOneShots = cancelScheduledForChat(chatId).pausedOneShots }],
+    ['voice runs', () => abortVoiceRuns(chatId)],
+    ['voice call', () => cancelLiveForChat(chatId)],
+    ['sessions', () => clearChatSessions(chatId)],
+    ['web chats', () => clearConversationSessions(chatId)],
+    ['web sign-in', () => revokeAllWebSessions(chatId)],
+    ['Shortcut key', () => revokeShortcutToken(chatId)],
+    ['voice links', () => revokeVoiceLinks(chatId)],
+    ['voice sessions', () => revokeVoiceSessions(chatId)],
+    ['voice conversations', () => forgetVoiceConversations(chatId)],
+    ['secret', () => secretFlow.cancelPending(chatId)],
+    ['support', () => { pendingSupport.delete(chatId); awaitingSupportDescription.delete(chatId) }],
+    ['request', () => requestFlow.clear(chatId)],
+  ]
+  const failed: string[] = []
+  for (const [name, step] of steps) {
+    try {
+      step()
+    } catch (err) {
+      failed.push(name)
+      logger.error({ err, chatId, step: name }, 'a chat lost access, but this could not be taken back')
+    }
+  }
+  return (pausedOneShots.length ? ` I stopped a one-time task that was running there and paused it: ${pausedOneShots.join(', ')}. Run it again with /schedule resume <id>.` : '')
+    + (failed.length ? ` Some of what it had could not be taken back (${failed.join(', ')}). Restart me to be sure nothing is still running, then do this again.` : '')
 }
 
 async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, text: string): Promise<void> {
@@ -1922,6 +1951,8 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
     }
     const changed = setAuthorizedChatLevel(targetId, level)
     const stopped = changed && level === 'limited' ? takeBackAccess(targetId) : ''
+    // Raised: a fresh conversation, since a limited one may be kept where full access cannot resume it.
+    if (changed && level === 'full') clearChatSessions(targetId)
     await adapter.sendMessage(chatId, changed
       ? `Chat ${targetId} now has ${level === 'full' ? 'full access' : 'limited access'}.${stopped}`
       : `Chat ${targetId} is not authorized. Add it first with /authorize add ${targetId}.`)

@@ -542,6 +542,8 @@ const activeSessions = new Map<string, { close: () => void; chatId: string }>()
  * before any of them is registered.
  */
 let pendingCreates = 0
+/** Counts each chat's cancels, so a call still being created when one came is ended, not handed over (card #293). */
+const cancels = new Map<string, number>()
 /**
  * Every call's bridge, kept while the call is open or a lookup it handed off
  * is still running, so /cancel can reach both.
@@ -568,6 +570,7 @@ export function anyLiveVoiceActive(): boolean {
  * to the assistant, including one still running after its call ended.
  */
 export function cancelLiveForChat(chatId: string): { calls: number; runs: number } {
+  cancels.set(chatId, (cancels.get(chatId) ?? 0) + 1)
   sweepBridges()
   let runs = 0
   for (const b of bridges.values()) if (b.chatId === chatId) runs += b.bridge.abort()
@@ -644,6 +647,8 @@ export async function createLiveSession(
   deliver?: (chatId: string, text: string) => Promise<boolean>,
   options: LiveCallOptions = {},
 ): Promise<unknown> {
+  const chat = memoryChatId(chatId)
+  const cancelsBefore = cancels.get(chat) ?? 0
   // A live call sends what is said, and the call's starting notes (recent
   // calls, the chat so far), to the voice service unfiltered: none while
   // the privacy filter is on (card #187). Loaded here: it pulls in the store.
@@ -654,7 +659,12 @@ export async function createLiveSession(
   if (activeSessions.size + pendingCreates >= MAX_CONCURRENT_SESSIONS) throw new LiveSessionError(429, 'too_many_sessions')
   pendingCreates++
   try {
-    return await createSession(sdp, voice, chatId, deliver, options)
+    const result = await createSession(sdp, voice, chatId, deliver, options)
+    if ((cancels.get(chat) ?? 0) !== cancelsBefore) {
+      activeSessions.get((result as { session: { id: string } }).session.id)?.close()
+      throw new LiveSessionError(409, 'call_cancelled')
+    }
+    return result
   } finally {
     pendingCreates--
   }

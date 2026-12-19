@@ -263,6 +263,70 @@ describe('work already running when a chat loses access', () => {
     } finally { scheduler.stopScheduler() }
   })
 
+  it('gets nothing from the project it had open', async () => {
+    const { createProject, setActiveProject, projectBlock, scopeFor } = await import('../src/projects/store.js')
+    addAuthorizedChat('group', null, 'owner')
+    setAuthorizedChatLevel('group', 'full')
+    const made = createProject('group', 'Acme Secret') as { project: { id: string } }
+    setActiveProject('group', made.project.id)
+    const scope = scopeFor('group', made.project.id)
+    expect(projectBlock(scope)).toContain('Acme Secret')
+    const { as } = harness()
+    await as('owner')('/authorize level group limited')
+    expect(projectBlock(scope)).toBe('')
+    await as('group')('hello')
+    expect(h.runAgent).toHaveBeenCalledTimes(1)
+    expect(String(h.runAgent.mock.calls[0]![0])).not.toContain('Acme Secret')
+  })
+
+  it('still stops the rest when one step fails, and says so', async () => {
+    addAuthorizedChat('group', null, 'owner')
+    setAuthorizedChatLevel('group', 'full')
+    const { sent, as } = harness()
+    const { mintVoiceLink, resolveVoiceToken } = await import('../src/voice-links.js')
+    const link = mintVoiceLink('group') as unknown as string | { token: string }
+    let signal: AbortSignal | undefined
+    let finish = () => {}
+    h.runAgent.mockImplementationOnce((...a: unknown[]) => { signal = a.find((x) => x instanceof AbortSignal) as AbortSignal; return new Promise((r) => { finish = () => r({ text: 'x' }) }) })
+    const turn = as('group')('read my files')
+    await vi.waitFor(() => expect(signal).toBeDefined())
+    getDb().exec("CREATE TRIGGER broken BEFORE UPDATE ON web_conversations BEGIN SELECT RAISE(ABORT, 'disk'); END")
+    getDb().prepare("INSERT INTO web_conversations (id, chat_id, project_id, created_at, updated_at) VALUES ('wc1', 'group', '', 1, 1)").run()
+    try {
+      const command = as('owner')('/authorize level group limited')
+      await vi.waitFor(() => expect(signal!.aborted).toBe(true))
+      finish()
+      await Promise.all([turn, command])
+      expect(sent.join()).toContain('could not be taken back (web chats)')
+      expect(resolveVoiceToken(typeof link === 'string' ? link : link.token)).toBeNull()
+    } finally {
+      getDb().exec('DROP TRIGGER broken')
+    }
+  })
+
+  it('stops a reply that is already going out', async () => {
+    addAuthorizedChat('group', null, 'owner')
+    setAuthorizedChatLevel('group', 'full')
+    const posted: string[] = []
+    let handler: (m: unknown) => Promise<void> = async () => {}
+    let lowered = false
+    createBot({
+      supportsEdit: false, supportsButtons: false, maxMessageLength: 4096,
+      onMessage: (fn: typeof handler) => { handler = fn },
+      formatText: (s: string) => s, splitMessage: (s: string) => s.split('|'),
+      sendMessage: async (c: string, t: string) => {
+        if (c === 'group') posted.push(t)
+        if (t === 'part one' && !lowered) { lowered = true; await handler({ chatId: 'owner', type: 'text', text: '/authorize level group limited', isPrivate: true }) }
+        return '1'
+      },
+      editMessage: async () => {}, deleteMessage: async () => true, sendTyping: async () => {}, clearButtons: async () => {}, sendFile: async () => { posted.push('FILE') },
+    } as never)
+    h.runAgent.mockResolvedValueOnce({ text: 'part one|PRIVATE part two' })
+    await handler({ chatId: 'group', type: 'text', text: 'read my files', isPrivate: true })
+    await turnsIdle()
+    expect(posted).toEqual(['part one'])
+  })
+
   it('leaves the primary chat alone', async () => {
     const { as, sent } = harness()
     setSession('owner', 'mine')

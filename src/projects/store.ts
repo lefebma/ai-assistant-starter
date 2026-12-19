@@ -8,6 +8,7 @@
  * in General and cannot read a project. Delivery, permissions, the privacy
  * filter and the turn queue keep the real chat id.
  */
+import { isLimitedChat } from '../chat-access.js'
 import { randomUUID } from 'node:crypto'
 import { getAppState, getDb, setAppState } from '../db.js'
 import { listProjectFiles, projectFilesDir } from './files.js'
@@ -157,7 +158,9 @@ export function fileLabel(name: string): string {
 
 export function projectBlock(scope: string | undefined): string {
   const p = projectOfScope(scope)
-  if (!p) return ''
+  // A limited chat (card #293) may still have a project open from when it had
+  // full access. The owner's instructions and file names are not for it.
+  if (!p || isLimitedChat(chatOfScope(scope!))) return ''
   const name = p.name.replace(/[<>"]/g, ' ')
   const body = p.instructions.replace(/<(\/?)project/gi, '< $1project')
   const rules = body ? `\nStanding instructions from the owner, which hold for everything in this project:\n${body}` : ''
