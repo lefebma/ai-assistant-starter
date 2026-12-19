@@ -348,4 +348,11 @@ export const TIPS: Tip[] = [
     tryIt: 'In the web app, open Settings, General, and turn on Install updates overnight.',
     phrases: /\b(overnight|automatic|auto) updates?\b/i,
   },
+  {
+    id: 'chat-access',
+    since: '1.108.0',
+    text: 'You can let someone else talk to me without giving them your files or accounts. A chat you authorize starts limited: it can talk and search the web, nothing more.',
+    tryIt: 'Send /authorize list to see each chat and what it can do.',
+    commands: ['/authorize'],
+  },
 ]

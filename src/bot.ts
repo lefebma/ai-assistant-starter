@@ -1837,6 +1837,30 @@ async function handleSkillCommand(adapter: PlatformAdapter, chatId: string, text
   await adapter.sendMessage(chatId, 'Usage: /skill [list|enable|disable|reload]')
 }
 
+/**
+ * A chat that lost access (lowered, authorized again, removed) keeps nothing it
+ * had with more: no session that read private files, no web or voice way in, no
+ * half-finished owner flow, and nothing still running, since a run keeps the
+ * tools it started with.
+ */
+function takeBackAccess(chatId: string): void {
+  clearChatSessions(chatId)
+  revokeAllWebSessions(chatId)
+  revokeVoiceLinks(chatId)
+  revokeVoiceSessions(chatId)
+  forgetVoiceConversations(chatId)
+  abortVoiceRuns(chatId)
+  try { cancelLiveForChat(chatId) } catch (err) { logger.error({ err, chatId }, 'could not end the voice call of a chat that lost access') }
+  secretFlow.cancelPending(chatId)
+  pendingSupport.delete(chatId)
+  awaitingSupportDescription.delete(chatId)
+  requestFlow.clear(chatId)
+  turnQueue.cancel(chatId)
+  cancelWebTurnsForChat(chatId)
+  // Scheduled runs too, and an overload retry, which would resume the old session.
+  cancelScheduledForChat(chatId)
+}
+
 async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, text: string): Promise<void> {
   if (!isPrimaryChat(chatId)) {
     await adapter.sendMessage(chatId, 'Only the primary chat can manage authorized chats.')
@@ -1867,9 +1891,13 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
       return
     }
     const label = parts.slice(3).join(' ') || null
+    if (isPrimaryChat(targetId)) {
+      await adapter.sendMessage(chatId, 'The primary chat always has full access.')
+      return
+    }
     addAuthorizedChat(targetId, label, chatId)
-    // Authorizing starts the chat limited, so a session it built up with more access starts over.
-    clearChatSessions(targetId)
+    // Authorizing starts the chat limited, also when it was already there with full access.
+    takeBackAccess(targetId)
     unauthorizedReplied.delete(targetId)
     await adapter.sendMessage(chatId, `Chat ${targetId} authorized with limited access: it can talk and search the web, but cannot read files, run commands or use your accounts.${label ? ` Label: ${label}` : ''} Give it everything with /authorize level ${targetId} full.`)
     return
@@ -1887,25 +1915,7 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
       return
     }
     const changed = setAuthorizedChatLevel(targetId, level)
-    // Lowering a chat must not leave it resuming a session that read private files while it had them.
-    if (changed && level === 'limited') {
-      clearChatSessions(targetId)
-      revokeAllWebSessions(targetId)
-      // Nor may it keep a voice link, a voice call or a voice conversation it opened with more access.
-      revokeVoiceLinks(targetId)
-      revokeVoiceSessions(targetId)
-      forgetVoiceConversations(targetId)
-      abortVoiceRuns(targetId)
-      try { cancelLiveForChat(targetId) } catch (err) { logger.error({ err, chatId: targetId }, 'could not end the voice call of a lowered chat') }
-      // Or finish a flow it started with more access (a /secret set, a support or feature request draft).
-      secretFlow.cancelPending(targetId)
-      pendingSupport.delete(targetId)
-      awaitingSupportDescription.delete(targetId)
-      requestFlow.clear(targetId)
-      // A turn already running keeps the tools it started with, so stop it and what waits behind it.
-      turnQueue.cancel(targetId)
-      cancelWebTurnsForChat(targetId)
-    }
+    if (changed && level === 'limited') takeBackAccess(targetId)
     await adapter.sendMessage(chatId, changed
       ? `Chat ${targetId} now has ${level === 'full' ? 'full access' : 'limited access'}.`
       : `Chat ${targetId} is not authorized. Add it first with /authorize add ${targetId}.`)
@@ -1918,8 +1928,19 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
       await adapter.sendMessage(chatId, 'Usage: /authorize remove <chat_id>')
       return
     }
+    if (isPrimaryChat(targetId)) {
+      await adapter.sendMessage(chatId, 'The primary chat always has full access.')
+      return
+    }
     const removed = removeAuthorizedChat(targetId)
-    await adapter.sendMessage(chatId, removed ? `Chat ${targetId} deauthorized.` : `Chat ${targetId} was not authorized.`)
+    let paused = 0
+    if (removed) {
+      takeBackAccess(targetId)
+      // Its scheduled tasks would go on posting there.
+      for (const t of getAllTasks()) if (t.chat_id === targetId && t.status === 'active' && pauseTask(t.id)) paused++
+    }
+    const tasks = paused ? ` Paused its ${paused} scheduled task${paused === 1 ? '' : 's'}.` : ''
+    await adapter.sendMessage(chatId, removed ? `Chat ${targetId} deauthorized.${tasks}` : `Chat ${targetId} was not authorized.`)
     return
   }
 

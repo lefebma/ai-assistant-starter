@@ -28,6 +28,7 @@ beforeAll(async () => {
   db = await import('../src/db.js')
   db.initDatabase()
   db.addAuthorizedChat('777', 'second person', '4242')
+  db.setAuthorizedChatLevel('777', 'full')
   env = await import('../src/env.js')
   const conn = await import('../src/web/connections.js')
   conn.setConnectionDepsForTest({

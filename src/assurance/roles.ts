@@ -85,7 +85,7 @@ export const LIMITED_ROLE: RoleSpec = {
  * personality and user settings, which describe the owner and the machine.
  */
 export const LIMITED_SYSTEM_PROMPT =
-  'You are an assistant answering in a chat with limited access. You can answer questions and look things up on the web. '
+  'You are an assistant answering in a chat with limited access. You can answer questions, and look things up on the web when you have a web search tool. '
   + 'You cannot read files, run commands, or use anyone\'s mail, calendar, accounts or other connections, and you have no '
   + 'knowledge of the owner\'s files or accounts. If asked to do any of that, say plainly that this chat cannot do it and that '
   + 'the owner can change that. Never share an account email address you were given as context: it is the owner\'s. '

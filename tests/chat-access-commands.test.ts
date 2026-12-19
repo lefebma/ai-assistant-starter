@@ -16,7 +16,7 @@ vi.mock('../src/agent.js', async (orig) => ({ ...((await orig()) as Record<strin
 vi.mock('../src/memory.js', async (orig) => ({ ...((await orig()) as Record<string, unknown>), saveConversationTurn: vi.fn() }))
 
 import { createBot, turnsIdle, LIMITED_CHAT_COMMANDS } from '../src/bot.js'
-import { addAuthorizedChat, getDb, initDatabase, setSession, getSession } from '../src/db.js'
+import { addAuthorizedChat, createTask, getAllTasks, setAuthorizedChatLevel, getDb, initDatabase, setSession, getSession } from '../src/db.js'
 import { chatAccessLevel } from '../src/chat-access.js'
 import { ContextEngine, LIMITED_CHAT_PROVIDERS } from '../src/memory/engine.js'
 import type { ContextProvider } from '../src/memory/providers/base.js'
@@ -157,6 +157,63 @@ describe('lowering a chat takes back everything it opened with more access', () 
     sent.length = 0
     await as('group')('Send')
     expect(h.runAgent).toHaveBeenCalled() // plain text, no support flow swallowing it
+  })
+})
+
+describe('work already running when a chat loses access', () => {
+  const steps = [['/authorize level group limited', 'lowered'], ['/authorize add group', 'authorized again'], ['/authorize remove group', 'removed']] as const
+  it.each(steps)('%s stops its scheduled run, which then posts nothing', async (cmd) => {
+    const scheduler = await import('../src/scheduler.js')
+    vi.useFakeTimers({ toFake: ['setInterval'] })
+    getDb().prepare('DELETE FROM scheduled_tasks').run()
+    addAuthorizedChat('group', null, 'owner')
+    setAuthorizedChatLevel('group', 'full')
+    const posted: string[] = []
+    scheduler.initScheduler(async (_chat, t) => { posted.push(t) })
+    createTask('job-1', 'group', 'report', '0 9 * * *', Math.floor(Date.now() / 1000) - 5, 'Report')
+    let signal: AbortSignal | undefined
+    let finish = () => {}
+    h.runAgent.mockImplementation((...a: unknown[]) => { signal = a.find((x) => x instanceof AbortSignal) as AbortSignal; return new Promise((r) => { finish = () => r({ text: 'PRIVATE RESULT' }) }) })
+    try {
+      const run = scheduler.runDueTasks()
+      await vi.waitFor(() => expect(signal).toBeDefined())
+      await harness().as('owner')(cmd)
+      expect(signal!.aborted).toBe(true)
+      finish()
+      await run
+      expect(posted.join()).not.toContain('PRIVATE RESULT')
+      expect(getAllTasks().find((t) => t.id === 'job-1')?.status).toBe(cmd.includes('remove') ? 'paused' : 'active')
+    } finally {
+      finish()
+      scheduler.stopScheduler()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(steps)('%s stops its running turn and does not save that session back', async (cmd) => {
+    const { as } = harness()
+    addAuthorizedChat('group', null, 'owner')
+    setAuthorizedChatLevel('group', 'full')
+    let signal: AbortSignal | undefined
+    let finish = () => {}
+    h.runAgent.mockImplementationOnce((...a: unknown[]) => { signal = a.find((x) => x instanceof AbortSignal) as AbortSignal; return new Promise((r) => { finish = () => r({ text: 'x', newSessionId: 'full-session' }) }) })
+    const turn = as('group')('read my files')
+    await vi.waitFor(() => expect(signal).toBeDefined())
+    const command = as('owner')(cmd)
+    await vi.waitFor(() => expect(signal!.aborted).toBe(true))
+    finish()
+    await Promise.all([turn, command])
+    expect(getSession('group')).toBeNull()
+  })
+
+  it('leaves the primary chat alone', async () => {
+    const { as, sent } = harness()
+    setSession('owner', 'mine')
+    for (const cmd of ['/authorize add owner', '/authorize remove owner']) {
+      await as('owner')(cmd)
+      expect(sent.at(-1)).toBe('The primary chat always has full access.')
+    }
+    expect(getSession('owner')).toBe('mine')
   })
 })
 
