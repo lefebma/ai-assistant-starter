@@ -116,6 +116,7 @@ import type { SupportDraft } from './support/index.js'
 import { buildHelpText } from './help-text.js'
 import type { PlatformAdapter, IncomingMessage } from './platform/types.js'
 import { createWebCommandAdapter, WEB_USER_MESSAGE_ID, type WebCommandHooks } from './web/command-adapter.js'
+import { clearConversationSessions } from './web/conversations.js'
 import { deleteQueueForConversation, dropQueuedForChat } from './web/queue.js'
 import { cancelVoiceForChat, endCallsForConversation } from './web/voice-chat.js'
 import { listConversations } from './web/conversations.js'
@@ -1843,9 +1844,11 @@ async function handleSkillCommand(adapter: PlatformAdapter, chatId: string, text
  * half-finished owner flow, and nothing still running, since a run keeps the
  * tools it started with.
  */
-function takeBackAccess(chatId: string): void {
+function takeBackAccess(chatId: string): string {
   clearChatSessions(chatId)
+  clearConversationSessions(chatId)
   revokeAllWebSessions(chatId)
+  revokeShortcutToken(chatId)
   revokeVoiceLinks(chatId)
   revokeVoiceSessions(chatId)
   forgetVoiceConversations(chatId)
@@ -1856,9 +1859,12 @@ function takeBackAccess(chatId: string): void {
   awaitingSupportDescription.delete(chatId)
   requestFlow.clear(chatId)
   turnQueue.cancel(chatId)
+  // The waiting web messages first, or stopping the running one starts the next.
+  dropQueuedForChat(chatId)
   cancelWebTurnsForChat(chatId)
   // Scheduled runs too, and an overload retry, which would resume the old session.
-  cancelScheduledForChat(chatId)
+  const { pausedOneShots } = cancelScheduledForChat(chatId)
+  return pausedOneShots.length ? ` I stopped a one-time task that was running there and paused it: ${pausedOneShots.join(', ')}. Run it again with /schedule resume <id>.` : ''
 }
 
 async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, text: string): Promise<void> {
@@ -1897,9 +1903,9 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
     }
     addAuthorizedChat(targetId, label, chatId)
     // Authorizing starts the chat limited, also when it was already there with full access.
-    takeBackAccess(targetId)
+    const stopped = takeBackAccess(targetId)
     unauthorizedReplied.delete(targetId)
-    await adapter.sendMessage(chatId, `Chat ${targetId} authorized with limited access: it can talk and search the web, but cannot read files, run commands or use your accounts.${label ? ` Label: ${label}` : ''} Give it everything with /authorize level ${targetId} full.`)
+    await adapter.sendMessage(chatId, `Chat ${targetId} authorized with limited access: it can talk and search the web, but cannot read files, run commands or use your accounts.${label ? ` Label: ${label}` : ''} Give it everything with /authorize level ${targetId} full.${stopped}`)
     return
   }
 
@@ -1915,9 +1921,9 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
       return
     }
     const changed = setAuthorizedChatLevel(targetId, level)
-    if (changed && level === 'limited') takeBackAccess(targetId)
+    const stopped = changed && level === 'limited' ? takeBackAccess(targetId) : ''
     await adapter.sendMessage(chatId, changed
-      ? `Chat ${targetId} now has ${level === 'full' ? 'full access' : 'limited access'}.`
+      ? `Chat ${targetId} now has ${level === 'full' ? 'full access' : 'limited access'}.${stopped}`
       : `Chat ${targetId} is not authorized. Add it first with /authorize add ${targetId}.`)
     return
   }

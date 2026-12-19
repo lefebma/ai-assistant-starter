@@ -160,6 +160,12 @@ describe('lowering a chat takes back everything it opened with more access', () 
   })
 })
 
+async function queueForTest() {
+  const { addItem } = await import('../src/web/queue.js')
+  const listWaiting = (id: string) => (getDb().prepare("SELECT COUNT(*) AS n FROM web_queue WHERE conversation_id = ? AND state = 'queued'").get(id) as { n: number }).n
+  return { addItem, listWaiting }
+}
+
 describe('work already running when a chat loses access', () => {
   const steps = [['/authorize level group limited', 'lowered'], ['/authorize add group', 'authorized again'], ['/authorize remove group', 'removed']] as const
   it.each(steps)('%s stops its scheduled run, which then posts nothing', async (cmd) => {
@@ -204,6 +210,57 @@ describe('work already running when a chat loses access', () => {
     finish()
     await Promise.all([turn, command])
     expect(getSession('group')).toBeNull()
+  })
+
+  it.each(steps)('%s drops its waiting web messages, web sessions, sign-in link and Shortcut key', async (cmd) => {
+    const { addItem, listWaiting } = await queueForTest()
+    const conv = await import('../src/web/conversations.js')
+    const web = await import('../src/web/sessions.js')
+    const shortcuts = await import('../src/shortcut-tokens.js')
+    addAuthorizedChat('group', null, 'owner')
+    setAuthorizedChatLevel('group', 'full')
+    const c = conv.createConversation('group', '')
+    conv.updateConversation('group', c.id, { sessionId: 'full-session' })
+    addItem({ conversationId: c.id, chatId: 'group', clientId: 'c1', text: 'read my files', attachments: [], pastes: [], state: 'queued' })
+    const link = web.mintWebLink('group').token
+    shortcuts.mintShortcutToken('group')
+    await harness().as('owner')(cmd)
+    expect(listWaiting(c.id)).toBe(0)
+    expect(conv.getConversation('group', c.id)!.sessionId).toBeFalsy()
+    expect(web.exchangeWebLink(link, 'late')).toBeNull()
+    expect(shortcuts.shortcutTokenInfo('group')).toBeNull()
+  })
+
+  it('a removed chat gets no post from a task that was due behind the one running', async () => {
+    const scheduler = await import('../src/scheduler.js')
+    getDb().prepare('DELETE FROM scheduled_tasks').run()
+    addAuthorizedChat('group', null, 'owner')
+    const posted: string[] = []
+    scheduler.initScheduler(async (_chat, t) => { posted.push(t) })
+    const due = Math.floor(Date.now() / 1000) - 5
+    createTask('job-a', 'group', 'a', '0 9 * * *', due, 'JobA')
+    createTask('job-b', 'group', 'b', '0 9 * * *', due + 1, 'JobB')
+    h.runAgent.mockImplementationOnce(async () => { await harness().as('owner')('/authorize remove group'); return { text: 'A' } })
+    try {
+      await scheduler.runDueTasks()
+      expect(h.runAgent).toHaveBeenCalledTimes(1)
+      expect(posted).toEqual(['Running: JobA...'])
+    } finally { scheduler.stopScheduler() }
+  })
+
+  it('says so when it paused a one-time task that was running', async () => {
+    const scheduler = await import('../src/scheduler.js')
+    getDb().prepare('DELETE FROM scheduled_tasks').run()
+    addAuthorizedChat('group', null, 'owner')
+    setAuthorizedChatLevel('group', 'full')
+    scheduler.initScheduler(async () => {})
+    createTask('once-1', 'group', 'x', '0 9 * * *', Math.floor(Date.now() / 1000) - 5, 'Once', undefined, undefined, true)
+    const { sent, as } = harness()
+    h.runAgent.mockImplementationOnce(async () => { await as('owner')('/authorize level group limited'); return { text: 'A' } })
+    try {
+      await scheduler.runDueTasks()
+      expect(sent.join()).toContain('paused it: once-1')
+    } finally { scheduler.stopScheduler() }
   })
 
   it('leaves the primary chat alone', async () => {

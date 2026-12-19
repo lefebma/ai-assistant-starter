@@ -301,3 +301,8 @@ export function searchChat(chatId: string, query: string, limit = 40): SearchHit
   }
   return hits.slice(0, limit)
 }
+
+/** Start every web conversation of a chat on a fresh agent session. The messages stay. */
+export function clearConversationSessions(chatId: string): void {
+  getDb().prepare('UPDATE web_conversations SET session_id = NULL WHERE chat_id = ?').run(chatId)
+}

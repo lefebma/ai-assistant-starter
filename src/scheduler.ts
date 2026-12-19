@@ -364,6 +364,13 @@ export async function runDueTasks(): Promise<void> {
     const isSilent = task.delivery_mode === 'silent'
     const label = task.name ?? task.prompt.slice(0, 100)
 
+    // The list was read before the runs ahead of this one: the task may since
+    // have been paused or deleted, or its chat removed (card #293).
+    if (getTask(task.id)?.status !== 'active') {
+      logger.info({ taskId: task.id }, 'Due task skipped: paused or deleted while it waited')
+      continue
+    }
+
     // Cron wake-lane isolation (OpenClaw v2026.5.19): if the chat has an active
     // live conversation, defer this task to the next poll rather than competing
     // for the agent and potentially stalling the user's interaction.
