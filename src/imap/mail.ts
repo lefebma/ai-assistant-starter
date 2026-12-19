@@ -13,6 +13,7 @@
  * so this file is tested against fakes. Parsing and composing use the real
  * libraries, which do no I/O.
  */
+import { withAiSignature } from '../ai-signature.js'
 import MailComposer from 'nodemailer/lib/mail-composer/index.js'
 import { simpleParser, type AddressObject, type ParsedMail } from 'mailparser'
 import { cleanBody, type MailBody, type MailSummary } from '../ms/mail.js'
@@ -145,6 +146,8 @@ export interface DraftInput {
   html?: boolean
   inReplyTo?: string
   references?: string[]
+  /** Set by replyDraft, which already placed the AI line above the quote. */
+  aiSigned?: boolean
 }
 
 /** RFC 5322 bytes for a message, built the way nodemailer would send it. */
@@ -174,7 +177,10 @@ async function draftsFolder(box: MailboxLike): Promise<string> {
 export async function draftMail(box: MailboxLike, input: DraftInput, date = new Date()): Promise<{ id: string | null }> {
   if (input.to.length === 0) throw new Error('A draft needs at least one recipient.')
   const folder = await draftsFolder(box)
-  const uid = await box.append(folder, await compose(input, date), ['\\Draft', '\\Seen'])
+  const body = input.aiSigned
+    ? input.body
+    : withAiSignature(input.body, { account: input.from, recipients: [...input.to, ...(input.cc ?? [])], html: input.html })
+  const uid = await box.append(folder, await compose({ ...input, body }, date), ['\\Draft', '\\Seen'])
   return { id: uid === null ? null : makeId(folder, uid) }
 }
 
@@ -212,6 +218,8 @@ export async function replyDraft(
     ...(Array.isArray(parsed.references) ? parsed.references : parsed.references ? [parsed.references] : []),
     ...(parsed.messageId ? [parsed.messageId] : []),
   ]
+  // The AI line goes under the new text and above the quote, so a quoted earlier line cannot hide it.
+  const signed = withAiSignature(body.trim(), { account: owner, recipients: [...to, ...cc] })
   return draftMail(
     box,
     {
@@ -219,7 +227,8 @@ export async function replyDraft(
       to,
       cc,
       subject,
-      body: `${body.trim()}\n\n${quote(parsed)}`,
+      aiSigned: true,
+      body: `${signed.trim()}\n\n${quote(parsed)}`,
       ...(parsed.messageId ? { inReplyTo: parsed.messageId } : {}),
       references: refs,
     },

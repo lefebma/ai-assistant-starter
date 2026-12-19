@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.107.3 - 2026-12-17
+
+- **Fixed: on a hosted assistant, a Gmail account connected with `/connect gmail` could not be read.** The sign-in worked, but when the assistant ran `gog` it reached a copy of the Gmail tool that does not hold the sign-in, and it reported that Gmail still needed OAuth credentials. The assistant now uses the copy that holds it. This affected assistants on the root-owned hosted layout (`/opt/havn`) since 1.92.0. Outlook and assistants installed on your own computer were not affected.
+
+## 1.107.2 - 2026-12-17
+
+- **Fixed: the assistant said no email account was connected right after one was.** On a hosted assistant, `/connect outlook` and `/connect gmail` stored the sign-in but did not add the skill the assistant reads mail and calendar with, because only `npm run setup` did that, when given an address. Connecting a mailbox now adds its skill straight away, no restart needed, and a second address of the same kind gets its own. Disconnecting a mailbox takes that skill away again unless you edited it, so swapping a wrong account for the right one leaves nothing behind. An assistant with a connected mailbox and no skill of that kind gets it when it starts. Skills that are already there are never changed, and if the skill cannot be added the reply now says so instead of reporting that mail is working.
+
+## 1.107.1 - 2026-12-17
+
+- **Fixed: managed AI setup refused the newer Anthropic key types.** `managed-ai set` only took legacy keys (`sk-ant-api`), but the Anthropic Console now creates keys linked to a person (`sk-ant-usr-`) by default, and service account keys for an organization. It now takes any Anthropic API key, and gives a clear reason when someone pastes an Admin API key or a Claude sign-in token or session cookie, which cannot run the assistant, or a key in quotes. A legacy key that lost its end in the paste is caught; anything with spaces in it, or too short to be a key, is still refused. For a client box, a service account key is the better choice: a key linked to a person stops working if that person leaves the organization (docs/MANAGED-AI-KEY.md).
+
+## 1.107.0 - 2026-12-16
+
+- **New setting: an AI assistant line on outgoing messages.** Settings > General > Outgoing messages has a checkbox, off by default. When it is on, email and Slack posts the assistant sends to other people end with "Sent by <owner>'s AI assistant.", after the signature. Drafts show it too, so the owner sees exactly what will go out. Each connected mailbox and Slack can be set to **When enabled** (follow the checkbox), **Always add** or **Never add**. Messages addressed only to the owner never get the line, and a message never gets it twice, even when an earlier signed message is quoted below the new text. It covers Outlook and the other connected mailboxes (send, reply, draft), Gmail through the skill, and Slack posts and messages. If the line cannot be added, the message goes out without it and the assistant says so.
+
 ## 1.106.0 - 2026-12-13
 
 - **New hosted installations require a verified Cloudflare audit witness.** The provisioner checks witness access before creating a server, verifies the new server’s identity before sending credentials, and waits for a successful integrity check before opening setup. Operators who use cloud-init directly must enroll the box before setup. Existing installations keep their current settings.

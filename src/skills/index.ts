@@ -7,4 +7,5 @@ export {
   buildSkillIndex,
   setSkillEnabled,
   reloadSkills,
+  reloadKeepingSwitches,
 } from './loader.js'

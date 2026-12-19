@@ -30,7 +30,8 @@ export interface MatchContext {
  * saved setup answers to compare with. An unknown placeholder gets OTHER.
  */
 const SHAPES: Record<string, RegExp> = {
-  EMAIL_ADDRESS: /^[\w.+'-]+@[\w-]+(\.[\w-]+)+$/,
+  // Or an Outlook mailbox by its token label (src/skills/mail.ts).
+  EMAIL_ADDRESS: /^([\w.+'-]+@[\w-]+(\.[\w-]+)+|[A-Z0-9]+(_[A-Z0-9]+)*)$/,
   WP_SITE_URL: /^[^\s"'`()<>;|&$]+$/,
   WP_USERNAME: /^[\w.@ -]+$/,
   TEMP_UNIT: /^(celsius|fahrenheit)$/,

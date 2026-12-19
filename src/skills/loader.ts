@@ -144,3 +144,14 @@ export function setSkillEnabled(id: string, enabled: boolean): boolean {
 export function reloadSkills(): LoadedSkill[] {
   return loadSkills()
 }
+
+/**
+ * Reload after skills were added or changed behind the owner's back. `/skill
+ * enable` and `disable` live in memory only, so a plain reload would undo them.
+ */
+export function reloadKeepingSwitches(): LoadedSkill[] {
+  const switches = loadedSkills.map((s) => [s.manifest.id, s.manifest.enabled] as const)
+  loadSkills()
+  for (const [id, enabled] of switches) setSkillEnabled(id, enabled)
+  return loadedSkills
+}

@@ -22,6 +22,7 @@ import {
   loadPending,
   loadTokens,
   savePending,
+  tokenSecretName,
   saveTokens,
   type TokenVault,
 } from './store.js'
@@ -157,12 +158,27 @@ function clientFor(account: string, deps: CliDeps): GraphClient {
   })
 }
 
-async function whoAmI(client: GraphClient): Promise<string> {
-  const me = (await client.get('/me?$select=displayName,mail,userPrincipalName')) as {
+async function me(client: GraphClient) {
+  return (await client.get('/me?$select=displayName,mail,userPrincipalName')) as {
     mail?: string | null
     userPrincipalName?: string
   }
-  return me.mail || me.userPrincipalName || ''
+}
+
+async function whoAmI(client: GraphClient): Promise<string> {
+  const who = await me(client)
+  return who.mail || who.userPrincipalName || ''
+}
+
+/**
+ * The address behind a connected account's label, for use as --account. The
+ * mail address and the sign-in name can differ, and tokens are stored under
+ * the one used to sign in, so only one that leads back to them will do. The
+ * label always does. Needs the network.
+ */
+export async function mailboxAddress(label: string, deps: CliDeps): Promise<string> {
+  const who = await me(clientFor(label, deps))
+  return [who.mail, who.userPrincipalName].find((a) => a && tokenSecretName(a) === tokenSecretName(label)) ?? label
 }
 
 function usageOr(cmd: string, usage: string): string {
@@ -361,7 +377,7 @@ export async function runMail(argv: string[], deps: CliDeps): Promise<string> {
         subject: need(str(flags, 'subject'), '--subject'),
         body: need(str(flags, 'body'), '--body'),
         html: flags['html'] === true,
-      })
+      }, account)
       return `Draft saved (id ${d.id}). Nothing was sent.`
     }
     case 'reply': {
@@ -369,7 +385,8 @@ export async function runMail(argv: string[], deps: CliDeps): Promise<string> {
         clientFor(account, deps),
         need(args[0], 'the id of the message being answered'),
         need(str(flags, 'body'), '--body'),
-        flags['all'] === true
+        flags['all'] === true,
+        account
       )
       return `Reply saved as a draft (id ${d.id}). Nothing was sent.`
     }
