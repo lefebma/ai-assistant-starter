@@ -36,6 +36,7 @@ import { briefWithDecisions } from '../memory/decisions.js'
 import { LIMITED_ROLE, LIMITED_SYSTEM_PROMPT } from '../assurance/roles.js'
 import { recordClaudeModels } from '../models/claude-models.js'
 import { isMissingSession } from './missing-session.js'
+import { outsideTextEnv } from './outside-text-env.js'
 
 /** The CLI's model list is asked for once per process: it only changes with an update, which restarts. */
 let modelsRecorded = false
@@ -160,6 +161,8 @@ const ISOLATED_SYSTEM_PROMPT =
  *                          nothing is pre-approved.
  *   persistSession: false  the transcript (with the untrusted text) is not saved.
  *   maxTurns: 1            one model round-trip; no resume is ever passed.
+ *   env                    outsideTextEnv, set by the caller: an @path in the text
+ *                          must not pull that file into the prompt.
  *
  * No guard hook: with no tools there is no call for it to check.
  */
@@ -645,7 +648,7 @@ export class ClaudeAgentRuntime implements AgentRuntime {
           prompt: options.message,
           options: options.isolated ? {
             ...isolatedOptions(model, cwd, abortController, Boolean(onPartial)),
-            ...(laneEnv ? { env: laneEnv } : {}),
+            env: outsideTextEnv(laneEnv),
           } : {
             model,
             ...(options.effort ? { effort: options.effort } : {}),
