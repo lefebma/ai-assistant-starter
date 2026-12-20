@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.107.4 - 2026-12-19
+
+- **Fixed: text in an incoming email could pull a file from the assistant's computer into the step that sorts email.** When email alerts are on, each new message is sorted by a model that has no tools. An email containing `@` followed by a file path made Claude's own software add that file to the text being sorted. The result only ever went to the owner, not to the sender. File references in an email are now plain text, and the sorting step no longer receives the assistant's saved memory notes either. The same applies to tidying a support or feature request.
+
 ## 1.107.3 - 2026-12-17
 
 - **Fixed: on a hosted assistant, a Gmail account connected with `/connect gmail` could not be read.** The sign-in worked, but when the assistant ran `gog` it reached a copy of the Gmail tool that does not hold the sign-in, and it reported that Gmail still needed OAuth credentials. The assistant now uses the copy that holds it. This affected assistants on the root-owned hosted layout (`/opt/havn`) since 1.92.0. Outlook and assistants installed on your own computer were not affected.
