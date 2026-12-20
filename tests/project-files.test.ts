@@ -8,7 +8,7 @@ vi.hoisted(() => {
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { initDatabase } from '../src/db.js'
+import { addAuthorizedChat, setAuthorizedChatLevel, initDatabase } from '../src/db.js'
 import { setFileRootsForTest } from '../src/web/files.js'
 import { MAX_UPLOAD_BYTES } from '../src/web/file-routes.js'
 import { addProjectFile, listProjectFiles, projectFilesDir, removeProjectFile, setProjectFileLimitsForTest } from '../src/projects/files.js'
@@ -27,6 +27,8 @@ const cmd = (current: Project | null, arg: string) => projectCommand({ chatId: C
 
 beforeAll(() => {
   initDatabase()
+  addAuthorizedChat(CHAT, null, 'owner')
+  setAuthorizedChatLevel(CHAT, 'full')
 })
 beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), 'project-files-'))

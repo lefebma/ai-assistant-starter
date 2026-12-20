@@ -49,6 +49,22 @@ export class BodyError extends Error {
   }
 }
 
+/**
+ * Whether a request may still be acted on, asked again once its body is in
+ * (card #293). A body can take as long as the sender likes, and the chat may
+ * lose access meanwhile. The router sets it; readJsonCapped and
+ * streamToFile ask it, so no route has to remember to.
+ */
+const gates = new WeakMap<IncomingMessage, () => boolean>()
+
+export function setRequestGate(req: IncomingMessage, allowed: () => boolean): void {
+  gates.set(req, allowed)
+}
+
+export function requestStillAllowed(req: IncomingMessage): boolean {
+  return gates.get(req)?.() ?? true
+}
+
 /** Read and parse a JSON body, refusing anything over `max` bytes (default 256 KB). Throws BodyError. */
 export function readJsonCapped(req: IncomingMessage, max: number = MAX_JSON_BYTES): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -73,6 +89,10 @@ export function readJsonCapped(req: IncomingMessage, max: number = MAX_JSON_BYTE
     req.on('end', () => {
       if (done) return
       done = true
+      if (!requestStillAllowed(req)) {
+        reject(new BodyError(401, 'unauthorized'))
+        return
+      }
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
       } catch {

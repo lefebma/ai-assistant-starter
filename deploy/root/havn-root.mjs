@@ -2450,7 +2450,7 @@ export function readOldFile(path, maxBytes, reason, havnUid) {
 }
 
 /** Ids of the app's built-in roles (BUILTIN_ROLES in src/assurance/roles.ts); a custom role with one replaces it. */
-export const BUILTIN_ROLE_IDS = ['inbox-triage', 'briefing', 'research', 'full']
+export const BUILTIN_ROLE_IDS = ['inbox-triage', 'briefing', 'research', 'full', 'limited']
 
 /**
  * roles.json parsed the way the app's loadRoles (src/assurance/roles.ts)
@@ -2506,7 +2506,7 @@ export function rolesSummary(text) {
     parts.push(`obligations ${Array.isArray(r.obligations) ? (r.obligations.length ? listOf(r.obligations.map((o) => (o && typeof o.id === 'string' ? o.id : '(no id)'))) : 'none') : 'absent'}`)
     const eg = (k) => (r.egress && typeof r.egress === 'object' && Array.isArray(r.egress[k]) ? listOf(r.egress[k]) : 'absent')
     parts.push(`egress write ${eg('write')}; read ${eg('read')}`)
-    return `${showName(r.id)}${BUILTIN_ROLE_IDS.includes(r.id) ? ' (replaces built-in)' : ''}: ${parts.join('; ')}`
+    return `${showName(r.id)}${r.id === 'limited' ? ' (reserved: the app ignores it)' : BUILTIN_ROLE_IDS.includes(r.id) ? ' (replaces built-in)' : ''}: ${parts.join('; ')}`
   })
 }
 

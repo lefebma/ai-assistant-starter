@@ -52,7 +52,7 @@ export const HELP_GROUPS: Array<{ title: string; items: Array<[command: string, 
     title: 'Security and access',
     items: [
       ['/secret', 'Manage API keys in the encrypted vault (set/list/rm)'],
-      ['/authorize', 'Manage multi-chat access (add/remove/list)'],
+      ['/authorize', 'Manage multi-chat access (add/remove/list/level)'],
       ['/guard report [days]', 'What the tool guard caught (or would have)'],
       ['/guard resume [id|all]', 'See chats the tool guard has held, and let them carry on'],
       ['/audit', 'Review how you have been using the assistant (monthly on/off)'],

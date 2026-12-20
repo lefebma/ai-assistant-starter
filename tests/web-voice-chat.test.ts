@@ -9,6 +9,7 @@ import { startOnFreePort } from './helpers/free-port.js'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { request as httpRequest } from 'node:http'
 
 vi.mock('../src/config.js', async (orig) => ({
   ...(await orig<typeof import('../src/config.js')>()),
@@ -105,6 +106,7 @@ beforeAll(async () => {
   const db = await import('../src/db.js')
   db.initDatabase()
   db.addAuthorizedChat('5555', 'other', '4242')
+  db.setAuthorizedChatLevel('5555', 'full')
   sessions = await import('../src/web/sessions.js')
   conv = await import('../src/web/conversations.js')
   voice = await import('../src/web/voice-chat.js')
@@ -150,6 +152,62 @@ const post = (path: string, body: unknown, c: string | null = cookie) =>
   })
 const me = async (c = cookie) => (await (await fetch(base() + '/api/web/me', { headers: { Cookie: c } })).json()) as Record<string, unknown>
 const turn = (who: Turn['who'], text: string, start_ms: number): Turn => ({ who, text, start_ms, end_ms: start_ms + 500 })
+
+/** Send the headers and half the body, run `between`, then send the rest. */
+function postHeld(port: number, path: string, headers: Record<string, string>, body: string, between: () => void): Promise<{ status: number; body: string }> {
+  return new Promise((done, fail) => {
+    const req = httpRequest({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)), ...headers } }, (res) => {
+      let text = ''
+      res.on('data', (d) => { text += d })
+      res.on('end', () => done({ status: res.statusCode ?? 0, body: text }))
+    })
+    req.on('error', fail)
+    req.write(body.slice(0, 5))
+    setTimeout(() => { between(); req.end(body.slice(5)) }, 100)
+  })
+}
+
+describe('a chat that loses access (card #293)', () => {
+  it('starts no call from a request that was still arriving', async () => {
+    const db = await import('../src/db.js')
+    const c = conv.createConversation('5555', '')
+    const path = `/api/web/conversations/${c.id}/voice`
+    const body = JSON.stringify({ sdp: 'v=0 offer' })
+    try {
+      const r = await postHeld(port, path, { Cookie: otherCookie }, body, () => { db.setAuthorizedChatLevel('5555', 'limited') })
+      expect(r.status).toBe(401)
+      expect(live.started).toEqual([])
+    } finally {
+      db.setAuthorizedChatLevel('5555', 'full')
+    }
+    expect((await postHeld(port, path, { Cookie: otherCookie }, body, () => {})).status).toBe(201)
+  })
+
+  it('starts no turn and keeps no upload from a request that was still arriving', async () => {
+    const db = await import('../src/db.js')
+    const { trayDir } = await import('../src/web/file-access.js')
+    const { existsSync, readdirSync } = await import('node:fs')
+    const runtime = new FakeRuntime()
+    runtimeMod.setAgentRuntime(runtime)
+    const c = conv.createConversation('5555', '')
+    const lower = () => { db.setAuthorizedChatLevel('5555', 'limited') }
+    const files = () => (existsSync(trayDir('5555')) ? readdirSync(trayDir('5555')) : [])
+    const before = files()
+    try {
+      expect((await postHeld(port, `/api/web/conversations/${c.id}/chat`, { Cookie: otherCookie }, JSON.stringify({ text: 'read my files' }), lower)).status).toBe(401)
+      await bot.turnsIdle()
+      expect(runtime.calls).toEqual([])
+      expect(conv.listMessages(c.id)).toEqual([])
+      db.setAuthorizedChatLevel('5555', 'full')
+      const up = await postHeld(port, '/api/web/files/upload?name=late.txt', { Cookie: otherCookie, 'Content-Type': 'application/octet-stream', 'x-havn-web': '1' }, 'some file text', lower)
+      expect(up.status).toBe(400)
+      expect(files()).toEqual(before)
+    } finally {
+      db.setAuthorizedChatLevel('5555', 'full')
+      runtimeMod.setAgentRuntime(null)
+    }
+  })
+})
 
 describe('voice chat capability flag', () => {
   it('/api/web/me says whether the chat bar may start a call', async () => {
@@ -213,6 +271,7 @@ describe('POST /api/web/conversations/:id/voice', () => {
   it('refuses a revoked chat even with a session', async () => {
     const db = await import('../src/db.js')
     db.addAuthorizedChat('6666', 'gone soon', '4242')
+    db.setAuthorizedChatLevel('6666', 'full')
     const c6 = sessionFor('6666')
     const c = conv.createConversation('6666', '')
     db.removeAuthorizedChat('6666')

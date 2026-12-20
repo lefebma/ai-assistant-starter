@@ -145,6 +145,7 @@ describe('GET /api/web/export', () => {
     const db = await import('../src/db.js')
     db.initDatabase()
     db.addAuthorizedChat('777', 'second person', '4242')
+    db.setAuthorizedChatLevel('777', 'full')
     const conv = await import('../src/web/conversations.js')
     const c1 = conv.createConversation('4242', '', Date.parse('2026-12-01T15:00:00Z'))
     conv.updateConversation('4242', c1.id, { title: 'Invoice chat / Q4: "plan"' })

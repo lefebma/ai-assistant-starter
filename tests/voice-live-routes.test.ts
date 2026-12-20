@@ -12,6 +12,7 @@ import { startOnFreePort } from './helpers/free-port.js'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { request as httpRequest } from 'node:http'
 
 // Read at import time, so set before anything loads config.js or db.js.
 const STORE = mkdtempSync(join(tmpdir(), 'havn-voice-live-'))
@@ -65,6 +66,26 @@ async function signedInCookie(port: number, chatId: string): Promise<string> {
   return line.split(';')[0] ?? ''
 }
 
+async function fullAccess(chatId: string): Promise<void> {
+  const db = await import('../src/db.js')
+  db.addAuthorizedChat(chatId, null, 'owner')
+  db.setAuthorizedChatLevel(chatId, 'full')
+}
+
+/** Send the headers and half the body, run `between`, then send the rest. */
+function postHeld(port: number, path: string, headers: Record<string, string>, body: string, between: () => void): Promise<{ status: number; body: string }> {
+  return new Promise((done, fail) => {
+    const req = httpRequest({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)), ...headers } }, (res) => {
+      let text = ''
+      res.on('data', (d) => { text += d })
+      res.on('end', () => done({ status: res.statusCode ?? 0, body: text }))
+    })
+    req.on('error', fail)
+    req.write(body.slice(0, 5))
+    setTimeout(() => { between(); req.end(body.slice(5)) }, 100)
+  })
+}
+
 describe('/voice/live', () => {
   it('refuses the page to someone with neither a link nor a session', async () => {
     await withServer(async (port) => {
@@ -113,8 +134,53 @@ describe('/api/live/*', () => {
     })
   })
 
+  it('starts no call when the chat lost access while its request was still arriving (card #293)', async () => {
+    const { revokeVoiceSessions } = await import('../src/voice-sessions.js')
+    await withServer(async (port) => {
+      await fullAccess('chat-live-held')
+      const cookie = await signedInCookie(port, 'chat-live-held')
+      const body = JSON.stringify({ sdp: 'v=0' })
+      expect((await postHeld(port, '/api/live/session', { Cookie: cookie }, body, () => {})).status).toBe(503)
+      expect((await postHeld(port, '/api/live/session', { Cookie: cookie }, body, () => { revokeVoiceSessions('chat-live-held') })).status).toBe(401)
+      // Also when only the level changed, because taking the sign-in back failed.
+      const kept = await signedInCookie(port, 'chat-live-held')
+      const { setAuthorizedChatLevel } = await import('../src/db.js')
+      expect((await postHeld(port, '/api/live/session', { Cookie: kept }, body, () => { setAuthorizedChatLevel('chat-live-held', 'limited') })).status).toBe(401)
+    })
+  })
+
+  it.each(['/v1/chat/completions', '/api/speak', '/api/voice'])('%s does nothing once the sign-in went while the body was arriving (card #293)', async (path) => {
+    const { revokeVoiceSessions } = await import('../src/voice-sessions.js')
+    await withServer(async (port) => {
+      const cookie = await signedInCookie(port, 'chat-live-body')
+      const r = await postHeld(port, path, { Cookie: cookie }, JSON.stringify({ messages: [] }), () => { revokeVoiceSessions('chat-live-body') })
+      expect(r.status).toBe(401)
+    })
+  })
+
+  it('a voice answer the privacy filter blocks leaves nothing tracked as running (card #293)', async () => {
+    const { abortVoiceRuns } = await import('../src/voice-conversations.js')
+    const { setChatPrivacy } = await import('../src/privacy/store.js')
+    await withServer(async (port) => {
+      const cookie = await signedInCookie(port, 'chat-live-private')
+      setChatPrivacy('chat-live-private', true)
+      try {
+        const r = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie },
+          body: JSON.stringify({ stream: false, messages: [{ role: 'user', content: 'hi' }] }),
+        })
+        expect(r.status).toBe(200)
+        expect(abortVoiceRuns('chat-live-private')).toBe(0)
+      } finally {
+        setChatPrivacy('chat-live-private', false)
+      }
+    })
+  })
+
   it('says live voice is off, rather than failing upstream, when the box has no OpenAI key', async () => {
     await withServer(async (port) => {
+      await fullAccess('chat-live-nokey')
       const cookie = await signedInCookie(port, 'chat-live-nokey')
       const status = await fetch(`http://127.0.0.1:${port}/api/live/status`, { headers: { Cookie: cookie } })
       expect(status.status).toBe(200)

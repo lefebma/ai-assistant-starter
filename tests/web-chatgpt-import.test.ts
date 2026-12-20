@@ -29,6 +29,7 @@ beforeAll(async () => {
   const db = await import('../src/db.js')
   db.initDatabase()
   db.addAuthorizedChat('999', 'someone else', '4244')
+  db.setAuthorizedChatLevel('999', 'full')
   tmp = mkdtempSync(join(tmpdir(), 'web-chatgpt-import-'))
   setFileRootsForTest({ root: tmp, uploadsDir: join(tmp, 'uploads') })
   const sessions = await import('../src/web/sessions.js')

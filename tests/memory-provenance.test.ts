@@ -10,6 +10,7 @@ vi.hoisted(() => {
   process.env.AGENT_STORE_DIR = `${process.env.AGENT_STORE_DIR ?? '/tmp/assistant-vitest-store'}-provenance-${process.pid}`
 })
 
+vi.mock('../src/chat-access.js', () => ({ isLimitedChat: () => false }))
 import { rmSync } from 'node:fs'
 import * as db from '../src/db.js'
 import { saveConversationTurn } from '../src/memory.js'

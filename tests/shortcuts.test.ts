@@ -178,6 +178,36 @@ describe('POST /api/shortcut', () => {
     expect((await ask('{"text":"hello"}')).status).toBe(403)
   })
 
+  it('asks nothing when the key or the chat lost access while the question was arriving (card #293)', async () => {
+    for (const lose of ['key', 'chat'] as const) {
+      let checks = 0, ran = false
+      const second = () => ++checks > 1
+      deps = { ...defaults(), runTurn: async () => { ran = true; return 'x' },
+        ...(lose === 'key' ? { resolveToken: () => (second() ? null : 'chat-1') } : { isChatAllowed: () => !second() }) }
+      expect((await ask('{"text":"hello"}')).status, lose).toBe(403)
+      expect(ran, lose).toBe(false)
+    }
+  })
+
+  it('sends no late answer to a chat that was removed while it waited (card #293)', async () => {
+    for (const fails of [false, true]) {
+      delivered.length = 0
+      let allowed = true
+      let settled = false
+      deps = { ...defaults(), waitMs: 20, isChatAllowed: () => allowed, runTurn: async () => {
+        await new Promise((r) => setTimeout(r, 60))
+        allowed = false
+        settled = true
+        if (fails) throw new Error('stopped')
+        return 'PRIVATE'
+      } }
+      expect((await ask('{"text":"hello"}')).status).toBe(202)
+      await new Promise((r) => setTimeout(r, 120))
+      expect(settled).toBe(true)
+      expect(delivered).toEqual([])
+    }
+  })
+
   it('will not run beside a turn already going in that chat', async () => {
     let ran = false
     deps = { ...defaults(), isChatBusy: () => true, runTurn: async () => ((ran = true), 'x') }

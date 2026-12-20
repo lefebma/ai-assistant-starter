@@ -89,13 +89,24 @@ describe('web auth boundary', () => {
   })
   it('gives 401 once the chat is no longer authorized', async () => {
     db.addAuthorizedChat('777', 'x', PRIMARY)
+    db.setAuthorizedChatLevel('777', 'full')
     const cookie = sessionFor('777')
     expect((await fetch(`${base()}/api/web/me`, { headers: { Cookie: cookie } })).status).toBe(200)
     db.removeAuthorizedChat('777')
     expect((await fetch(`${base()}/api/web/me`, { headers: { Cookie: cookie } })).status).toBe(401)
   })
+  it('gives a limited chat no web app, and drops its sessions (card #293)', async () => {
+    db.addAuthorizedChat('779', 'x', PRIMARY)
+    db.setAuthorizedChatLevel('779', 'full')
+    const cookie = sessionFor('779')
+    expect((await fetch(`${base()}/api/web/me`, { headers: { Cookie: cookie } })).status).toBe(200)
+    db.setAuthorizedChatLevel('779', 'limited')
+    expect((await fetch(`${base()}/api/web/me`, { headers: { Cookie: cookie } })).status).toBe(401)
+    expect(sessions.listWebSessions('779')).toHaveLength(0)
+  })
   it('deletes every web session of a chat that is no longer allowed, so re-allowing it revives none', async () => {
     db.addAuthorizedChat('778', 'x', PRIMARY)
+    db.setAuthorizedChatLevel('778', 'full')
     const a = sessionFor('778')
     sessionFor('778')
     expect(sessions.listWebSessions('778')).toHaveLength(2)
@@ -103,6 +114,7 @@ describe('web auth boundary', () => {
     expect((await fetch(`${base()}/api/web/me`, { headers: { Cookie: a } })).status).toBe(401)
     expect(sessions.listWebSessions('778')).toHaveLength(0)
     db.addAuthorizedChat('778', 'x', PRIMARY)
+    db.setAuthorizedChatLevel('778', 'full')
     expect((await fetch(`${base()}/api/web/me`, { headers: { Cookie: a } })).status).toBe(401)
   })
   it('re-sends the cookie with a fresh Max-Age when the session slides', async () => {
@@ -296,6 +308,7 @@ describe('session routes', () => {
   it('revokes other sessions but keeps the current one', async () => {
     const chat = '9001'
     db.addAuthorizedChat(chat, 'x', PRIMARY)
+    db.setAuthorizedChatLevel(chat, 'full')
     const mine = sessionFor(chat)
     const other = sessionFor(chat)
     const r = await post('/api/web/sessions/revoke', mine, { others: true })
@@ -305,6 +318,7 @@ describe('session routes', () => {
   })
   it('cannot revoke another chat\'s session by hash', async () => {
     db.addAuthorizedChat('9002', 'x', PRIMARY)
+    db.setAuthorizedChatLevel('9002', 'full')
     const victim = sessionFor(PRIMARY)
     const list = (await (await fetch(`${base()}/api/web/sessions`, { headers: { Cookie: victim } })).json()) as {
       sessions: { idHash: string; current: boolean }[]

@@ -14,6 +14,8 @@ import { runAgent } from './agent.js'
 import { withActor } from './assurance/audit-trail.js'
 import { createLiveSession, liveStatus, LiveSessionError, endLiveSession, memoryChatId } from './voice-live.js'
 import { listVoiceCalls, getVoiceCall, deleteVoiceCall } from './voice-history.js'
+import { isLimitedChat } from './chat-access.js'
+import { conversationSessions, trackVoiceRun } from './voice-conversations.js'
 import { sendPlatformMessage, runShortcutTurn, deliverToChat, isChatAllowed } from './bot.js'
 import { isChatBusy } from './agent.js'
 import { resolveShortcutToken } from './shortcut-tokens.js'
@@ -95,8 +97,6 @@ export function handoffAck(platform: PlatformName): string {
 
 type Msg = { role: 'system' | 'user' | 'assistant'; content: string }
 
-// ElevenLabs conversation_id -> Claude Code session_id
-const conversationSessions = new Map<string, string>()
 
 const PUBLIC_DIR = resolve(PROJECT_ROOT, 'public')
 
@@ -271,6 +271,14 @@ async function handleLiveSession(req: IncomingMessage, res: ServerResponse): Pro
     res.end(JSON.stringify({ error: 'sdp_required' }))
     return
   }
+  // Again: the chat may have lost access while the body was on its way.
+  if (!requireAuth(req, res)) return
+  // Its sign-in normally goes with its access. If taking that back failed, the level still says no.
+  if (auth.chatId && isLimitedChat(auth.chatId)) {
+    res.writeHead(401, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: 'unauthorized' }))
+    return
+  }
   try {
     const result = await createLiveSession(payload.sdp, typeof payload.voice === 'string' ? payload.voice : undefined, auth.chatId, deliverToChat)
     res.writeHead(201, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
@@ -394,6 +402,9 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
     return
   }
 
+  // Again: the chat may have lost access while the body was on its way (card #293).
+  if (!requireAuth(req, res)) return
+
   const lastUser = [...(payload.messages ?? [])].reverse().find((m) => m.role === 'user')
   if (!lastUser) {
     res.writeHead(400, { 'Content-Type': 'application/json' })
@@ -421,12 +432,16 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   // a handoff to chat the response is already ended, so the run carries on.
   const hangUp = new AbortController()
   res.on('close', () => { if (!res.writableEnded) hangUp.abort() })
+  // Lowering this chat's access (card #293) stops the run, and a run that finishes after it never saves its session.
+  const untrack = trackVoiceRun(auth.chatId, hangUp)
+  const mayKeepSession = () => !(auth.chatId && isLimitedChat(auth.chatId))
 
   // The voice service speaks the answer, real names and all: while the
   // privacy filter is on (card #187) the call gets a notice instead.
   // Loaded here, not at the top: it pulls in the store, which some tests of this server do not set up.
   const privacy = await import('./privacy/index.js')
   if (privacy.privacyOnFor(undefined)) {
+    untrack()
     if (!stream) {
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(openaiComplete(completionId, model, privacy.PRIVATE_VOICE_NOTICE)))
@@ -439,11 +454,11 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   }
 
   if (!stream) {
-    const turn = await withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, undefined, undefined, 'chat', hangUp.signal))
+    const turn = await Promise.resolve(withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, undefined, undefined, 'chat', hangUp.signal, undefined, { accessChatId: auth.chatId ?? undefined }))).finally(untrack)
     const { text } = turn
     if (hangUp.signal.aborted) return
     const keep = sessionToStore(turn)
-    if (keep) conversationSessions.set(convoKey, keep)
+    if (keep && mayKeepSession()) conversationSessions.set(convoKey, keep)
     else if (keep === null) conversationSessions.delete(convoKey)
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify(openaiComplete(completionId, model, text ?? '')))
@@ -491,11 +506,11 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   }
 
   try {
-    const turn = await withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, onPartial, undefined, 'chat', hangUp.signal))
+    const turn = await Promise.resolve(withActor(`voice:${convoKey}`, () => runAgent(lastUser.content, existingSession, undefined, onPartial, undefined, 'chat', hangUp.signal, undefined, { accessChatId: auth.chatId ?? undefined }))).finally(untrack)
     const { text } = turn
     if (hangUp.signal.aborted) return
     const keep = sessionToStore(turn)
-    if (keep) conversationSessions.set(convoKey, keep)
+    if (keep && mayKeepSession()) conversationSessions.set(convoKey, keep)
     else if (keep === null) conversationSessions.delete(convoKey)
 
     if (handedOffToChat) {
@@ -545,6 +560,8 @@ async function handleTranscribe(req: IncomingMessage, res: ServerResponse): Prom
 
   const chunks: Buffer[] = []
   for await (const chunk of req) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+  // Again: the chat may have lost access while the body was on its way (card #293).
+  if (!requireAuth(req, res)) return
   const body = Buffer.concat(chunks)
 
   if (body.length === 0) {
@@ -587,6 +604,8 @@ async function handleSpeak(req: IncomingMessage, res: ServerResponse): Promise<v
 
   const chunks: Buffer[] = []
   for await (const chunk of req) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+  // Again: the chat may have lost access while the body was on its way (card #293).
+  if (!requireAuth(req, res)) return
 
   // Shape before capability: a malformed request is malformed on every box,
   // and answering that first is what makes these paths testable without a TTS
@@ -659,6 +678,8 @@ async function handleSetVoice(req: IncomingMessage, res: ServerResponse): Promis
 
   const chunks: Buffer[] = []
   for await (const chunk of req) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+  // Again: the chat may have lost access while the body was on its way (card #293).
+  if (!requireAuth(req, res)) return
 
   let voice = ''
   try {
@@ -872,6 +893,15 @@ export function startHttpServer(port: number = HTTP_PORT): void {
       }
       serveStatic(req, res, '/voice.html')
       return
+    }
+    // The cockpit shows and runs the owner's work. A voice link of a limited chat (card #293) is not the owner's.
+    if (url.pathname.startsWith('/api/cockpit/')) {
+      const caller = authContext(req)
+      if (caller.chatId && isLimitedChat(caller.chatId)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'limited_chat' }))
+        return
+      }
     }
     if (req.method === 'GET' && url.pathname === '/api/cockpit/usage') {
       handleCockpitJson(req, res, () => getUsageSnapshot())

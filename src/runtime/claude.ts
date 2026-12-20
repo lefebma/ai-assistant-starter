@@ -33,9 +33,10 @@ import {
 import type { AgentRunOptions, AgentRunResult, AgentRuntime, RunScope } from './types.js'
 import { turnChat } from '../memory/turn-context.js'
 import { briefWithDecisions } from '../memory/decisions.js'
+import { LIMITED_ROLE, LIMITED_SYSTEM_PROMPT } from '../assurance/roles.js'
 import { recordClaudeModels } from '../models/claude-models.js'
 import { isMissingSession } from './missing-session.js'
-import { outsideTextEnv } from './outside-text-env.js'
+import { limitedChatEnv, limitedPrompt, outsideTextEnv } from './outside-text-env.js'
 
 /** The CLI's model list is asked for once per process: it only changes with an update, which restarts. */
 let modelsRecorded = false
@@ -644,7 +645,7 @@ export class ClaudeAgentRuntime implements AgentRuntime {
             : { ...process.env, ANTHROPIC_API_KEY: apiKeyOverride }
           : undefined), cwd)
         const conversation = query({
-          prompt: options.message,
+          prompt: options.scope?.role === LIMITED_ROLE.id ? limitedPrompt(options.message) : options.message,
           options: options.isolated ? {
             ...isolatedOptions(model, cwd, abortController, Boolean(onPartial)),
             env: outsideTextEnv(laneEnv),
@@ -653,7 +654,11 @@ export class ClaudeAgentRuntime implements AgentRuntime {
             ...(options.effort ? { effort: options.effort } : {}),
             cwd,
             permissionMode: 'bypassPermissions',
-            settingSources: ['project', 'user'],
+            // A limited chat (card #293) gets neither the owner's CLAUDE.md and user settings nor
+            // their imports: they describe the owner and the machine, and the model could repeat them.
+            ...(options.scope?.role === LIMITED_ROLE.id
+              ? { settingSources: [] as [], systemPrompt: LIMITED_SYSTEM_PROMPT, extraArgs: { 'disable-slash-commands': null } as Record<string, string | null> }
+              : { settingSources: ['project', 'user'] as ('project' | 'user')[] }),
             includePartialMessages: Boolean(onPartial),
             abortController,
             ...(sessionId ? { resume: sessionId } : {}),
@@ -664,7 +669,7 @@ export class ClaudeAgentRuntime implements AgentRuntime {
             // process.env so HOME/PATH/etc still reach the CLI; the explicit key
             // makes it bill against the API instead of the subscription window.
             // The managed lane also drops any other Claude auth (managedEnv).
-            ...(laneEnv ? { env: laneEnv } : {}),
+            ...(options.scope?.role === LIMITED_ROLE.id ? { env: limitedChatEnv(laneEnv) } : laneEnv ? { env: laneEnv } : {}),
           },
         })
         logger.info('Query object created, iterating events')

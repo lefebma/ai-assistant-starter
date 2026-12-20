@@ -121,6 +121,11 @@ export async function handleShortcut(req: IncomingMessage, res: ServerResponse, 
     send(res, { status: 413, body: 'That is too long for a shortcut. Send it in the chat instead.' })
     return
   }
+  // Again: the chat may have lost access while the question was arriving (card #293).
+  if (deps.resolveToken(bearer(req)) !== chatId || !deps.isChatAllowed(chatId)) {
+    send(res, { status: 403, body: 'This chat no longer has access to the assistant.' })
+    return
+  }
   const question = parseShortcutBody(raw, req.headers['content-type'])
   if (question === null) {
     send(res, { status: 400, body: 'The shortcut sent something I could not read. Its request body should be JSON with a text field.' })
@@ -161,6 +166,7 @@ export async function handleShortcut(req: IncomingMessage, res: ServerResponse, 
     clearTimeout(timer)
     logger.error({ err, chatId }, 'shortcut turn failed')
     if (handedOff) {
+      if (!deps.isChatAllowed(chatId)) return
       await deps.deliverToChat(chatId, lateAnswerMessage(question, 'That one failed on my side. Ask again here.')).catch(() => {})
     } else {
       handedOff = true
@@ -172,6 +178,8 @@ export async function handleShortcut(req: IncomingMessage, res: ServerResponse, 
   const text = reply?.trim() ? reply : 'I had nothing to say to that.'
 
   if (handedOff) {
+    // Removed while it waited: nothing more goes to that chat (card #293).
+    if (!deps.isChatAllowed(chatId)) return
     const ok = await deps.deliverToChat(chatId, lateAnswerMessage(question, text)).catch((err: unknown) => {
       logger.error({ err, chatId }, 'delivering a late shortcut answer failed')
       return false

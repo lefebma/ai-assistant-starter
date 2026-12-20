@@ -14,6 +14,7 @@ import { runWebTurn, cancelWebTurn, webSecretAwaited, webSupportAwaited, extract
 import { PIN_BUTTONS, proposalCard, proposalHint, proposeDecision, setProposalCard } from '../memory/decisions.js'
 import { extractReplyMarkers, hidePartialMarkers } from '../memory/remember.js'
 import { extractFileMarkers, resolveOutboundFile } from '../outbound-files.js'
+import { isLimitedChat } from '../chat-access.js'
 import { resolveVisible } from './files.js'
 import { projectFraming } from './projects.js'
 import { scopeFor } from '../projects/store.js'
@@ -295,7 +296,7 @@ async function answer(
     const files: StoredFile[] = []
     const notes: string[] = []
     for (const req of requests) {
-      const r = resolveOutboundFile(req.requested, { projectRoot: PROJECT_ROOT, uploadsDir: UPLOADS_DIR })
+      const r = resolveOutboundFile(req.requested, { projectRoot: PROJECT_ROOT, uploadsDir: UPLOADS_DIR, limited: isLimitedChat(chatId) })
       if (r.ok && !panelVisible(r.path)) notes.push('(file not sent: it is in a part of the box the web app keeps hidden)')
       else if (r.ok) files.push({ path: r.path, name: r.name, kind: r.kind })
       else notes.push(`(file not sent: ${r.reason})`)
@@ -346,7 +347,7 @@ async function answer(
         },
         file: (path, kind) => {
           if (kind === 'voice') return // the web has no voice replies
-          const r = resolveOutboundFile(path, { projectRoot: PROJECT_ROOT, uploadsDir: UPLOADS_DIR })
+          const r = resolveOutboundFile(path, { projectRoot: PROJECT_ROOT, uploadsDir: UPLOADS_DIR, limited: isLimitedChat(chatId) })
           if (r.ok && panelVisible(r.path)) reply('', [{ path: r.path, name: r.name, kind: r.kind }])
           else reply('(file not sent: it is in a part of the box the web app keeps hidden)')
         },
@@ -813,7 +814,7 @@ registerWebRoutes([
       const msg = getMessageForChat(ctx.chatId, Number(ctx.params[0]))
       const file = msg?.files[Number(ctx.params[1])]
       if (!msg || !file) return sendError(ctx.res, 404, 'not_found')
-      const r = resolveOutboundFile(file.path, { projectRoot: PROJECT_ROOT, uploadsDir: UPLOADS_DIR })
+      const r = resolveOutboundFile(file.path, { projectRoot: PROJECT_ROOT, uploadsDir: UPLOADS_DIR, limited: isLimitedChat(ctx.chatId) })
       if (!r.ok || !panelVisible(r.path)) return sendError(ctx.res, 404, 'not_found')
       let size: number
       try {

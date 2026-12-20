@@ -293,7 +293,7 @@ async function main(): Promise<void> {
   if (SCHEDULER_ENABLED) {
     // Same [[file:]] handling as an interactive reply, so a scheduled job can
     // attach the chart or the PDF it just produced.
-    initScheduler((chatId, text) => sendTextWithFiles(adapter, chatId, text))
+    initScheduler((chatId, text, stopped) => sendTextWithFiles(adapter, chatId, text, stopped))
     logger.info('Scheduler enabled')
   }
 

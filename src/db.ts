@@ -142,9 +142,15 @@ export function initDatabase(): void {
       chat_id TEXT PRIMARY KEY,
       label TEXT,
       authorized_by TEXT NOT NULL,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      access_level TEXT NOT NULL DEFAULT 'limited'
     )
   `)
+  // Access levels (card #293). A chat authorized before they existed keeps
+  // the full access it had; the owner lowers it with /authorize level. Every
+  // chat authorized from now on starts limited.
+  const authCols = (d.prepare('PRAGMA table_info(authorized_chats)').all() as { name: string }[]).map((c) => c.name)
+  if (!authCols.includes('access_level')) d.exec("ALTER TABLE authorized_chats ADD COLUMN access_level TEXT NOT NULL DEFAULT 'full'")
 
   // Processed Telegram updates (dedupe across restarts)
   d.exec(`
@@ -704,14 +710,29 @@ export interface AuthorizedChat {
   label: string | null
   authorized_by: string
   created_at: number
+  /** 'full' or 'limited' (card #293). Anything else reads as limited. */
+  access_level: string
 }
 
+/** Authorizing a chat, or authorizing it again, always starts it limited. */
 export function addAuthorizedChat(chatId: string, label: string | null, authorizedBy: string): void {
   const d = getDb()
   d.prepare(
-    `INSERT OR REPLACE INTO authorized_chats (chat_id, label, authorized_by, created_at)
-     VALUES (?, ?, ?, ?)`
+    `INSERT OR REPLACE INTO authorized_chats (chat_id, label, authorized_by, created_at, access_level)
+     VALUES (?, ?, ?, ?, 'limited')`
   ).run(chatId, label, authorizedBy, now())
+}
+
+/** Set an authorized chat's access level. False when the chat is not authorized. */
+export function setAuthorizedChatLevel(chatId: string, level: 'full' | 'limited'): boolean {
+  const result = getDb().prepare('UPDATE authorized_chats SET access_level = ? WHERE chat_id = ?').run(level, chatId)
+  return result.changes > 0
+}
+
+/** The stored level of an authorized chat, or null when it is not one. */
+export function getAuthorizedChatLevel(chatId: string): string | null {
+  const row = getDb().prepare('SELECT access_level FROM authorized_chats WHERE chat_id = ?').get(chatId) as { access_level: string } | undefined
+  return row ? row.access_level : null
 }
 
 export function removeAuthorizedChat(chatId: string): boolean {

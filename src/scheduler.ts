@@ -9,6 +9,7 @@ import { closeSavedRun, markRunUnknown } from './assurance/run-state.js'
 import { obligationNote, obligationsFor, recordFinished, trackRun, verdictNote, type TrackedRun } from './assurance/run-obligations.js'
 import { resolveRole } from './assurance/scope-gate.js'
 import { taskGrant, withGrant } from './assurance/grant.js'
+import { chatAccessLevel, isLimitedChat } from './chat-access.js'
 import { expandTaskPrompt } from './audit/schedule.js'
 import { collectAudit, defaultAuditIO } from './audit/index.js'
 import { buildAuditPrompt } from './audit/report.js'
@@ -19,7 +20,18 @@ import { projectBlock, scopeFor } from './projects/store.js'
 import { dashboardDataFile } from './cockpit/paths.js'
 import { shouldSuppressResult } from './suppression.js'
 
-type Sender = (chatId: string, text: string) => Promise<void>
+/** `stopped` turns true when the rest of a result must not go out (card #293). */
+type Sender = (chatId: string, text: string, stopped?: () => boolean) => Promise<void>
+
+/**
+ * True once a run was cancelled, or its chat lost the full access the run
+ * started with. Gaining access stops nothing. Access is compared as well because a run that has finished its
+ * work can no longer be cancelled while its result is still being sent.
+ */
+function stopCheck(chatId: string, signal: AbortSignal): () => boolean {
+  const before = chatAccessLevel(chatId)
+  return () => signal.aborted || (before === 'full' && chatAccessLevel(chatId) !== 'full')
+}
 type AgentResult = Awaited<ReturnType<typeof runAgent>>
 
 let sender: Sender | null = null
@@ -364,6 +376,13 @@ export async function runDueTasks(): Promise<void> {
     const isSilent = task.delivery_mode === 'silent'
     const label = task.name ?? task.prompt.slice(0, 100)
 
+    // The list was read before the runs ahead of this one: the task may since
+    // have been paused or deleted, or its chat removed (card #293).
+    if (getTask(task.id)?.status !== 'active') {
+      logger.info({ taskId: task.id }, 'Due task skipped: paused or deleted while it waited')
+      continue
+    }
+
     // Cron wake-lane isolation (OpenClaw v2026.5.19): if the chat has an active
     // live conversation, defer this task to the next poll rather than competing
     // for the agent and potentially stalling the user's interaction.
@@ -398,6 +417,7 @@ export async function runDueTasks(): Promise<void> {
     markTaskRunning(task.id, runKey, nextRun, resuming ? RESUMED_RUNNING : undefined)
     markLane(task.chat_id, 'cron')
     const { runId, controller } = registerRun(task, label)
+    const stopped = stopCheck(task.chat_id, controller.signal)
     let deferred = false
     let tracked: TrackedRun | undefined
 
@@ -414,8 +434,11 @@ export async function runDueTasks(): Promise<void> {
       // Task prompts are frozen in SQLite at creation, so a job that needs
       // current data carries a token instead of the data. Today that is only
       // the monthly audit; expandTaskPrompt is a no-op for every other job.
+      // It covers the whole install, so a limited chat gets none (card #293).
       const expanded = expandTaskPrompt(task.prompt, () =>
-        buildAuditPrompt(collectAudit(task.chat_id, defaultAuditIO()))
+        isLimitedChat(task.chat_id)
+          ? 'There is no report: this chat has limited access. Say so in one line, and that the owner can run /audit in their own chat. Do not write a report from memory.'
+          : buildAuditPrompt(collectAudit(task.chat_id, defaultAuditIO()))
       )
       // Picked up after a restart cut it off (card #234): tell the model so.
       // The chat's pinned decisions hold for its scheduled jobs too (card #235).
@@ -447,6 +470,7 @@ export async function runDueTasks(): Promise<void> {
         logger.info({ taskId: task.id, retryIn: RETRY_DELAY_MS }, 'API overloaded, deferring retry in 10 min')
         const retryHandle = setTimeout(async () => {
           deferredRetries.delete(task.id)
+          let retryRunId: number | undefined
           try {
             // The task as it is now, not as the first attempt saw it (card #230).
             const now = getTask(task.id)
@@ -458,6 +482,8 @@ export async function runDueTasks(): Promise<void> {
             logger.info({ taskId: task.id, resume: Boolean(newSessionId), role: now.role }, 'Running deferred retry')
             markTaskRunning(task.id, runKey, nextRun, 'RUNNING... (retry)')
             const retry = registerRun(now, label)
+            retryRunId = retry.runId
+            const retryStopped = stopCheck(task.chat_id, retry.controller.signal)
             let retryRun: TrackedRun | undefined
             let retryText: AgentResult['text']
             let retryPaused: AgentResult['aiPaused']
@@ -469,7 +495,6 @@ export async function runDueTasks(): Promise<void> {
               try { retryRun?.authority.fail(String(err)) } catch { /* already closed */ }
               throw err
             } finally {
-              runningRuns.delete(retry.runId)
               retryRun?.end()
               // Shutdown keeps the key for the boot sweep; a cancel already cleared it.
               if (!retry.controller.signal.aborted) clearTaskRun(task.id, runKey)
@@ -497,7 +522,7 @@ export async function runDueTasks(): Promise<void> {
                 logger.info({ taskId: task.id }, 'Deferred retry suppressed (silent)')
               } else {
                 try {
-                  await sender(task.chat_id, `${label}:\n\n${withNote(rv.note, retryResult)}`)
+                  await sender(task.chat_id, `${label}:\n\n${withNote(rv.note, retryResult)}`, retryStopped)
                 } catch (err) {
                   retryRun!.authority.fail(`the answer could not be delivered: ${String(err)}`)
                   throw err
@@ -509,12 +534,15 @@ export async function runDueTasks(): Promise<void> {
             }
 
             // One-shot tasks self-delete once the retry actually completed
-            if (task.run_once && !OVERLOAD_PATTERN.test(retryResult)) {
+            if (task.run_once && !retryStopped() && !OVERLOAD_PATTERN.test(retryResult)) {
               deleteTask(task.id)
               logger.info({ taskId: task.id, name: task.name }, 'One-shot task completed (deferred retry) and deleted')
             }
           } catch (err) {
             logger.error({ err, taskId: task.id }, 'Deferred retry failed')
+          } finally {
+            // Only now: until its result is out, a cancel must still find it.
+            if (retryRunId !== undefined) runningRuns.delete(retryRunId)
           }
         }, RETRY_DELAY_MS)
         deferredRetries.set(task.id, retryHandle)
@@ -538,7 +566,7 @@ export async function runDueTasks(): Promise<void> {
           logger.info({ taskId: task.id, name: task.name }, 'Silent task suppressed')
         } else {
           try {
-            await sender(task.chat_id, `${label}:\n\n${withNote(verdict.note, hideRememberMarkers(result))}`)
+            await sender(task.chat_id, `${label}:\n\n${withNote(verdict.note, hideRememberMarkers(result))}`, stopped)
           } catch (err) {
             run.authority.fail(`the answer could not be delivered: ${String(err)}`)
             throw err
@@ -546,8 +574,9 @@ export async function runDueTasks(): Promise<void> {
         }
       }
 
-      // One-shot tasks self-delete after a completed run so they never re-fire
-      if (task.run_once) {
+      // One-shot tasks self-delete after a completed run so they never re-fire.
+      // One cancelled while its result was going out was paused instead, and stays.
+      if (task.run_once && !stopped()) {
         deleteTask(task.id)
         logger.info({ taskId: task.id, name: task.name }, 'One-shot task completed and deleted')
       }
@@ -556,7 +585,7 @@ export async function runDueTasks(): Promise<void> {
     } catch (err) {
       logger.error({ err, taskId: task.id }, 'Scheduled task failed')
       try { tracked?.authority.fail(String(err)) } catch { /* already closed */ }
-      if (sender) {
+      if (sender && !stopped()) {
         await sender(task.chat_id, `Scheduled task "${label}" failed: ${String(err)}`)
       }
       // Still advance next_run so a broken task doesn't block the queue

@@ -21,6 +21,8 @@ const STORE = vi.hoisted(() => {
   return dir
 })
 rmSync(STORE, { recursive: true, force: true })
+// These chats are the owner's: no store is set up here to say so.
+vi.mock('../src/chat-access.js', () => ({ isLimitedChat: () => false }))
 
 import { deliverFiles, sendTextWithFiles } from '../src/outbound-delivery.js'
 import { UPLOADS_DIR } from '../src/media.js'
@@ -70,6 +72,22 @@ afterEach(() => {
 })
 
 describe('a scheduled reply that carries a file', () => {
+  it('sends no fallback line when a file fails after access went (card #293)', async () => {
+    let gone = false
+    const { adapter, calls } = fakeAdapter({ sendFile: async () => { gone = true; throw new Error('refused') } } as never)
+    await deliverFiles(adapter, 'c1', [{ requested: target }] as never, () => gone)
+    expect(calls).toEqual([])
+  })
+
+  it('stops between files once the turn is cancelled (card #293)', async () => {
+    const stop = new AbortController()
+    const sentFiles: string[] = []
+    const { adapter, calls } = fakeAdapter({ sendFile: async (_c: string, path: string) => { sentFiles.push(path); stop.abort() } } as never)
+    await deliverFiles(adapter, 'c1', [{ requested: target }, { requested: target }, { requested: '/nowhere/private.pdf' }] as never, () => stop.signal.aborted)
+    expect(sentFiles).toHaveLength(1)
+    expect(calls).toEqual([])
+  })
+
   it('sends the text without the marker, then the file', async () => {
     const { adapter, calls } = fakeAdapter()
     await sendTextWithFiles(adapter, 'chat-1', `Morning briefing: one chart.\n\n[[file: workspace/uploads/${NAME}]]`)

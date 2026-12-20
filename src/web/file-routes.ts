@@ -4,7 +4,7 @@ import { extname, join, relative, sep } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import { registerWebRoutes } from './http.js'
-import { sendJson, sendError } from './respond.js'
+import { sendJson, sendError, requestStillAllowed } from './respond.js'
 import { MAX_UPLOAD_BYTES, getFileRoots, sanitizeUploadName } from './files.js'
 import { kindFromName, rawHeaders } from './file-kind.js'
 import { listDirForChat, resolveForChat, trayDir } from './file-access.js'
@@ -133,6 +133,11 @@ export function streamToFile(req: IncomingMessage, path: string, max: number = M
     const succeed = (): void => {
       if (settled) return
       settled = true
+      // The chat lost access while the file was arriving (card #293).
+      if (!requestStillAllowed(req)) {
+        safeUnlink(path)
+        return resolveP('error')
+      }
       resolveP('ok')
     }
     const fail = (r: 'too_large' | 'error'): void => {

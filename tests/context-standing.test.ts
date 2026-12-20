@@ -1,4 +1,8 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
+
+// These test how fragments are rendered, for the owner's chat; no store is set up to say who is the owner.
+vi.mock('../src/chat-access.js', () => ({ isLimitedChat: () => false }))
+
 import { ContextEngine } from '../src/memory/engine.js'
 import type { ContextFragment, ContextProvider } from '../src/memory/providers/base.js'
 

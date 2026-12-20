@@ -18,7 +18,7 @@ import { getSession, setSession, clearSession, getMemoriesForChat, getSessionMet
 import { sessionToStore } from './runtime/missing-session.js'
 import { createTask, getAllTasks, deleteTask, pauseTask, resumeTask, setTaskRole } from './db.js'
 import { loadRoles } from './assurance/roles.js'
-import { addAuthorizedChat, removeAuthorizedChat, getAuthorizedChats, isAuthorizedChat } from './db.js'
+import { addAuthorizedChat, removeAuthorizedChat, getAuthorizedChats, isAuthorizedChat, setAuthorizedChatLevel, getAuthorizedChatLevel } from './db.js'
 import { claimButtonClick } from './db.js'
 import { getChatModel, setChatModel } from './models/chat-model.js'
 import { modelMenu, switchModel, switchToRef, modelForClick, type ModelSwitch } from './models/command.js'
@@ -52,10 +52,14 @@ import { projectCommand } from './projects/command.js'
 import { synthesizeSpeech, transcribeAudio, voiceCapabilities } from './voice.js'
 import { mintWebLink, revokeAllWebSessions, webAppUrl } from './web/sessions.js'
 import { mintVoiceLink, revokeVoiceLinks, voiceLinkMessage, voiceLinkUrl } from './voice-links.js'
+import { revokeVoiceSessions } from './voice-sessions.js'
+import { abortVoiceRuns, forgetVoiceConversations } from './voice-conversations.js'
+import { cancelLiveForChat } from './voice-live.js'
 import { buildPhotoMessage, buildDocumentMessage, buildVideoMessage, buildAttachmentMessage, UPLOADS_DIR } from './media.js'
 import { applyReplyContext, type ReplyContext } from './prompt-safety.js'
 import { extractFileMarkers } from './outbound-files.js'
 import { deliverFiles, sendTextWithFiles } from './outbound-delivery.js'
+import { isLimitedChat } from './chat-access.js'
 import { mintShortcutToken, revokeShortcutToken, shortcutTokenInfo } from './shortcut-tokens.js'
 import {
   SHORTCUT_TEMPLATE,
@@ -112,6 +116,7 @@ import type { SupportDraft } from './support/index.js'
 import { buildHelpText } from './help-text.js'
 import type { PlatformAdapter, IncomingMessage } from './platform/types.js'
 import { createWebCommandAdapter, WEB_USER_MESSAGE_ID, type WebCommandHooks } from './web/command-adapter.js'
+import { clearConversationSessions } from './web/conversations.js'
 import { deleteQueueForConversation, dropQueuedForChat } from './web/queue.js'
 import { cancelVoiceForChat, endCallsForConversation } from './web/voice-chat.js'
 import { listConversations } from './web/conversations.js'
@@ -218,6 +223,18 @@ async function sendRequestReply(adapter: PlatformAdapter, chatId: string, r: Req
   if (r.buttons && adapter.supportsButtons) requestCardIds.set(chatId, await adapter.sendMessage(chatId, formatted, { buttons: r.buttons, parseMode: 'html' }))
   else await adapter.sendMessage(chatId, formatted, { parseMode: 'html' })
 }
+
+/**
+ * The only commands a limited chat may use (card #293). Everything else either
+ * acts on this machine (/browser, /update, /skill, /dashboard, /audit), reaches
+ * other chats' turns (/steer), schedules or sends on the owner's behalf
+ * (/schedule, /support, /request, /shortcut), or hands out web or voice access
+ * (/app, /voice). A list of what is allowed, so a command added later is
+ * refused until someone decides.
+ */
+export const LIMITED_CHAT_COMMANDS: ReadonlySet<string> = new Set([
+  '/start', '/chatid', '/newchat', '/forget', '/model', '/effort', '/cancel', '/help', '/version', '/memory', '/decide', '/decisions',
+])
 
 function isPrimaryChat(chatId: string): boolean {
   return !!PRIMARY_CHAT_ID && chatId === PRIMARY_CHAT_ID
@@ -365,7 +382,7 @@ async function runTurn(
   // to a skill even when the message lacks a literal trigger word. Kept as its
   // own block (not via ContextEngine) so it bypasses the "prior conversation
   // history" framing and the engine's token-budget truncation.
-  const skillIndex = buildSkillIndex()
+  const skillIndex = isLimitedChat(chatId) ? '' : buildSkillIndex()
 
   // Build memory context via ContextEngine
   const memoryContext = await contextEngine.buildContext(scope, rawText)
@@ -429,10 +446,13 @@ async function runTurn(
   const EDIT_THROTTLE_MS = 1500
   let lastEditMs = 0
   let lastRenderedPreview = ''
+  /** What the chat has really been shown, set once the platform took it. */
+  let shownPreview = ''
   let pendingEditTimer: NodeJS.Timeout | null = null
   let pendingPreviewText = ''
 
   async function renderPreview(raw: string): Promise<void> {
+    if (signal.aborted) return
     // Markers ([[remember:]], [[decision:]], [[buttons:]]) are stripped from
     // the final reply; the preview hides them too, half-written ones included.
     const text = hidePartialMarkers(raw)
@@ -446,6 +466,7 @@ async function runTurn(
       } else {
         await adapter.editMessage(chatId, previewMessageId, body)
       }
+      shownPreview = body
     } catch (err) {
       logger.debug({ err }, 'Preview edit skipped')
     }
@@ -494,7 +515,9 @@ async function runTurn(
     // killed mid-tool-call can wedge it), and save nothing to memory.
     if (signal.aborted) {
       logger.info({ chatId }, 'Agent turn cancelled')
-      const partial = hidePartialMarkers(pendingPreviewText).trim()
+      // Any chat but the owner's may have been stopped for losing access (card
+      // #293), so it keeps what it was already shown and gets nothing newer.
+      const partial = hidePartialMarkers(isPrimaryChat(chatId) ? pendingPreviewText : shownPreview).trim()
       if (previewMessageId != null) {
         await adapter.editMessage(chatId, previewMessageId, partial ? `${partial.slice(0, 3800)}\n\n(cancelled)` : 'Cancelled.').catch(() => {})
       } else {
@@ -532,16 +555,25 @@ async function runTurn(
       return
     }
 
+    // Cancelled, or the chat lost access, while the reply was being saved,
+    // spoken or sent: nothing more of it goes out (card #293).
+    const halted = async (sentSome: boolean): Promise<boolean> => {
+      if (!signal.aborted) return false
+      logger.info({ chatId, sentSome }, 'Turn cancelled during delivery')
+      if (!sentSome && previewMessageId != null) await adapter.editMessage(chatId, previewMessageId, 'Cancelled.').catch(() => {})
+      return true
+    }
     if (!response && proposals.length) {
       // The reply was only a proposed decision: the card is the answer.
       if (previewMessageId != null) await adapter.deleteMessage?.(chatId, previewMessageId).catch(() => false)
       if (!opts.skipMemory) await saveConversationTurn(scope, rawText, '', { reads, remembers })
-      await sendDecisionCards(adapter, chatId, proposals, scope)
+      await sendDecisionCards(adapter, chatId, proposals, scope, signal)
       return
     }
     if (!response && remembers.length) {
       // The reply was only a fact to remember: keep it, and say so.
       if (!opts.skipMemory) await saveConversationTurn(scope, rawText, '', { reads, remembers })
+      if (await halted(false)) return
       if (previewMessageId != null) await adapter.editMessage(chatId, previewMessageId, 'Noted.')
       else await adapter.sendMessage(chatId, 'Noted.')
       return
@@ -555,19 +587,32 @@ async function runTurn(
       return
     }
 
+    // A spoken reply is made before anything is saved: making it takes seconds,
+    // and a reply stopped meanwhile must not be readable in /memory (card #293).
+    let audioBuffer: Awaited<ReturnType<typeof synthesizeSpeech>> | undefined
+    if (willVoice) {
+      try {
+        audioBuffer = await synthesizeSpeech(response)
+      } catch (err) {
+        logger.error({ err }, 'TTS failed, sending text')
+      }
+      if (await halted(false)) return
+    }
+
     // Save to memory
     if (!opts.skipMemory) await saveConversationTurn(scope, rawText, response, { reads, remembers })
 
+    if (await halted(false)) return
+
     // Voice reply?
-    if (willVoice) {
+    if (audioBuffer) {
       try {
-        const audioBuffer = await synthesizeSpeech(response)
         const ext = OPENAI_API_KEY ? 'mp3' : 'm4a'
         const audioPath = resolve(UPLOADS_DIR, `tts_${Date.now()}.${ext}`)
         writeFileSync(audioPath, audioBuffer)
         await adapter.sendFile(chatId, audioPath, 'voice')
       } catch (err) {
-        logger.error({ err }, 'TTS failed, sending text')
+        logger.error({ err }, 'Voice reply failed, sending text')
       }
     }
 
@@ -581,6 +626,7 @@ async function runTurn(
     // empty send is not a no-op. Teams answers 400 BadSyntax ("Activity must
     // include non empty 'text' field or at least 1 attachment"), which threw
     // past the file delivery below and lost the very file the reply was for.
+    if (await halted(false)) return
     const formatted = adapter.formatText(cleanText)
     const chunks = adapter.splitMessage(formatted).filter((chunk) => chunk.trim().length > 0)
     const lastIdx = chunks.length - 1
@@ -605,6 +651,7 @@ async function runTurn(
           ...(lastIdx === 0 ? buttonOpts : {}),
         })
         for (let i = 0; i < rest.length; i++) {
+          if (await halted(true)) return
           await adapter.sendMessage(chatId, rest[i], {
             parseMode: 'html',
             ...(i + 1 === lastIdx ? buttonOpts : {}),
@@ -612,6 +659,7 @@ async function runTurn(
         }
       } else {
         for (let i = 0; i < chunks.length; i++) {
+          if (await halted(i > 0)) return
           await adapter.sendMessage(chatId, chunks[i], {
             parseMode: 'html',
             ...(i === lastIdx ? buttonOpts : {}),
@@ -627,10 +675,13 @@ async function runTurn(
     // Files after the text: the message says what the thing is, then the
     // thing arrives. A file that cannot be sent says so on its own line
     // rather than silently not turning up.
-    if (fileRequests.length > 0) await deliverFiles(adapter, chatId, fileRequests)
+    if (await halted(true)) return
+    if (fileRequests.length > 0) await deliverFiles(adapter, chatId, fileRequests, () => signal.aborted)
+    if (await halted(true)) return
 
     // Proposed decisions: one card each, pinned only by the owner's tap.
-    if (proposals.length) await sendDecisionCards(adapter, chatId, proposals, scope)
+    if (proposals.length) await sendDecisionCards(adapter, chatId, proposals, scope, signal)
+    if (await halted(true)) return
 
     // A site this turn was refused: ask the owner about it (card #306).
     await sendSiteCards(adapter, chatId, refusedSites, { owner: rawText, reply: response ?? '' })
@@ -687,9 +738,10 @@ async function runTurn(
 // --- Pinned decisions (card #235) ---
 
 /** One card per proposed decision. Only a tap on Pin writes the ledger. */
-async function sendDecisionCards(adapter: PlatformAdapter, chatId: string, proposals: Array<{ topic: string | null; text: string }>, scope: string = chatId): Promise<void> {
+async function sendDecisionCards(adapter: PlatformAdapter, chatId: string, proposals: Array<{ topic: string | null; text: string }>, scope: string = chatId, signal?: AbortSignal): Promise<void> {
   if (scopeGone(scope)) return
   for (const p of proposals) {
+    if (signal?.aborted) return
     try {
       if (!adapter.supportsButtons) {
         await adapter.sendMessage(chatId, proposalHint(p))
@@ -700,7 +752,7 @@ async function sendDecisionCards(adapter: PlatformAdapter, chatId: string, propo
       if (cardId) setProposalCard(id, cardId)
     } catch (err) {
       logger.warn({ err: String(err), chatId }, 'Could not send a decision card')
-      await adapter.sendMessage(chatId, proposalHint(p)).catch(() => undefined)
+      if (!signal?.aborted) await adapter.sendMessage(chatId, proposalHint(p)).catch(() => undefined)
     }
   }
 }
@@ -825,7 +877,7 @@ async function shortcutTurn(chatId: string, rawText: string, signal: AbortSignal
   if (scopeGone(scope)) return 'That project was deleted.'
   markLane(chatId, 'chat')
   try {
-    const skillIndex = buildSkillIndex()
+    const skillIndex = isLimitedChat(chatId) ? '' : buildSkillIndex()
     const memoryContext = await contextEngine.buildContext(scope, rawText)
     const fullMessage = [skillIndex, memoryContext, projectBlock(scope), ledgerBlock(scope), SHORTCUT_FRAMING, rawText].filter(Boolean).join('\n\n')
     const sessionId = getSession(scope) ?? undefined
@@ -844,6 +896,7 @@ async function shortcutTurn(chatId: string, rawText: string, signal: AbortSignal
     if (!clearedMidTurn) bumpSessionMessageCount(scope)
     // No marker instruction here either, so a stray [[remember:]] is dropped, never saved.
     if (text) await saveConversationTurn(scope, rawText, text, { reads })
+    if (signal.aborted) return 'Cancelled.'
     return text
   } finally {
     clearLane(chatId)
@@ -967,12 +1020,15 @@ async function webTurn(input: WebTurnInput, key: string, signal: AbortSignal): P
   noteOwnerActive(isPrimaryChat(chatId))
   markLane(key, 'chat')
   try {
-    const skillIndex = buildSkillIndex()
+    const skillIndex = isLimitedChat(chatId) ? '' : buildSkillIndex()
     const memoryContext = await contextEngine.buildContext(scope, text)
     const fullMessage = [skillIndex, memoryContext, projectBlock(scope), ledgerBlock(scope), DECISION_INSTRUCTION, REMEMBER_INSTRUCTION, EGRESS === 'enforce' ? SITE_REFUSAL_INSTRUCTION : '', framing, text].filter(Boolean).join('\n\n')
     logger.info({ chatId, key, messageLength: text.length }, 'Processing web message')
+    // A runtime can still hand over buffered text after it was stopped.
+    const onPartial = input.onPartial && ((t: string) => { if (!signal.aborted) input.onPartial!(t) })
+    const onToolProgress = input.onToolProgress && ((tool: string, status: string) => { if (!signal.aborted) input.onToolProgress!(tool, status) })
     const { value: turn, sites } = await collectRefusedSites(() => withActor(`web:${chatId}`, () =>
-      runAgent(fullMessage, sessionId, undefined, input.onPartial, input.onToolProgress, 'chat', signal, undefined, {
+      runAgent(fullMessage, sessionId, undefined, onPartial, onToolProgress, 'chat', signal, undefined, {
         model: input.model,
         effort: input.effort,
         chatId,
@@ -991,6 +1047,7 @@ async function webTurn(input: WebTurnInput, key: string, signal: AbortSignal): P
     if (reply && !input.skipMemory) {
       const { cleanText, remembers } = extractReplyMarkers(reply)
       await saveConversationTurn(scope, text, cleanText, { reads, remembers })
+      if (signal.aborted) return { text: null, cancelled: true }
     }
     // Only the main chat is ever asked about a site (card #306).
     const offer = EGRESS === 'enforce' && isPrimaryChat(chatId) ? sitesToOffer(sites, { owner: text, reply: reply ?? '' }) : []
@@ -1821,6 +1878,48 @@ async function handleSkillCommand(adapter: PlatformAdapter, chatId: string, text
   await adapter.sendMessage(chatId, 'Usage: /skill [list|enable|disable|reload]')
 }
 
+/**
+ * A chat that lost access (lowered, authorized again, removed) keeps nothing it
+ * had with more: no session that read private files, no web or voice way in, no
+ * half-finished owner flow, and nothing still running, since a run keeps the
+ * tools it started with.
+ */
+function takeBackAccess(chatId: string): string {
+  let pausedOneShots: string[] = []
+  // What is running stops first, and one step failing never skips the rest.
+  const steps: Array<[string, () => unknown]> = [
+    ['turn', () => turnQueue.cancel(chatId)],
+    // The waiting web messages first, or stopping the running one starts the next.
+    ['web queue', () => dropQueuedForChat(chatId)],
+    ['web turns', () => cancelWebTurnsForChat(chatId)],
+    // Scheduled runs too, and an overload retry, which would resume the old session.
+    ['scheduled runs', () => { pausedOneShots = cancelScheduledForChat(chatId).pausedOneShots }],
+    ['voice runs', () => abortVoiceRuns(chatId)],
+    ['voice call', () => cancelLiveForChat(chatId)],
+    ['sessions', () => clearChatSessions(chatId)],
+    ['web chats', () => clearConversationSessions(chatId)],
+    ['web sign-in', () => revokeAllWebSessions(chatId)],
+    ['Shortcut key', () => revokeShortcutToken(chatId)],
+    ['voice links', () => revokeVoiceLinks(chatId)],
+    ['voice sessions', () => revokeVoiceSessions(chatId)],
+    ['voice conversations', () => forgetVoiceConversations(chatId)],
+    ['secret', () => secretFlow.cancelPending(chatId)],
+    ['support', () => { pendingSupport.delete(chatId); awaitingSupportDescription.delete(chatId) }],
+    ['request', () => requestFlow.clear(chatId)],
+  ]
+  const failed: string[] = []
+  for (const [name, step] of steps) {
+    try {
+      step()
+    } catch (err) {
+      failed.push(name)
+      logger.error({ err, chatId, step: name }, 'a chat lost access, but this could not be taken back')
+    }
+  }
+  return (pausedOneShots.length ? ` I stopped a one-time task that was running there and paused it: ${pausedOneShots.join(', ')}. Run it again with /schedule resume <id>.` : '')
+    + (failed.length ? ` Some of what it had could not be taken back (${failed.join(', ')}). Restart me to be sure nothing is still running, then do this again.` : '')
+}
+
 async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, text: string): Promise<void> {
   if (!isPrimaryChat(chatId)) {
     await adapter.sendMessage(chatId, 'Only the primary chat can manage authorized chats.')
@@ -1838,9 +1937,9 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
     }
     const lines = chats.map((c) => {
       const label = c.label ? ` (${c.label})` : ''
-      return `${c.chat_id}${label} - added ${new Date(c.created_at * 1000).toLocaleDateString()}`
+      return `${c.chat_id}${label} - ${c.access_level === 'full' ? 'full access' : 'limited'} - added ${new Date(c.created_at * 1000).toLocaleDateString()}`
     })
-    await adapter.sendMessage(chatId, `Authorized chats:\n${lines.join('\n')}`)
+    await adapter.sendMessage(chatId, `Authorized chats:\n${lines.join('\n')}\n\nLimited chats can talk and search the web, but cannot read files, run commands or use mail, calendar or other connections. Change one with /authorize level <chat_id> full|limited.`)
     return
   }
 
@@ -1851,9 +1950,41 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
       return
     }
     const label = parts.slice(3).join(' ') || null
+    if (isPrimaryChat(targetId)) {
+      await adapter.sendMessage(chatId, 'The primary chat always has full access.')
+      return
+    }
     addAuthorizedChat(targetId, label, chatId)
+    // Authorizing starts the chat limited, also when it was already there with full access.
+    const stopped = takeBackAccess(targetId)
     unauthorizedReplied.delete(targetId)
-    await adapter.sendMessage(chatId, `Chat ${targetId} authorized.${label ? ` Label: ${label}` : ''}`)
+    await adapter.sendMessage(chatId, `Chat ${targetId} authorized with limited access: it can talk and search the web, but cannot read files, run commands or use your accounts.${label ? ` Label: ${label}` : ''} Give it everything with /authorize level ${targetId} full.${stopped}`)
+    return
+  }
+
+  if (subcmd === 'level') {
+    const targetId = parts[2]
+    const level = parts[3]?.toLowerCase()
+    if (!targetId || (level !== 'full' && level !== 'limited')) {
+      await adapter.sendMessage(chatId, 'Usage: /authorize level <chat_id> full|limited')
+      return
+    }
+    if (targetId === chatId || isPrimaryChat(targetId)) {
+      await adapter.sendMessage(chatId, 'The primary chat always has full access.')
+      return
+    }
+    // Nothing to raise, so its conversation stays. Lowering again still runs: that is how a failed step is retried.
+    if (level === 'full' && getAuthorizedChatLevel(targetId) === 'full') {
+      await adapter.sendMessage(chatId, `Chat ${targetId} already has full access.`)
+      return
+    }
+    const changed = setAuthorizedChatLevel(targetId, level)
+    const stopped = changed && level === 'limited' ? takeBackAccess(targetId) : ''
+    // Raised: a fresh conversation, since a limited one may be kept where full access cannot resume it.
+    if (changed && level === 'full') clearChatSessions(targetId)
+    await adapter.sendMessage(chatId, changed
+      ? `Chat ${targetId} now has ${level === 'full' ? 'full access' : 'limited access'}.${stopped}`
+      : `Chat ${targetId} is not authorized. Add it first with /authorize add ${targetId}.`)
     return
   }
 
@@ -1863,12 +1994,29 @@ async function handleAuthorizeCommand(adapter: PlatformAdapter, chatId: string, 
       await adapter.sendMessage(chatId, 'Usage: /authorize remove <chat_id>')
       return
     }
+    if (isPrimaryChat(targetId)) {
+      await adapter.sendMessage(chatId, 'The primary chat always has full access.')
+      return
+    }
     const removed = removeAuthorizedChat(targetId)
-    await adapter.sendMessage(chatId, removed ? `Chat ${targetId} deauthorized.` : `Chat ${targetId} was not authorized.`)
+    let paused = 0
+    // Also when it was already gone, so asking again finishes what failed.
+    const stopped = takeBackAccess(targetId)
+    // Its scheduled tasks would go on posting there.
+    let pauseFailed = false
+    try {
+      for (const t of getAllTasks()) if (t.chat_id === targetId && t.status === 'active' && pauseTask(t.id)) paused++
+    } catch (err) {
+      pauseFailed = true
+      logger.error({ err, chatId: targetId }, 'could not pause the tasks of a removed chat')
+    }
+    const tasks = (paused ? ` Paused its ${paused} scheduled task${paused === 1 ? '' : 's'}.` : '')
+      + (pauseFailed ? ' Some of its scheduled tasks could not be paused: do this again, or pause them with /schedule pause <id>.' : '')
+    await adapter.sendMessage(chatId, removed ? `Chat ${targetId} deauthorized.${tasks}${stopped}` : `Chat ${targetId} was not authorized.${tasks}${stopped}`)
     return
   }
 
-  await adapter.sendMessage(chatId, 'Usage: /authorize [add|remove|list]')
+  await adapter.sendMessage(chatId, 'Usage: /authorize [add|remove|list|level]')
 }
 
 /**
@@ -2182,7 +2330,7 @@ async function routeText(adapter: PlatformAdapter, msg: IncomingMessage, opts: {
   // (or Edit) is the problem description. A web message that waited in the
   // queue skips both, as it skips /secret above: it was sent before the
   // draft or the question, so it is not the answer (card #250).
-  if (!opts.fromQueue) {
+  if (!opts.fromQueue && !isLimitedChat(chatId)) {
     if (pendingSupport.has(chatId) && /^(send|edit|discard)$/i.test(trimmed)) {
       if (await resolveSupportAction(adapter, chatId, trimmed)) return true
     }
@@ -2208,6 +2356,12 @@ async function routeText(adapter: PlatformAdapter, msg: IncomingMessage, opts: {
   // without it a handled command is indistinguishable from a dropped one.
   if (trimmed.startsWith('/')) {
     logger.info({ chatId, command: cmd }, 'Handling command')
+  }
+  // A limited chat (card #293) gets only the commands in LIMITED_CHAT_COMMANDS.
+  if (isLimitedChat(chatId) && trimmed.startsWith('/') && !LIMITED_CHAT_COMMANDS.has(cmd)) {
+    logger.info({ chatId, command: cmd }, 'Refused a command in a limited chat')
+    await adapter.sendMessage(chatId, 'This chat has limited access and cannot do that. Only the owner can, from their own chat.')
+    return true
   }
   if (cmd === '/start') {
     await adapter.sendMessage(chatId, 'AI Assistant is running. Send me anything and I\'ll process it with Claude Code.')

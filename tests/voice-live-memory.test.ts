@@ -16,6 +16,7 @@ const { mockRunAgent, mockBuildContext } = vi.hoisted(() => ({
   mockRunAgent: vi.fn(),
   mockBuildContext: vi.fn(async (_chat: string, _msg: string) => ''),
 }))
+vi.mock('../src/chat-access.js', () => ({ isLimitedChat: () => false }))
 vi.mock('../src/agent.js', () => ({ runAgent: mockRunAgent }))
 vi.mock('../src/skills/index.js', () => ({ buildSkillIndex: () => 'SKILL-INDEX' }))
 vi.mock('../src/memory/engine.js', () => ({ createDefaultEngine: () => ({ buildContext: mockBuildContext }) }))

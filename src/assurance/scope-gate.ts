@@ -30,7 +30,7 @@ import { AUDIT_DIR, PROJECT_ROOT, ROLES_FILE, STORE_DIR, TOOL_GUARD } from '../c
 import { logger } from '../logger.js'
 import { getToolGuard, parseGuardMode } from './tool-guard.js'
 import { getAuditTrail, type ToolOutcome } from './audit-trail.js'
-import { allowedServers, canonicalTool, checkRole, roleExpired, exposureFor, loadRoles, mcpServerConfigs, refusalMessage, type RoleSpec } from './roles.js'
+import { LIMITED_ROLE, allowedServers, canonicalTool, checkRole, roleExpired, exposureFor, loadRoles, mcpServerConfigs, refusalMessage, type RoleSpec } from './roles.js'
 import type { RunScope } from '../runtime/types.js'
 import { currentGrant } from './grant.js'
 import { beginEffect, commitEffect, releaseEffect } from './effect-journal.js'
@@ -112,7 +112,8 @@ export function gateToolCall(call: ToolCall): GateResult {
     return { allow: false, reason: `Refused: ${live.reason}, so this run may not do anything more. Stop here and say so in your result.` }
   }
   // The role the task has now. A role cleared mid-run means every tool, as in chat.
-  const current = live ? { ...call, scope: live.role ? { role: live.role, taskId: live.taskId ?? call.scope?.taskId } : undefined } : call
+  // A limited chat's cap (card #293) is not the task's to widen: its role stays, whatever the task row says now.
+  const current = live && call.scope?.role !== LIMITED_ROLE.id ? { ...call, scope: live.role ? { role: live.role, taskId: live.taskId ?? call.scope?.taskId } : undefined } : call
   const decided = decide(current)
   const { result, outcome, note } = decided.result.allow ? holdEffects(current) ?? decided : decided
   trail?.record(call, outcome, note)

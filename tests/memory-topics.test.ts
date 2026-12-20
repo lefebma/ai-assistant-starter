@@ -258,7 +258,7 @@ describe('Codex review fixes', () => {
   it('every delivery path hides markers', () => {
     const src = (f: string) => readFileSync(f, 'utf8')
     expect(src('src/web/chat-routes.ts')).toContain('const acc = hidePartialMarkers(raw)')
-    expect(src('src/bot.ts')).toContain('const partial = hidePartialMarkers(pendingPreviewText).trim()')
+    expect(src('src/bot.ts')).toContain('const partial = hidePartialMarkers(isPrimaryChat(chatId) ? pendingPreviewText : shownPreview).trim()')
     expect(src('src/bot.ts')).toContain('if (!response && remembers.length) {')
     expect(src('src/scheduler.ts')).toContain('withNote(verdict.note, hideRememberMarkers(result))')
     expect(src('src/cockpit/run.ts').match(/hideRememberMarkers\(/g)?.length).toBe(2)

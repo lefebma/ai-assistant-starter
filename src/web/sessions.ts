@@ -122,6 +122,8 @@ export function onAllWebSessionsRevoked(fn: (chatId: string) => void): void {
 }
 
 export function revokeAllWebSessions(chatId: string): number {
+  // An unused sign-in link would otherwise open a new session after this.
+  getDb().prepare('DELETE FROM web_link_tokens WHERE chat_id = ?').run(chatId)
   const n = getDb().prepare('DELETE FROM web_sessions WHERE chat_id = ?').run(chatId).changes
   for (const fn of revokeListeners) {
     try {
