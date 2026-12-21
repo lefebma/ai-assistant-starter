@@ -90,6 +90,15 @@ describe('saveVoiceCall', () => {
     expect(body).toContain('**Assistant:** Two meetings before noon.')
   })
 
+  it('notes the paused (standby) seconds in the transcript, and nothing when there were none (ADO #207)', async () => {
+    const f = fakes()
+    await saveVoiceCall(call([t('user', 'What is on my calendar tomorrow morning')], { billedSeconds: 900, pausedSeconds: 300 }), f.deps)
+    expect(f.writes[0]!.content).toContain('- Paused seconds: 300')
+    const g = fakes()
+    await saveVoiceCall(call([t('user', 'What is on my calendar tomorrow morning')], { pausedSeconds: 0 }), g.deps)
+    expect(g.writes[0]!.content).not.toContain('Paused seconds')
+  })
+
   it('pairs user runs with the replies that follow, skipping short asks and leading assistant turns', async () => {
     const f = fakes()
     await saveVoiceCall(call([

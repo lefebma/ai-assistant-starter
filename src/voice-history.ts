@@ -45,6 +45,8 @@ export interface CallSummary {
   startedAt: number
   /** Call length in seconds, or null when the transcript does not say. */
   seconds: number | null
+  /** Part of `seconds` spent paused in standby; 0 when the transcript does not say. */
+  pausedSeconds: number
   lookups: number
 }
 
@@ -97,6 +99,7 @@ export function parseTranscript(id: string, raw: string, mtimeMs: number, timeZo
 
   const started = Date.parse(meta('Started') ?? '')
   const exact = Number(meta('Seconds'))
+  const paused = Number(meta('Paused seconds'))
   const duration = meta('Duration') ?? ''
   const billed = duration.match(/\((\d+)s billed\)/)
   const approx = duration.match(/~(\d+) min/)
@@ -106,6 +109,7 @@ export function parseTranscript(id: string, raw: string, mtimeMs: number, timeZo
     heading,
     startedAt: Number.isFinite(started) ? started : stampToMs(id, timeZone, mtimeMs),
     seconds: exact > 0 ? exact : billed ? Number(billed[1]) : approx ? Number(approx[1]) * 60 : null,
+    pausedSeconds: paused > 0 ? paused : 0,
     lookups: Number(lines.map((l) => l.match(/^- (\d+) backend lookups?$/i)?.[1]).find(Boolean) ?? 0) || 0,
     turns,
   }

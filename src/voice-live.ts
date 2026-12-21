@@ -37,6 +37,12 @@ import { logger } from './logger.js'
 import { pruneVoiceTranscripts, transcriptDirFor } from './voice-history.js'
 
 const LIVE_MODEL = 'gpt-live-1.2'
+/**
+ * Standby (WebRTC only, ADO #207): after this many quiet seconds the session pauses and
+ * bills $0.02/min instead of $0.05/min, and wakes when someone speaks. 60 is the API
+ * maximum, so a slow lookup is not cut off.
+ */
+const STANDBY_IDLE_S = 60
 const LIVE_API = 'https://api.openai.com/v1/live/sessions'
 const RESULT_CHUNK_CHARS = 1500 // appends cap at 500 tokens each
 const MAX_CONCURRENT_SESSIONS = 2
@@ -390,6 +396,8 @@ export interface VoiceCallRecord {
   turns: Turn[]
   delegations: number
   billedSeconds?: number
+  /** Part of billedSeconds spent paused in standby (billed at the lower rate). */
+  pausedSeconds?: number
 }
 
 export interface VoiceCallDeps {
@@ -440,6 +448,7 @@ export async function saveVoiceCall(call: VoiceCallRecord, deps: VoiceCallDeps =
     `- Started: ${call.startedAt.toISOString()}`,
     `- Seconds: ${call.billedSeconds ?? Math.max(1, Math.round((call.endedAt.getTime() - call.startedAt.getTime()) / 1000))}`,
     `- Duration: ~${minutes} min${call.billedSeconds ? ` (${call.billedSeconds}s billed)` : ''}`,
+    ...(call.pausedSeconds && call.pausedSeconds > 0 ? [`- Paused seconds: ${call.pausedSeconds}`] : []),
     `- ${lookups[0].toUpperCase()}${lookups.slice(1)}`,
     `- Session: ${call.sessionId}`,
     '',
@@ -617,6 +626,8 @@ export interface EndedCall {
   endedAt: Date
   turns: Turn[]
   billedSeconds?: number
+  /** Part of billedSeconds the session spent paused in standby. */
+  pausedSeconds?: number
 }
 
 /** Extras a caller can give a call. The live voice page passes none. */
@@ -693,6 +704,8 @@ async function createSession(
     body: JSON.stringify({
       session: {
         model: LIVE_MODEL,
+        wake_policy: { type: 'speech' },
+        idle_timeout_s: STANDBY_IDLE_S,
         instructions: [buildLiveInstructions(who, personalityExcerpt(), recent, options.chatContext ?? ''), options.project].filter(Boolean).join('\n\n'),
         audio: { output: { voice: chosenVoice } },
         delegation: { type: 'client' },
@@ -779,16 +792,16 @@ function attachSideband(
   const startedAt = new Date()
   let persisted = false
   // Once, on session.closed or on a sideband that dropped before getting there.
-  const persist = (billedSeconds?: number) => {
+  const persist = (billedSeconds?: number, pausedSeconds?: number) => {
     if (persisted) return
     persisted = true
     const endedAt = new Date()
     try {
-      onEnded?.({ sessionId, startedAt, endedAt, turns: bridge.turns(), billedSeconds })
+      onEnded?.({ sessionId, startedAt, endedAt, turns: bridge.turns(), billedSeconds, pausedSeconds })
     } catch (err) {
       logger.error({ err, sessionId }, 'live call end hook failed')
     }
-    saveVoiceCall({ sessionId, chatId, memoryScope, startedAt, endedAt, turns: bridge.turns(), delegations: bridge.metrics().length, billedSeconds })
+    saveVoiceCall({ sessionId, chatId, memoryScope, startedAt, endedAt, turns: bridge.turns(), delegations: bridge.metrics().length, billedSeconds, pausedSeconds })
       .then((path) => {
         if (path) logger.info({ sessionId, path }, 'live call saved to memory')
         pruneVoiceTranscripts()
@@ -800,12 +813,12 @@ function attachSideband(
   let sawClosed = false
   let confirmTimer: ReturnType<typeof setTimeout> | undefined
   // The call is over on the box: file it, stop the timers, free the slot.
-  const finish = (billedSeconds?: number) => {
+  const finish = (billedSeconds?: number, pausedSeconds?: number) => {
     if (over) return
     over = true
     tracked.over = true
     bridge.end()
-    persist(billedSeconds)
+    persist(billedSeconds, pausedSeconds)
     clearTimeout(maxTimer)
     clearTimeout(connectTimer)
     clearTimeout(confirmTimer)
@@ -864,10 +877,15 @@ function attachSideband(
     }
     if (event.type.endsWith('audio.delta')) return
     void bridge.onEvent(event)
+    // Standby (ADO #207): logged so a real call shows the pause happening.
+    if (event.type === 'session.paused' || event.type === 'session.resumed') logger.info({ sessionId }, `live ${event.type}`)
     if (event.type === 'session.closed') {
       sawClosed = true
       logger.info({ sessionId, usage: event.usage, delegations: bridge.metrics() }, 'live session closed')
-      finish(typeof event.usage?.seconds === 'number' ? event.usage.seconds : undefined)
+      finish(
+        typeof event.usage?.seconds === 'number' ? event.usage.seconds : undefined,
+        typeof event.usage?.paused_seconds === 'number' ? event.usage.paused_seconds : undefined,
+      )
       ws.close()
     }
   })
