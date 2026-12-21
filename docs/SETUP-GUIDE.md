@@ -757,7 +757,9 @@ https://platform.openai.com/api-keys.
 
 **Cost.** Billed per use to your OpenAI account. Voice notes and spoken replies
 cost cents. Live conversation is about $0.05 per minute of talking, billed per
-second, plus whatever the thinking costs on your normal setup. At most two live
+second, plus whatever the thinking costs on your normal setup. After a minute
+in which nobody speaks, the call pauses and costs about $0.02 per minute until
+someone talks again. At most two live
 calls run at once, each capped at 45 minutes. A call also ends when you close
 the page, or after five minutes in which nobody speaks and nothing is being
 looked up, so a phone left in a pocket does not keep billing.

@@ -76,6 +76,26 @@ describe('buildUsage windows', () => {
   })
 })
 
+describe('buildUsage with standby (ADO #207)', () => {
+  it('prices paused seconds at the standby rate and the rest at the active rate', () => {
+    const u = buildUsage(
+      [{ id: 'p', startedAt: NOW - 60_000, seconds: 900, pausedSeconds: 300 }],
+      { now: NOW, timeZone: TZ, usdPerMinute: 0.05, standbyUsdPerMinute: 0.02 },
+    )
+    // 600 s x $0.05/min + 300 s x $0.02/min = $0.50 + $0.10
+    expect(u.today.costUsd).toBeCloseTo(0.6, 6)
+    expect(u.recent[0]!.costUsd).toBeCloseTo(0.6, 6)
+    expect(u.today.seconds).toBe(900)
+  })
+
+  it('prices everything at the active rate when no standby rate is given or nothing was paused', () => {
+    const calls = [{ id: 'p', startedAt: NOW - 60_000, seconds: 900, pausedSeconds: 300 }]
+    expect(buildUsage(calls, { now: NOW, timeZone: TZ, usdPerMinute: 0.05 }).today.costUsd).toBeCloseTo(0.75, 6)
+    const none = [{ id: 'q', startedAt: NOW - 60_000, seconds: 120 }]
+    expect(buildUsage(none, { now: NOW, timeZone: TZ, usdPerMinute: 0.05, standbyUsdPerMinute: 0.02 }).today.costUsd).toBeCloseTo(0.1, 6)
+  })
+})
+
 describe('buildUsage with a bad timezone', () => {
   it('falls back to UTC instead of throwing', () => {
     expect(() => buildUsage([], { now: NOW, timeZone: 'Not/AZone', usdPerMinute: 0.05 })).not.toThrow()

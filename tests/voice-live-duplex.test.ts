@@ -210,6 +210,13 @@ describe('call history (#193)', () => {
     expect(listVoiceCalls('chat-a', { root: dir })).toEqual([])
   })
 
+  it('reads the paused seconds from a transcript, 0 when absent (ADO #207)', () => {
+    const raw = ['# Voice call, Mon Oct 5, 9:30 p.m.', '', '- Started: 2026-10-06T01:30:00.000Z', '- Seconds: 900', '- Paused seconds: 300', '', '**User:** Hello there'].join('\n')
+    expect(parseTranscript('2026-10-05-21-30-abc123', raw, 0, 'America/Toronto').pausedSeconds).toBe(300)
+    const old = ['# Voice call', '', '- Started: 2026-10-06T01:30:00.000Z', '- Seconds: 900', '', '**User:** Hello there'].join('\n')
+    expect(parseTranscript('2026-10-05-21-30-abc123', old, 0, 'America/Toronto').pausedSeconds).toBe(0)
+  })
+
   it('reads transcripts saved before 1.32 (no Started or Seconds line) from the filename and duration', () => {
     const raw = ['# Voice call, Mon, Oct 5, 9:30 p.m.', '', '- Duration: ~3 min', '- 2 backend lookups', '- Session: sess_x', '', '**User:** What is the weather in Toronto?', '', '**Assistant:** Cloudy, 12 degrees.', ''].join('\n')
     const call = parseTranscript('2026-10-05-21-30-abc123', raw, 0, 'America/Toronto')

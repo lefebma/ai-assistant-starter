@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.109.0 - 2026-12-21
+
+- **Changed: a quiet live call now costs less.** When nobody has spoken for a minute, a live conversation (the voice page or voice chat in the web app) pauses and is billed at about $0.02 a minute instead of $0.05. It wakes up as soon as someone talks, so you do not need to do anything. A slow lookup is not cut off by the pause. Settings > Voice usage prices the paused time at the lower rate for calls made from now on; earlier calls are counted as before. The time limits on a call are unchanged.
+
 ## 1.108.1 - 2026-12-21
 
 - **Changed: live conversation now uses GPT-Live-1.2.** The voice page's live conversation and voice chat in the web app move from OpenAI's GPT-Live-1 to GPT-Live-1.2, released on December 18. It is OpenAI's current live voice model. The price is the same, about $0.05 per minute of conversation, billed per second to your OpenAI key. Nothing to set up.

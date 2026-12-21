@@ -14,6 +14,8 @@
  * would need a place in the root helper's allowlist.
  */
 export const VOICE_USD_PER_MINUTE = 0.05
+/** USD per minute while a call is paused in standby (same model page, ADO #207). */
+export const VOICE_STANDBY_USD_PER_MINUTE = 0.02
 export const RECENT_LIMIT = 20
 
 export interface UsageCall {
@@ -22,6 +24,8 @@ export interface UsageCall {
   startedAt: number
   /** Billed length, or null when the transcript does not say. */
   seconds: number | null
+  /** Part of `seconds` paused in standby, priced at the standby rate when one is given. */
+  pausedSeconds?: number
 }
 
 export interface UsageTotal {
@@ -62,10 +66,17 @@ function dayKey(ms: number, timeZone: string): string {
   return `${get('year')}-${get('month')}-${get('day')}`
 }
 
-export function buildUsage(calls: UsageCall[], opts: { now: number; timeZone: string; usdPerMinute: number }): UsageMeter {
+export function buildUsage(
+  calls: UsageCall[],
+  opts: { now: number; timeZone: string; usdPerMinute: number; standbyUsdPerMinute?: number },
+): UsageMeter {
   const { now, timeZone, usdPerMinute } = opts
-  const cost = (seconds: number | null): number | null =>
-    usdPerMinute > 0 && seconds !== null ? money((seconds / 60) * usdPerMinute) : null
+  const standby = opts.standbyUsdPerMinute
+  const cost = (seconds: number | null, pausedSeconds = 0): number | null => {
+    if (!(usdPerMinute > 0) || seconds === null) return null
+    const paused = standby !== undefined && standby >= 0 && pausedSeconds > 0 ? Math.min(pausedSeconds, seconds) : 0
+    return money(((seconds - paused) / 60) * usdPerMinute + (paused / 60) * (standby ?? 0))
+  }
 
   const today = dayKey(now, timeZone)
   const [y, m, d] = today.split('-').map(Number) as [number, number, number]
@@ -75,20 +86,20 @@ export function buildUsage(calls: UsageCall[], opts: { now: number; timeZone: st
 
   const zero = (): UsageTotal => ({ calls: 0, seconds: 0, costUsd: usdPerMinute > 0 ? 0 : null })
   const out = { today: zero(), last7Days: zero(), month: zero() }
-  const add = (t: UsageTotal, seconds: number | null) => {
+  const add = (t: UsageTotal, c: UsageCall) => {
     t.calls++
-    t.seconds += seconds ?? 0
-    if (t.costUsd !== null) t.costUsd = money(t.costUsd + (cost(seconds) ?? 0))
+    t.seconds += c.seconds ?? 0
+    if (t.costUsd !== null) t.costUsd = money(t.costUsd + (cost(c.seconds, c.pausedSeconds) ?? 0))
   }
   for (const c of calls) {
     const k = dayKey(c.startedAt, timeZone)
-    if (k === today) add(out.today, c.seconds)
-    if (week.has(k)) add(out.last7Days, c.seconds)
-    if (k.startsWith(monthPrefix)) add(out.month, c.seconds)
+    if (k === today) add(out.today, c)
+    if (week.has(k)) add(out.last7Days, c)
+    if (k.startsWith(monthPrefix)) add(out.month, c)
   }
   const recent = [...calls]
     .sort((a, b) => b.startedAt - a.startedAt)
     .slice(0, RECENT_LIMIT)
-    .map((c) => ({ id: c.id, startedAt: c.startedAt, seconds: c.seconds, costUsd: cost(c.seconds) }))
+    .map((c) => ({ id: c.id, startedAt: c.startedAt, seconds: c.seconds, costUsd: cost(c.seconds, c.pausedSeconds) }))
   return { id: 'voice', label: 'Voice calls', ...out, recent }
 }
