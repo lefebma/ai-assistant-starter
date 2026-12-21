@@ -142,10 +142,10 @@ the web app's sign-in is enough.
   in that chat is told what was said on the call. Longer answers (a list, a
   draft) that the assistant puts in the chat during the call appear in place.
   The call is also saved under Calls on the live voice page.
-- **Cost.** Calls are billed by the second to the box's OpenAI account (about
-  $0.05 a minute, plus the thinking, and about $0.02 a minute while a quiet
-  call is paused after a minute of silence; Settings > Voice usage counts the
-  paused time at that rate). A call ends when you press End, open
+- **Cost.** Calls are billed by the second to the box's OpenAI account, about
+  $0.05 a minute plus the thinking. After a minute of silence a call pauses and
+  costs about $0.02 a minute until someone speaks; Settings > Voice usage
+  counts the paused time at that rate. A call ends when you press End, open
   another chat, delete the chat, close or reload the page, type `/cancel`,
   sign out, or after five minutes in which nobody speaks. Each call is capped
   at 45 minutes, and at most two can run on a box at once. If the box loses

@@ -2,7 +2,7 @@
 
 ## 1.109.0 - 2026-12-21
 
-- **Changed: a quiet live call now costs less.** When nobody has spoken for a minute, a live conversation (the voice page or voice chat in the web app) pauses and is billed at about $0.02 a minute instead of $0.05. It wakes up as soon as someone talks, so you do not need to do anything. A slow lookup is not cut off by the pause. Settings > Voice usage prices the paused time at the lower rate for calls made from now on; earlier calls are counted as before. The time limits on a call are unchanged.
+- **Changed: a quiet live call now costs less.** When nobody has spoken for a minute, a live conversation (the voice page or voice chat in the web app) pauses and is billed at about $0.02 a minute instead of $0.05. It wakes up as soon as someone talks, so you do not need to do anything. While the assistant is looking something up for up to a minute, the call does not pause. Settings > Voice usage prices the paused time at the lower rate for calls made from now on; earlier calls are counted as before. The time limits on a call are unchanged.
 
 ## 1.108.1 - 2026-12-21
 
