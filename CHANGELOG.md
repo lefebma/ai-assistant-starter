@@ -2,7 +2,7 @@
 
 ## 1.108.1 - 2026-12-21
 
-- **Changed: live conversation now uses GPT-Live-1.2.** The voice page's live conversation and voice chat in the web app move from OpenAI's GPT-Live-1 to GPT-Live-1.2, released on December 18. It is OpenAI's current live voice model and the one ChatGPT now uses. The price is the same, about $0.05 per minute of conversation, billed per second to your OpenAI key. Nothing to set up.
+- **Changed: live conversation now uses GPT-Live-1.2.** The voice page's live conversation and voice chat in the web app move from OpenAI's GPT-Live-1 to GPT-Live-1.2, released on December 18. It is OpenAI's current live voice model. The price is the same, about $0.05 per minute of conversation, billed per second to your OpenAI key. Nothing to set up.
 
 ## 1.108.0 - 2026-12-19
 

@@ -753,7 +753,7 @@ https://platform.openai.com/api-keys.
 | Voice notes | Send a voice message in chat; it is transcribed (Whisper) and answered | Not transcribed |
 | Spoken replies | `/voice` turns on replies read aloud (OpenAI text-to-speech, `TTS_VOICE`) | macOS `say` where available |
 | Voice page | `/voice ui` gets you a link to a browser page: tap to speak, hear the answer | Transcription and speech unavailable |
-| Live conversation | `/voice/live`, linked from the voice page: a real back-and-forth where you can interrupt, and it keeps talking while it looks things up (GPT-Live 1.2, `LIVE_VOICE`) | Off |
+| Live conversation | `/voice/live`, linked from the voice page: a real back-and-forth where you can interrupt, and it keeps talking while it looks things up (GPT-Live-1.2, `LIVE_VOICE`) | Off |
 
 **Cost.** Billed per use to your OpenAI account. Voice notes and spoken replies
 cost cents. Live conversation is about $0.05 per minute of talking, billed per
