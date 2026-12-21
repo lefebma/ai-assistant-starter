@@ -88,6 +88,11 @@ describe('buildUsage with standby (ADO #207)', () => {
     expect(u.today.seconds).toBe(900)
   })
 
+  it('never counts more paused time than the call lasted', () => {
+    const u = buildUsage([{ id: 'p', startedAt: NOW - 60_000, seconds: 120, pausedSeconds: 500 }], { now: NOW, timeZone: TZ, usdPerMinute: 0.05, standbyUsdPerMinute: 0.02 })
+    expect(u.today.costUsd).toBeCloseTo(0.04, 6) // all 120 s at $0.02/min
+  })
+
   it('prices everything at the active rate when no standby rate is given or nothing was paused', () => {
     const calls = [{ id: 'p', startedAt: NOW - 60_000, seconds: 900, pausedSeconds: 300 }]
     expect(buildUsage(calls, { now: NOW, timeZone: TZ, usdPerMinute: 0.05 }).today.costUsd).toBeCloseTo(0.75, 6)

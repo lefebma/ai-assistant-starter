@@ -877,6 +877,8 @@ function attachSideband(
     }
     if (event.type.endsWith('audio.delta')) return
     void bridge.onEvent(event)
+    // Standby (ADO #207): logged so a real call shows the pause happening.
+    if (event.type === 'session.paused' || event.type === 'session.resumed') logger.info({ sessionId }, `live ${event.type}`)
     if (event.type === 'session.closed') {
       sawClosed = true
       logger.info({ sessionId, usage: event.usage, delegations: bridge.metrics() }, 'live session closed')
