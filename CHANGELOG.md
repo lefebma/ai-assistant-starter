@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.108.1 - 2026-12-21
+
+- **Changed: live conversation now uses GPT-Live-1.2.** The voice page's live conversation and voice chat in the web app move from OpenAI's GPT-Live-1 to GPT-Live-1.2, released on December 18. It is OpenAI's current live voice model and the one ChatGPT now uses. The price is the same, about $0.05 per minute of conversation, billed per second to your OpenAI key. Nothing to set up.
+
 ## 1.108.0 - 2026-12-19
 
 - **New: chats you authorize now start with limited access.** Until now, every chat or group added with `/authorize add` could do everything you can: read files, run commands and use your accounts. A newly authorized chat can now talk and search the web, and nothing else: no files, commands, mail, calendar, connections, web app, or files sent to it. It sees only its own memories. Its scheduled tasks have the same limits.

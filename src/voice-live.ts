@@ -1,13 +1,13 @@
 /**
- * Live voice: OpenAI GPT-Live-1 owns the audio, the assistant owns the thinking.
+ * Live voice: OpenAI GPT-Live (gpt-live-1.2) owns the audio, the assistant owns the thinking.
  *
- *   browser mic/speaker <-> WebRTC <-> GPT-Live-1
+ *   browser mic/speaker <-> WebRTC <-> GPT-Live
  *                                        ^ sideband WebSocket (this module)
  *                                        | session.delegation.created
  *                                        v
  *                                    runAgent (the assistant, with its skills)
  *
- * GPT-Live-1 listens while it talks, handles interruptions and small talk, and
+ * GPT-Live listens while it talks, handles interruptions and small talk, and
  * decides when something needs real work. It then "delegates": this module
  * gets an event, runs the assistant, and hands the result back to be spoken.
  * The browser only ever gets audio and captions. Session creation, the
@@ -36,7 +36,7 @@ import { isLimitedChat } from './chat-access.js'
 import { logger } from './logger.js'
 import { pruneVoiceTranscripts, transcriptDirFor } from './voice-history.js'
 
-const LIVE_MODEL = 'gpt-live-1'
+const LIVE_MODEL = 'gpt-live-1.2'
 const LIVE_API = 'https://api.openai.com/v1/live/sessions'
 const RESULT_CHUNK_CHARS = 1500 // appends cap at 500 tokens each
 const MAX_CONCURRENT_SESSIONS = 2
