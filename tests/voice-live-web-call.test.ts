@@ -143,6 +143,11 @@ describe('createLiveSession for a web call', () => {
     expect(ended).toHaveLength(1)
   })
 
+  it('every call runs gpt-live-1.2', async () => {
+    await live.createLiveSession('v=0 offer', undefined, '4242')
+    expect(requests[0]!.body.session.model).toBe('gpt-live-1.2')
+  })
+
   it('a call from the voice page (no options) is unchanged', async () => {
     await live.createLiveSession('v=0 offer', undefined, '4242')
     expect(requests[0]!.body.session.instructions).not.toContain('started from a chat in the web app')

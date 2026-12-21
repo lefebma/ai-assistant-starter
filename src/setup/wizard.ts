@@ -286,7 +286,7 @@ async function askEngine(p: Prompter, hooks?: WizardHooks): Promise<EngineAnswer
 /**
  * Voice runs on OpenAI no matter which company does the thinking: voice notes
  * are transcribed by Whisper, spoken replies come from OpenAI text-to-speech,
- * and live conversation on the voice page is GPT-Live-1. A Claude install was
+ * and live conversation on the voice page is GPT-Live. A Claude install was
  * never asked for that key, so voice quietly did nothing (or fell back to macOS
  * `say`) and nobody was told why. Ask once, in terms of what it turns on and
  * what it costs. An OpenAI key already given for the model is reused.
