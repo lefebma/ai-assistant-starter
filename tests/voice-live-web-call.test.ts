@@ -143,9 +143,22 @@ describe('createLiveSession for a web call', () => {
     expect(ended).toHaveLength(1)
   })
 
-  it('every call runs gpt-live-1.2', async () => {
+  it('every call runs gpt-live-1.2 with standby on (pause after 60 s quiet, wake on speech; ADO #207)', async () => {
     await live.createLiveSession('v=0 offer', undefined, '4242')
-    expect(requests[0]!.body.session.model).toBe('gpt-live-1.2')
+    const session = requests[0]!.body.session
+    expect(session.model).toBe('gpt-live-1.2')
+    expect(session.wake_policy).toEqual({ type: 'speech' })
+    expect(session.idle_timeout_s).toBe(60)
+  })
+
+  it('hands the paused seconds from session.closed to the end of the call (ADO #207)', async () => {
+    const ended: import('../src/voice-live.js').EndedCall[] = []
+    await live.createLiveSession('v=0 offer', undefined, '4242', undefined, { onEnded: (c) => ended.push(c) })
+    const ws = FakeSocket.all[0]!
+    ws.emit('open', {})
+    ws.event({ type: 'session.closed', usage: { active_seconds: 600, paused_seconds: 300, seconds: 900 } })
+    expect(ended[0]!.billedSeconds).toBe(900)
+    expect(ended[0]!.pausedSeconds).toBe(300)
   })
 
   it('a call from the voice page (no options) is unchanged', async () => {
