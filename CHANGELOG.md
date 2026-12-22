@@ -2,7 +2,7 @@
 
 ## 1.108.2 - 2026-12-22
 
-- **Fixed: on an iPhone, the buttons for the side panels were hidden under the status bar.** In the Havn iOS app and in the web app saved to the home screen, the top of the chat (the menu button, the files button and the chat title) sat behind the clock and the Dynamic Island, so the side panels could not be opened. The chat and both panels now start below the status bar and stay clear of the home indicator. Nothing changes on a computer or in a normal browser tab.
+- **Fixed: on an iPhone, the buttons for the side panels were hidden under the status bar.** In the Havn iOS app and in the web app saved to the home screen, the top of the chat (the menu button, the files button and the chat title) sat behind the clock and the Dynamic Island, so the side panels could not be opened. The chat, both panels, the file viewer and Settings now start below the status bar and stay clear of the home indicator. Nothing changes on a computer or in a normal browser tab.
 
 ## 1.108.1 - 2026-12-21
 

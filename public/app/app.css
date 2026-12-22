@@ -928,7 +928,7 @@ code { font-family: var(--mono); font-size: 0.9em; }
 #settings .settings-body > section > .settings-row-head { min-height: 32px; margin-bottom: 16px; padding-right: 40px; }
 #settings .settings-body > section > .settings-row-head h3 { font: 600 20px/1.25 var(--sans); letter-spacing: 0; text-transform: none; color: var(--ink); }
 @media (max-width: 640px) {
-  #settings { height: calc(100vh - 32px); }
+  #settings { height: calc(100vh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
   #settings[open] { flex-direction: column; }
   .settings-shell { flex-direction: column; }
   .settings-side { width: auto; padding: 14px 12px 8px; border-right: 0; border-bottom: 1px solid var(--line); overflow: visible; }
@@ -993,6 +993,8 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .panel { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
 .panel-left { padding-left: env(safe-area-inset-left); }
 .panel-right { padding-right: env(safe-area-inset-right); }
+/* The file viewer covers .centre's padding box (inset: 0), so it needs its own inset. */
+.preview { padding-top: env(safe-area-inset-top); }
 
 .scrim { position: fixed; inset: 0; background: rgba(12, 18, 21, 0.4); z-index: 20; animation: fade 0.2s ease-out both; }
 @keyframes fade { from { opacity: 0; } }
