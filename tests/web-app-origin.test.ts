@@ -139,7 +139,8 @@ describe('app requests', () => {
   })
   it('refuse a malformed Authorization header', async () => {
     const t = appToken(PRIMARY)
-    for (const auth of [`Basic ${t}`, `Bearer`, `Bearer  `, t]) {
+    expect((await call('GET', '/api/web/me', { Origin: APP, Authorization: `bearer ${t}` })).status).toBe(200)
+    for (const auth of [`Basic ${t}`, `Bearer`, `Bearer  `, t, `Bearer ${t} extra`]) {
       const r = await call('GET', '/api/web/me', { Origin: APP, Authorization: auth })
       expect(r.status, auth).toBe(401)
     }
@@ -222,6 +223,15 @@ describe('revoking locks the app out', () => {
     await call('POST', '/api/web/sessions/revoke', { Cookie: other, 'Content-Type': 'application/json' }, JSON.stringify({ others: true }))
     expect((await call('GET', '/api/web/me', fromApp(t))).status).toBe(401)
   })
+  it('when the chat is lowered to limited', async () => {
+    db.addAuthorizedChat('881', 'x', PRIMARY)
+    db.setAuthorizedChatLevel('881', 'full')
+    const t = appToken('881')
+    expect((await call('GET', '/api/web/me', fromApp(t))).status).toBe(200)
+    db.setAuthorizedChatLevel('881', 'limited')
+    expect((await call('GET', '/api/web/me', fromApp(t))).status).toBe(401)
+    expect(sessions.listWebSessions('881')).toHaveLength(0)
+  })
   it('when the chat is no longer authorized', async () => {
     db.addAuthorizedChat('880', 'x', PRIMARY)
     db.setAuthorizedChatLevel('880', 'full')
@@ -286,7 +296,12 @@ describe('hello', () => {
   it('answers without credentials with the API levels and the box version only', async () => {
     const r = await call('GET', '/api/web/hello')
     expect(r.status).toBe(200)
-    expect(JSON.parse(r.body)).toEqual({ webApi: 1, minWebApi: 1, version: updater.getCurrentVersion() })
+    expect(JSON.parse(r.body)).toEqual({ webApi: 1, minWebApi: 1, version: updater.getBootVersion() })
+  })
+  it('still refuses a foreign origin', async () => {
+    const r = await call('GET', '/api/web/hello', { Origin: 'https://evil.example' })
+    expect(r.status).toBe(403)
+    expectNoCors(r)
   })
   it('carries CORS for the app', async () => {
     const r = await call('GET', '/api/web/hello', { Origin: APP, 'Sec-Fetch-Site': 'cross-site' })

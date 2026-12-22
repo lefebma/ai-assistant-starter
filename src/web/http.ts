@@ -21,7 +21,7 @@ import { assistantName } from '../shortcut-setup.js'
 import { dictationDeps } from './dictation.js'
 import { voiceChatAvailable } from './voice-chat.js'
 import { LIVE_VOICES } from '../voice-live.js'
-import { getCurrentVersion } from '../updater.js'
+import { getBootVersion } from '../updater.js'
 import {
   SESSION_TTL_MS,
   exchangeWebLink,
@@ -117,7 +117,8 @@ function applyAppCors(res: ServerResponse): void {
 function bearerToken(req: IncomingMessage): string {
   const h = req.headers.authorization
   if (typeof h !== 'string') return ''
-  const m = /^Bearer ([A-Za-z0-9_-]{1,128})$/.exec(h)
+  // The scheme is case-insensitive (RFC 7235); the token is not.
+  const m = /^Bearer ([A-Za-z0-9_-]{1,128})$/i.exec(h)
   return m ? m[1]! : ''
 }
 
@@ -490,13 +491,9 @@ registerWebRoutes([
     pattern: /^\/api\/web\/hello$/,
     auth: false,
     handler(ctx) {
-      let version = ''
-      try {
-        version = getCurrentVersion()
-      } catch {
-        // an unreadable VERSION file still answers the levels
-      }
-      sendJson(ctx.res, 200, { webApi: WEB_API, minWebApi: MIN_WEB_API, version })
+      // The version this process runs, not the VERSION file: between an update
+      // landing and the restart the file is already newer than the code serving.
+      sendJson(ctx.res, 200, { webApi: WEB_API, minWebApi: MIN_WEB_API, version: getBootVersion() })
     },
   },
   {
