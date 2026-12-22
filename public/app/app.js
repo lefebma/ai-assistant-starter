@@ -154,11 +154,17 @@ function showSignedOut(message) {
   closePreview()
   if ($('settings').open) $('settings').close()
   note($('signin-note'), message)
+  // Inside the Havn iOS app the /app link opens in Safari, so the app offers its own paste screen (ADO #212).
+  show($('signin-app-connect'), Boolean(window.__havnApp))
   show($('signin'))
   document.title = 'Sign in'
 }
 
 api.setSignedOutHandler(() => showSignedOut(''))
+
+$('signin-app-connect').addEventListener('click', () => {
+  location.href = 'capacitor://localhost/?connect=1'
+})
 
 async function boot() {
   const hash = location.hash || ''

@@ -207,6 +207,12 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .signin-lead code { background: var(--code-bg); padding: 2px 6px; border-radius: 5px; color: var(--ink); }
 .signin-note { margin: 0 0 14px; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--warn-soft); color: var(--warn); font-size: 14px; }
 .signin-small { margin: 0; color: var(--ink-faint); font-size: 13px; }
+/* Only inside the Havn iOS app (ADO #212): back to the app's connect screen. */
+.signin-app-btn {
+  display: block; width: 100%; margin-top: 18px; padding: 12px; border: 0; border-radius: var(--radius-sm);
+  background: var(--accent); color: var(--accent-ink); font: inherit; font-weight: 600;
+}
+.signin-app-btn[hidden] { display: none; }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 
 /* ---------- shell ---------- */
