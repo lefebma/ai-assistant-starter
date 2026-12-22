@@ -18,6 +18,13 @@ export const LINK_TTL_MS = 15 * 60_000
 export const SESSION_TTL_MS = 30 * 24 * 3600_000
 const SLIDE_AFTER_MS = 3600_000
 
+/** A browser holds its session in a cookie; the Havn iOS app sends it as a bearer token (ADO #217). */
+export type WebSessionKind = 'browser' | 'app'
+
+function asKind(v: unknown): WebSessionKind {
+  return v === 'app' ? 'app' : 'browser'
+}
+
 function hash(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex')
 }
@@ -44,7 +51,8 @@ export function mintWebLink(chatId: string, now: number = Date.now()): { token: 
 export function exchangeWebLink(
   token: string,
   label: string,
-  now: number = Date.now()
+  now: number = Date.now(),
+  kind: WebSessionKind = 'browser'
 ): { sessionId: string; chatId: string; expiresAt: number } | null {
   if (!token) return null
   const d = getDb()
@@ -61,8 +69,8 @@ export function exchangeWebLink(
   const sessionId = newSecret()
   const expiresAt = now + SESSION_TTL_MS
   d.prepare(
-    'INSERT INTO web_sessions (id_hash, chat_id, label, created_at, expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)'
-  ).run(hash(sessionId), row.chat_id, label.slice(0, 120), now, expiresAt, now)
+    'INSERT INTO web_sessions (id_hash, chat_id, label, created_at, expires_at, last_seen_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).run(hash(sessionId), row.chat_id, label.slice(0, 120), now, expiresAt, now, kind)
   return { sessionId, chatId: row.chat_id, expiresAt }
 }
 
@@ -75,12 +83,12 @@ export function exchangeWebLink(
 export function resolveWebSession(
   sessionId: string,
   now: number = Date.now()
-): { chatId: string; idHash: string; slid: boolean; expiresAt: number } | null {
+): { chatId: string; idHash: string; slid: boolean; expiresAt: number; kind: WebSessionKind } | null {
   if (!sessionId) return null
   const d = getDb()
   const idHash = hash(sessionId)
-  const row = d.prepare('SELECT chat_id, expires_at, last_seen_at FROM web_sessions WHERE id_hash = ?').get(idHash) as
-    | { chat_id: string; expires_at: number; last_seen_at: number }
+  const row = d.prepare('SELECT chat_id, expires_at, last_seen_at, kind FROM web_sessions WHERE id_hash = ?').get(idHash) as
+    | { chat_id: string; expires_at: number; last_seen_at: number; kind: string }
     | undefined
   if (!row) return null
   if (row.expires_at <= now) {
@@ -90,20 +98,26 @@ export function resolveWebSession(
   if (now - row.last_seen_at > SLIDE_AFTER_MS) {
     const expiresAt = now + SESSION_TTL_MS
     d.prepare('UPDATE web_sessions SET expires_at = ?, last_seen_at = ? WHERE id_hash = ?').run(expiresAt, now, idHash)
-    return { chatId: row.chat_id, idHash, slid: true, expiresAt }
+    return { chatId: row.chat_id, idHash, slid: true, expiresAt, kind: asKind(row.kind) }
   }
-  return { chatId: row.chat_id, idHash, slid: false, expiresAt: row.expires_at }
+  return { chatId: row.chat_id, idHash, slid: false, expiresAt: row.expires_at, kind: asKind(row.kind) }
 }
 
 export function listWebSessions(
   chatId: string
-): { idHash: string; label: string; createdAt: number; lastSeenAt: number }[] {
+): { idHash: string; label: string; createdAt: number; lastSeenAt: number; kind: WebSessionKind }[] {
   const rows = getDb()
     .prepare(
-      'SELECT id_hash, label, created_at, last_seen_at FROM web_sessions WHERE chat_id = ? ORDER BY last_seen_at DESC'
+      'SELECT id_hash, label, created_at, last_seen_at, kind FROM web_sessions WHERE chat_id = ? ORDER BY last_seen_at DESC'
     )
-    .all(chatId) as { id_hash: string; label: string; created_at: number; last_seen_at: number }[]
-  return rows.map((r) => ({ idHash: r.id_hash, label: r.label, createdAt: r.created_at, lastSeenAt: r.last_seen_at }))
+    .all(chatId) as { id_hash: string; label: string; created_at: number; last_seen_at: number; kind: string }[]
+  return rows.map((r) => ({
+    idHash: r.id_hash,
+    label: r.label,
+    createdAt: r.created_at,
+    lastSeenAt: r.last_seen_at,
+    kind: asKind(r.kind),
+  }))
 }
 
 export function revokeWebSession(chatId: string, idHash: string): boolean {

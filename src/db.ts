@@ -231,6 +231,10 @@ export function initDatabase(): void {
     )
   `)
   d.exec('CREATE INDEX IF NOT EXISTS idx_web_sessions_chat ON web_sessions(chat_id)')
+  // Which kind of client holds the session (ADO #217): a browser's cookie or
+  // the Havn iOS app's bearer token. Rows from before the column are browsers.
+  const webSessionCols = (d.prepare('PRAGMA table_info(web_sessions)').all() as { name: string }[]).map((c) => c.name)
+  if (!webSessionCols.includes('kind')) d.exec("ALTER TABLE web_sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'browser'")
   d.exec(`
     CREATE TABLE IF NOT EXISTS web_conversations (
       id TEXT PRIMARY KEY,
