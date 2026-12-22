@@ -986,6 +986,14 @@ code { font-family: var(--mono); font-size: 0.9em; }
 
 /* ---------- narrow screens: side panels become drawers ---------- */
 
+/* Safe areas: with viewport-fit=cover the page runs under the iPhone status bar and
+   Dynamic Island in the Havn iOS app (Capacitor, contentInset never) and in a
+   home-screen web app. env() is 0 everywhere else, so desktop is unchanged. */
+.centre { padding-top: env(safe-area-inset-top); }
+.panel { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+.panel-left { padding-left: env(safe-area-inset-left); }
+.panel-right { padding-right: env(safe-area-inset-right); }
+
 .scrim { position: fixed; inset: 0; background: rgba(12, 18, 21, 0.4); z-index: 20; animation: fade 0.2s ease-out both; }
 @keyframes fade { from { opacity: 0; } }
 

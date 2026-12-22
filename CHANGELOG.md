@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.108.2 - 2026-12-22
+
+- **Fixed: on an iPhone, the buttons for the side panels were hidden under the status bar.** In the Havn iOS app and in the web app saved to the home screen, the top of the chat (the menu button, the files button and the chat title) sat behind the clock and the Dynamic Island, so the side panels could not be opened. The chat and both panels now start below the status bar and stay clear of the home indicator. Nothing changes on a computer or in a normal browser tab.
+
 ## 1.108.1 - 2026-12-21
 
 - **Changed: live conversation now uses GPT-Live-1.2.** The voice page's live conversation and voice chat in the web app move from OpenAI's GPT-Live-1 to GPT-Live-1.2, released on December 18. It is OpenAI's current live voice model. The price is the same, about $0.05 per minute of conversation, billed per second to your OpenAI key. Nothing to set up.
