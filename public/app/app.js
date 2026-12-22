@@ -3967,7 +3967,8 @@ $('export-download').addEventListener('click', async () => {
   $('export-status').classList.remove('warn')
   try {
     const { blob, filename } = await api.getFile('/api/web/export')
-    const url = URL.createObjectURL(blob)
+    // Saved as plain bytes, never as the type the box sent (the page may be the iPhone app's, ADO #217).
+    const url = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }))
     const a = document.createElement('a')
     a.href = url
     a.download = exportFilename(filename)

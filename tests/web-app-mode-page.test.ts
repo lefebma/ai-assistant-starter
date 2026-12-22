@@ -100,6 +100,19 @@ describe('apiFetch', () => {
     expect(init.headers).toEqual({ Accept: 'application/json', Authorization: 'Bearer ' + TOKEN })
   })
 
+  it('in the app: a redirect is a failure, never followed (an edge page must not look like a sign-out)', async () => {
+    inApp()
+    const fetchMock = stubFetch()
+    await api.apiFetch('/api/web/me')
+    expect((fetchMock.mock.calls[0] as unknown as Call)[1].redirect).toBe('error')
+  })
+
+  it('in a browser: redirects behave as they always did', async () => {
+    const fetchMock = stubFetch()
+    await api.apiFetch('/api/web/me')
+    expect((fetchMock.mock.calls[0] as unknown as Call)[1].redirect).toBeUndefined()
+  })
+
   it.each(['https://evil.example/api/web/me', '//evil.example/api/web/me', '/app/index.html', 'api/web/me', ''])(
     'never sends the token anywhere but the box API (%s)',
     (path) => {
@@ -227,5 +240,8 @@ describe('the page in app mode (app.js)', () => {
     // Downloads are saved as plain bytes, never opened as what the box said they were.
     const save = js.slice(js.indexOf('async function saveFromBox('), js.indexOf('async function saveFromBox(') + 500)
     expect(save).toContain("type: 'application/octet-stream'")
+    // Settings > Export too: the zip is saved as plain bytes, never as the type the box sent.
+    const exp = js.slice(js.indexOf("api.getFile('/api/web/export')"), js.indexOf("api.getFile('/api/web/export')") + 400)
+    expect(exp).toContain("new Blob([blob], { type: 'application/octet-stream' })")
   })
 })

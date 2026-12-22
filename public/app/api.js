@@ -50,6 +50,9 @@ export function apiFetch(path, init = {}) {
     ...init,
     mode: 'cors',
     credentials: 'omit',
+    // Something in front of the box (a captive portal, an edge login) must read as
+    // "cannot reach", never as the box's own answer: a 401 there would sign the app out.
+    redirect: 'error',
     headers: { ...(init.headers || {}), Authorization: 'Bearer ' + app.token },
   })
 }
