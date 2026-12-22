@@ -9,9 +9,9 @@ workers_dev = true
 # Requests a box may send to Google per UTC month until you set its own quota.
 DEFAULT_MONTHLY_REQUESTS = "1000"
 # Starting per-box daily limits; shared daily caps remain 100/200/100.
-BOX_GEOCODING_DAILY_LIMIT = "25"
-BOX_ROUTES_DAILY_LIMIT = "50"
-BOX_PLACES_DAILY_LIMIT = "25"
+BOX_GEOCODING_DAILY_LIMIT = "30"
+BOX_ROUTES_DAILY_LIMIT = "60"
+BOX_PLACES_DAILY_LIMIT = "30"
 
 [[durable_objects.bindings]]
 name = "MAPS"
