@@ -63,6 +63,15 @@ browser-free.
   shows them as not connected), proactive messages, update check, voice calls,
   dictation (needs a microphone and HTTPS), project import.
 - **The tunnel and HTTPS.** Cookies are exercised over plain http on loopback.
+- **The iPhone app (ADO #217), `app-mode.smoke.ts`.** Chromium cannot load the
+  app's `capacitor://localhost` page, so the bundle is served from a stand-in
+  site (`http://app.test`, straight from `public/app/`) and every request to the
+  box is passed on with the app's `Origin`. The box's CORS answer is checked,
+  then pointed at the stand-in site so Chromium accepts it. Playwright answers
+  CORS preflights for routed requests itself, so the box's preflight answer is
+  covered by `tests/web-app-origin.test.ts` instead, and in WKWebView on the
+  simulator. The native side (`window.__havnApp`, the `havn` message handler) is
+  a stand-in too.
 - **Real data volume.** Fixtures are three files and a project.
 
 ## Known gap the suite surfaced

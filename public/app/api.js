@@ -1,4 +1,6 @@
-// Thin client for /api/web/*. Same origin, cookie auth, JSON bodies.
+// Thin client for /api/web/*. JSON bodies. In a browser: same origin, cookie
+// auth. Inside the Havn iPhone app (ADO #217) the page comes from the app
+// bundle and calls the box across origins with a bearer token instead.
 
 export class ApiError extends Error {
   constructor(status, code, body) {
@@ -10,6 +12,60 @@ export class ApiError extends Error {
 }
 
 let signedOutHandler = () => {}
+
+/**
+ * App mode: the iPhone app sets window.__havnApp = { box, token } before the
+ * page runs. Without a token (a browser, or an older app build that shows the
+ * box's own page) this is null and every call stays same-origin. The box must
+ * be https, or http on this device's loopback (a box on the developer's Mac).
+ */
+export function appMode() {
+  const a = typeof window === 'undefined' ? null : window.__havnApp
+  if (!a || typeof a.token !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(a.token) || typeof a.box !== 'string') return null
+  let url
+  try {
+    url = new URL(a.box)
+  } catch {
+    return null
+  }
+  const loopback = url.hostname === 'localhost' || url.hostname === '127.0.0.1'
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) return null
+  return { box: url.origin, token: a.token }
+}
+
+export function isAppMode() {
+  return appMode() !== null
+}
+
+/**
+ * Every call to the box goes through here. `path` is the box's own path
+ * (/api/web/...); in app mode it gets the box's address and the token, and
+ * cookies are left out. The token never goes anywhere but the box.
+ */
+export function apiFetch(path, init = {}) {
+  if (typeof path !== 'string' || !path.startsWith('/api/web/')) throw new TypeError('not a box API path')
+  const app = appMode()
+  if (!app) return fetch(path, { credentials: 'same-origin', ...init })
+  return fetch(app.box + path, {
+    ...init,
+    mode: 'cors',
+    credentials: 'omit',
+    // Something in front of the box (a captive portal, an edge login) must read as
+    // "cannot reach", never as the box's own answer: a 401 there would sign the app out.
+    redirect: 'error',
+    headers: { ...(init.headers || {}), Authorization: 'Bearer ' + app.token },
+  })
+}
+
+/** Tell the iPhone app something (app mode only); a no-op in a browser. */
+export function tellApp(action) {
+  if (!isAppMode()) return
+  try {
+    window.webkit.messageHandlers.havn.postMessage({ action })
+  } catch {
+    // not inside the app after all
+  }
+}
 
 /** Called once by the app: what to do when any call comes back 401. */
 export function setSignedOutHandler(fn) {
@@ -36,21 +92,20 @@ async function check(res) {
 }
 
 export async function get(path) {
-  const res = await check(await fetch(path, { credentials: 'same-origin', headers: { Accept: 'application/json' } }))
+  const res = await check(await apiFetch(path, { headers: { Accept: 'application/json' } }))
   return readBody(res)
 }
 
 /** GET a file as a Blob, with the filename the server suggested (card #287). */
 export async function getFile(path) {
-  const res = await check(await fetch(path, { credentials: 'same-origin' }))
+  const res = await check(await apiFetch(path))
   return { blob: await res.blob(), filename: res.headers.get('content-disposition') || '' }
 }
 
 export async function post(path, body = {}) {
   const res = await check(
-    await fetch(path, {
+    await apiFetch(path, {
       method: 'POST',
-      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(body),
     })
@@ -61,9 +116,8 @@ export async function post(path, body = {}) {
 /** Upload one File to workspace/uploads. Resolves to the stored relative path. */
 export async function upload(file) {
   const res = await check(
-    await fetch('/api/web/files/upload?name=' + encodeURIComponent(file.name), {
+    await apiFetch('/api/web/files/upload?name=' + encodeURIComponent(file.name), {
       method: 'POST',
-      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/octet-stream', 'X-Havn-Web': '1' },
       body: file,
     })
@@ -78,9 +132,8 @@ export async function upload(file) {
  */
 export async function sendFile(path, file) {
   const res = await check(
-    await fetch(path, {
+    await apiFetch(path, {
       method: 'POST',
-      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/octet-stream', 'X-Havn-Web': '1', Accept: 'application/json' },
       body: file,
     })
@@ -94,9 +147,8 @@ export async function sendFile(path, file) {
  */
 export async function transcribe(blob) {
   const res = await check(
-    await fetch('/api/web/dictation', {
+    await apiFetch('/api/web/dictation', {
       method: 'POST',
-      credentials: 'same-origin',
       headers: { 'Content-Type': blob.type || 'audio/webm', 'X-Havn-Web': '1', Accept: 'application/json' },
       body: blob,
     })
@@ -118,9 +170,8 @@ export async function startVoiceCall(conversationId, sdp, voice) {
  * chat. `keepalive` lets the request outlive the page (it is closing).
  */
 export async function endVoiceCall(sessionId, { wait = false, keepalive = false } = {}) {
-  const res = await fetch('/api/web/voice/end', {
+  const res = await apiFetch('/api/web/voice/end', {
     method: 'POST',
-    credentials: 'same-origin',
     keepalive,
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ sessionId, wait }),
@@ -135,7 +186,10 @@ export async function voiceCallStatus(sessionId) {
   return get('/api/web/voice/calls/' + encodeURIComponent(sessionId))
 }
 
-/** Exchange a one-time link token for a session cookie. Never triggers the signed-out handler. */
+/**
+ * Exchange a one-time link token for a session cookie. Never triggers the
+ * signed-out handler. Browser only: the iPhone app exchanges its link natively.
+ */
 export async function exchange(token) {
   const res = await fetch('/api/web/session', {
     method: 'POST',
@@ -268,9 +322,8 @@ function turnEvent(handlers, name, payload) {
  */
 export async function streamChat(conversationId, text, handlers, extra = {}) {
   const res = await check(
-    await fetch('/api/web/conversations/' + encodeURIComponent(conversationId) + '/chat', {
+    await apiFetch('/api/web/conversations/' + encodeURIComponent(conversationId) + '/chat', {
       method: 'POST',
-      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
       // extra: { attachments: [upload paths], pastes: [text] } (card #249), clientId (card #250)
       body: JSON.stringify({ text, ...extra }),
@@ -294,8 +347,7 @@ export async function follow(conversationId, handlers, signal) {
   let res
   try {
     res = await check(
-      await fetch('/api/web/conversations/' + encodeURIComponent(conversationId) + '/stream', {
-        credentials: 'same-origin',
+      await apiFetch('/api/web/conversations/' + encodeURIComponent(conversationId) + '/stream', {
         headers: { Accept: 'text/event-stream' },
         signal,
       })
