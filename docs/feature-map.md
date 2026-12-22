@@ -83,7 +83,7 @@ Opened from **Settings** in the side panel. Sections, top to bottom:
 - **Appearance:** light, dark or follow the system.
 - **Connections:** what is connected (AI provider, messaging, mail and calendar, voice), with **Check now**.
 - **Proactive messages:** when the assistant may message you first (lead time, quiet hours, travel origin). Shown when enabled.
-- **Signed-in devices:** each browser signed in, with **Sign out other devices** and **Sign out** (this browser).
+- **Signed-in devices:** each browser signed in, plus the Havn iPhone app as "Havn app (iPhone)" once it is signed in, with **Sign out other devices** and **Sign out** (this browser).
 - Version line at the bottom.
 
 ## Slash commands

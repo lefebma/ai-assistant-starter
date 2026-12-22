@@ -83,6 +83,35 @@ describe('web sessions', () => {
   })
 })
 
+describe('session kinds (ADO #217)', () => {
+  it('default kind is browser', () => {
+    const { token } = s.mintWebLink('k1', 10)
+    const { sessionId } = s.exchangeWebLink(token, 'Safari', 10)!
+    expect(s.resolveWebSession(sessionId, 11)?.kind).toBe('browser')
+    expect(s.listWebSessions('k1')[0]?.kind).toBe('browser')
+  })
+  it('exchange stores kind app when asked', () => {
+    const { token } = s.mintWebLink('k2', 10)
+    const { sessionId } = s.exchangeWebLink(token, 'Havn app (iPhone)', 10, 'app')!
+    expect(s.resolveWebSession(sessionId, 11)?.kind).toBe('app')
+    const listed = s.listWebSessions('k2')
+    expect(listed).toHaveLength(1)
+    expect(listed[0]).toMatchObject({ kind: 'app', label: 'Havn app (iPhone)' })
+  })
+  it('migration adds kind to an old web_sessions table', () => {
+    const d = db.getDb()
+    d.exec('DELETE FROM web_sessions')
+    d.exec('ALTER TABLE web_sessions DROP COLUMN kind')
+    d.prepare(
+      'INSERT INTO web_sessions (id_hash, chat_id, label, created_at, expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run('a'.repeat(64), 'old', 'Chrome', 1, 9e15, 1)
+    db.initDatabase()
+    const cols = d.prepare('PRAGMA table_info(web_sessions)').all() as { name: string; dflt_value: string | null }[]
+    expect(cols.find((c) => c.name === 'kind')?.dflt_value).toBe("'browser'")
+    expect(s.listWebSessions('old')[0]?.kind).toBe('browser')
+  })
+})
+
 describe('cookies and urls', () => {
   it('builds exact cookie strings', () => {
     expect(s.webSessionCookie('abc', true, 5000)).toBe('havn_web=abc; Path=/; HttpOnly; SameSite=Strict; Max-Age=5; Secure')
