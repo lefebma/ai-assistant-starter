@@ -928,7 +928,7 @@ code { font-family: var(--mono); font-size: 0.9em; }
 #settings .settings-body > section > .settings-row-head { min-height: 32px; margin-bottom: 16px; padding-right: 40px; }
 #settings .settings-body > section > .settings-row-head h3 { font: 600 20px/1.25 var(--sans); letter-spacing: 0; text-transform: none; color: var(--ink); }
 @media (max-width: 640px) {
-  #settings { height: calc(100vh - 32px); }
+  #settings { height: calc(100vh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
   #settings[open] { flex-direction: column; }
   .settings-shell { flex-direction: column; }
   .settings-side { width: auto; padding: 14px 12px 8px; border-right: 0; border-bottom: 1px solid var(--line); overflow: visible; }
@@ -985,6 +985,16 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .muted { color: var(--ink-faint); font-size: 14px; padding: 6px 0; }
 
 /* ---------- narrow screens: side panels become drawers ---------- */
+
+/* Safe areas: with viewport-fit=cover the page runs under the iPhone status bar and
+   Dynamic Island in the Havn iOS app (Capacitor, contentInset never) and in a
+   home-screen web app. env() is 0 everywhere else, so desktop is unchanged. */
+.centre { padding-top: env(safe-area-inset-top); }
+.panel { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+.panel-left { padding-left: env(safe-area-inset-left); }
+.panel-right { padding-right: env(safe-area-inset-right); }
+/* The file viewer covers .centre's padding box (inset: 0), so it needs its own inset. */
+.preview { padding-top: env(safe-area-inset-top); }
 
 .scrim { position: fixed; inset: 0; background: rgba(12, 18, 21, 0.4); z-index: 20; animation: fade 0.2s ease-out both; }
 @keyframes fade { from { opacity: 0; } }
