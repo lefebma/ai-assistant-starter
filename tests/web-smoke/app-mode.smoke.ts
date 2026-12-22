@@ -1,0 +1,268 @@
+/**
+ * The web app inside the Havn iPhone app (ADO #217), in a real Chromium against
+ * the real web layer.
+ *
+ * In the app the page comes from the app bundle (capacitor://localhost) and the
+ * box is another site. Chromium cannot load a capacitor:// page, so the bundle
+ * is served here from a stand-in site, http://app.test, straight from
+ * public/app on disk. Every request the page makes to the box is passed on
+ * with the app's Origin, capacitor://localhost, so the box answers exactly as
+ * it answers the app; the box's CORS answer is checked and then pointed at the
+ * stand-in site so Chromium accepts it. Nothing else is changed. The native
+ * side (window.__havnApp and the havn message handler) is a stand-in too.
+ *
+ * Playwright answers the CORS preflight for routed requests itself, so the
+ * box's own preflight answer is proven in tests/web-app-origin.test.ts, and
+ * in WKWebView on the simulator in the app half.
+ */
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { dirname, extname, join, normalize, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { prepareEnv, startSmokeServer, expectLoc, type SmokeServer } from './harness.js'
+
+vi.mock('../../src/config.js', async (orig) => ({
+  ...(await orig<typeof import('../../src/config.js')>()),
+  PRIMARY_CHAT_ID: '4242',
+}))
+
+const ARTIFACTS = process.env['SMOKE_ARTIFACTS']
+if (ARTIFACTS) mkdirSync(ARTIFACTS, { recursive: true })
+
+const APP_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'public', 'app')
+const PAGE_SITE = 'http://app.test'
+const APP_ORIGIN = 'capacitor://localhost'
+const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' }
+
+let srv: SmokeServer
+let browser: Browser
+const store = prepareEnv()
+
+beforeAll(async () => {
+  srv = await startSmokeServer(store)
+  browser = await chromium.launch()
+})
+afterAll(async () => {
+  await browser?.close()
+  await srv?.close()
+})
+
+async function shot(page: Page, name: string): Promise<void> {
+  if (!ARTIFACTS) return
+  await page.waitForTimeout(350)
+  await page.screenshot({ path: join(ARTIFACTS, 'app-mode-' + name + '.png'), fullPage: false })
+}
+
+let nextClient = 100
+
+/** Trade a fresh one-time link for an app token, the way the app's native code does. */
+async function appToken(): Promise<string> {
+  const link = srv.signInLink()
+  const token = decodeURIComponent(link.split('#token=')[1]!)
+  const res = await fetch(srv.base + '/api/web/session', {
+    method: 'POST',
+    headers: { Origin: APP_ORIGIN, 'Content-Type': 'application/json', 'X-Forwarded-For': '10.40.0.' + nextClient++ },
+    body: JSON.stringify({ token }),
+  })
+  const body = (await res.json()) as { token?: string }
+  if (!body.token) throw new Error('no app token: ' + JSON.stringify(body))
+  return body.token
+}
+
+interface Seen {
+  method: string
+  path: string
+  status: number
+  auth: string
+  cookie: string
+  allowOrigin: string
+}
+
+interface AppPage {
+  ctx: BrowserContext
+  page: Page
+  seen: Seen[]
+  /** What the page told the app through its message handler. */
+  told(): Promise<unknown[]>
+  close(): Promise<void>
+}
+
+async function openApp(token: string, opts: { box?: string } = {}): Promise<AppPage> {
+  const box = opts.box ?? srv.base
+  const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 } })
+  const seen: Seen[] = []
+  const client = '10.40.1.' + nextClient++
+
+  // The app bundle: files from public/app, nothing from the box.
+  await ctx.route(PAGE_SITE + '/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    const rel = normalize(path.replace(/^\/app\/?/, '') || 'index.html')
+    if (rel.startsWith('..')) return route.fulfill({ status: 404 })
+    try {
+      const body = readFileSync(join(APP_DIR, rel))
+      await route.fulfill({ status: 200, body, headers: { 'content-type': TYPES[extname(rel)] ?? 'application/octet-stream' } })
+    } catch {
+      await route.fulfill({ status: 404 })
+    }
+  })
+
+  // The box: passed on as the app sends it.
+  await ctx.route(srv.base + '/**', async (route) => {
+    const req = route.request()
+    const headers = { ...req.headers(), origin: APP_ORIGIN, 'x-forwarded-for': client }
+    const res = await route.fetch({ headers })
+    const out = res.headers()
+    seen.push({
+      method: req.method(),
+      path: new URL(req.url()).pathname,
+      status: res.status(),
+      auth: req.headers()['authorization'] ?? '',
+      cookie: req.headers()['cookie'] ?? '',
+      allowOrigin: out['access-control-allow-origin'] ?? '',
+    })
+    if (out['access-control-allow-origin'] === APP_ORIGIN) out['access-control-allow-origin'] = PAGE_SITE
+    await route.fulfill({ response: res, headers: out })
+  })
+
+  await ctx.addInitScript(
+    ({ box, token }) => {
+      const told: unknown[] = []
+      ;(window as unknown as { __told: unknown[] }).__told = told
+      ;(window as unknown as { __havnApp: unknown }).__havnApp = { version: '1.0', box, token }
+      ;(window as unknown as { webkit: unknown }).webkit = { messageHandlers: { havn: { postMessage: (m: unknown) => told.push(m) } } }
+    },
+    { box, token },
+  )
+  const page = await ctx.newPage()
+  if (process.env['SMOKE_DEBUG']) page.on('console', (m) => console.log('[console]', m.text()))
+  await page.goto(PAGE_SITE + '/app/index.html')
+  return {
+    ctx,
+    page,
+    seen,
+    told: () => page.evaluate(() => (window as unknown as { __told: unknown[] }).__told),
+    async close() {
+      await ctx.unrouteAll({ behavior: 'ignoreErrors' })
+      await ctx.close()
+    },
+  }
+}
+
+async function bearerWorks(token: string): Promise<number> {
+  const res = await fetch(srv.base + '/api/web/me', { headers: { Origin: APP_ORIGIN, Authorization: 'Bearer ' + token } })
+  return res.status
+}
+
+describe('web app inside the iPhone app (ADO #217)', () => {
+  it('opens from the bundle signed in, chats, and every box call carries the token and no cookie', async () => {
+    const token = await appToken()
+    const app = await openApp(token)
+    const { page, seen } = app
+    await page.locator('#app').waitFor({ state: 'visible', timeout: 10_000 })
+    await expectLoc(page.locator('#brand-name')).not.toHaveText('')
+    await page.locator('#input').fill('hello from the app smoke-app-chat')
+    await page.locator('#send').click()
+    await expectLoc(page.locator('#messages .msg.assistant').last()).toContainText('Stub reply for smoke-app-chat')
+    await shot(page, '01-chat')
+
+    const box = seen.filter((s) => s.path.startsWith('/api/web/'))
+    expect(box.length).toBeGreaterThan(5)
+    for (const s of box) {
+      if (s.method === 'OPTIONS') continue
+      expect(s.auth, s.method + ' ' + s.path).toBe('Bearer ' + token)
+      expect(s.cookie, s.path).toBe('')
+      expect(s.allowOrigin, s.path).toBe(APP_ORIGIN)
+    }
+    expect(box.some((s) => s.path.endsWith('/chat') && s.status === 200)).toBe(true)
+    if (process.env['SMOKE_DEBUG']) console.log('[preflights through the route]', box.filter((s) => s.method === 'OPTIONS').length)
+    // Nothing of the page came from the box.
+    expect(seen.some((s) => !s.path.startsWith('/api/web/'))).toBe(false)
+    await app.close()
+  })
+
+  it('shows pictures and PDFs from memory, never as box addresses, and text as before', async () => {
+    const app = await openApp(await appToken())
+    const { page } = app
+    await page.locator('#app').waitFor({ state: 'visible', timeout: 10_000 })
+    if ((await page.locator('#open-right').getAttribute('aria-pressed')) !== 'true') await page.locator('#open-right').click()
+    const tree = page.locator('#tree')
+    const viewer = page.locator('#preview')
+
+    await tree.getByRole('button', { name: 'hello.md' }).click()
+    await expectLoc(viewer.locator('#preview-body h1')).toContainText('Hello from the fixture')
+
+    await tree.getByRole('button', { name: 'pic.png' }).click()
+    await page.waitForFunction(() => {
+      const img = document.querySelector('#preview-body img') as HTMLImageElement | null
+      return Boolean(img && img.src.startsWith('blob:') && img.naturalWidth === 1)
+    })
+    await shot(page, '02-picture')
+
+    await tree.getByRole('button', { name: 'doc.pdf' }).click()
+    await expectLoc(viewer.locator('#preview-body iframe[src^="blob:"]')).toBeVisible()
+    expect(await page.locator('#preview-body iframe[src*="/api/web/"]').count()).toBe(0)
+    expect(await page.locator('#preview-download').getAttribute('href')).toBe('#')
+
+    // Download fetches with the token and saves the bytes under the file's name.
+    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#preview-download').click()])
+    expect(download.suggestedFilename()).toBe('doc.pdf')
+    expect(readFileSync((await download.path())!, 'utf-8')).toContain('%PDF-1.1')
+    await app.close()
+  })
+
+  it('Settings > Sign out ends the token and tells the app', async () => {
+    const token = await appToken()
+    const app = await openApp(token)
+    const { page, told } = app
+    await page.locator('#app').waitFor({ state: 'visible', timeout: 10_000 })
+    await page.locator('#open-settings').click()
+    await page.locator('#settings').getByText('Signed-in devices', { exact: true }).first().click()
+    await expectLoc(page.locator('#devices')).toContainText('Havn app (iPhone)')
+    await shot(page, '03-devices')
+    await page.locator('#dev-signout').click()
+    await page.locator('#signin').waitFor({ state: 'visible' })
+    expect(await told()).toEqual([{ action: 'signedOut' }])
+    expect(await bearerWorks(token)).toBe(401)
+    await app.close()
+  })
+
+  it('a sign-out from elsewhere locks the app out at its next call', async () => {
+    const token = await appToken()
+    const app = await openApp(token)
+    const { page, told } = app
+    await page.locator('#app').waitFor({ state: 'visible', timeout: 10_000 })
+    // Another device signs out every other device.
+    const other = await appToken()
+    const res = await fetch(srv.base + '/api/web/sessions/revoke', {
+      method: 'POST',
+      headers: { Origin: APP_ORIGIN, Authorization: 'Bearer ' + other, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ others: true }),
+    })
+    expect(res.status).toBe(200)
+    expect(await bearerWorks(token)).toBe(401)
+    // The next calls the page makes (opening Settings asks the box for several things) are refused.
+    // Pressed from the page itself: the page hides the button as the refusals land, which
+    // Playwright's pointer click reads as a click that never finished.
+    await page.evaluate(() => document.getElementById('open-settings')!.click())
+    await page.locator('#signin').waitFor({ state: 'visible' })
+    expect(await told()).toEqual([{ action: 'signedOut' }])
+    await shot(page, '04-revoked')
+    await app.close()
+  })
+
+  it('a box it cannot reach offers Try again and keeps the token', async () => {
+    const token = await appToken()
+    // A loopback port with nothing on it.
+    const app = await openApp(token, { box: 'http://127.0.0.1:9' })
+    const { page, told } = app
+    await page.locator('#signin').waitFor({ state: 'visible', timeout: 10_000 })
+    await expectLoc(page.locator('#signin-note')).toContainText('Cannot reach your assistant')
+    await expectLoc(page.locator('#signin-retry')).toBeVisible()
+    await expectLoc(page.locator('#signin-app-connect')).toBeHidden()
+    expect(await told()).toEqual([])
+    await shot(page, '05-unreachable')
+    expect(await bearerWorks(token)).toBe(200)
+    await app.close()
+  })
+})

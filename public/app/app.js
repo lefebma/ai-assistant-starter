@@ -85,6 +85,7 @@ const state = {
   viewerDrawer: false, // the Files drawer was open when the viewer opened (narrow window)
   previewGen: 0, // bumped by each preview, so a slow Drive fetch never lands on a newer one
   previewBlob: '', // the object URL a Drive image or PDF preview shows, revoked when replaced
+  previewSave: null, // { url, name } the viewer's Download saves; fetched with the token in the iPhone app
   attachments: [], // the tray: files and pasted text waiting to go with the next message
 }
 
@@ -156,11 +157,41 @@ function showSignedOut(message) {
   note($('signin-note'), message)
   // Inside the Havn iOS app the /app link opens in Safari, so the app offers its own paste screen (ADO #212).
   show($('signin-app-connect'), Boolean(window.__havnApp))
+  show($('signin-retry'), false)
   show($('signin'))
   document.title = 'Sign in'
 }
 
-api.setSignedOutHandler(() => showSignedOut(''))
+// The box said this device is signed out (or the owner signed out here). Inside
+// the iPhone app the app forgets its token and goes back to its connect screen
+// (ADO #217); the page shows the signed-out screen either way.
+let appToldSignedOut = false
+function signedOut(message) {
+  // Calls in flight all come back 401 together: the app hears it once.
+  if (!appToldSignedOut) {
+    appToldSignedOut = true
+    api.tellApp('signedOut')
+  }
+  showSignedOut(message)
+}
+
+// The box could not be reached. Inside the app the page comes from the app
+// itself, so it says so and offers to try again; the app keeps its token.
+function cannotReach() {
+  showSignedOut('Cannot reach your assistant right now.')
+  if (api.isAppMode()) {
+    show($('signin-app-connect'), false)
+    show($('signin-retry'))
+  }
+}
+
+api.setSignedOutHandler(() => signedOut(''))
+
+$('signin-retry').addEventListener('click', () => {
+  show($('signin'), false)
+  show($('boot'))
+  boot()
+})
 
 $('signin-app-connect').addEventListener('click', () => {
   location.href = 'capacitor://localhost/?connect=1'
@@ -168,7 +199,8 @@ $('signin-app-connect').addEventListener('click', () => {
 
 async function boot() {
   const hash = location.hash || ''
-  const m = hash.match(/(?:^#|&)token=([^&]+)/)
+  // The iPhone app arrives signed in: a link in the address never applies there.
+  const m = api.isAppMode() ? null : hash.match(/(?:^#|&)token=([^&]+)/)
   if (m) {
     // Clear the fragment before anything else so the token is not left in history.
     history.replaceState(null, '', location.pathname + location.search)
@@ -192,7 +224,7 @@ async function boot() {
   try {
     state.me = state.me || (await api.get('/api/web/me'))
   } catch (err) {
-    if (err.status !== 401) showSignedOut('Cannot reach your assistant right now.')
+    if (err.status !== 401) cannotReach()
     return
   }
   start()
@@ -513,7 +545,7 @@ function renderDialogFiles() {
         { class: 'pfile' + (f.uploading ? ' uploading' : '') },
         f.file || !editingProject
           ? h('span', { class: 'pfile-name', text: f.name, title: f.name })
-          : h('a', { class: 'pfile-name', text: f.name, title: 'Download ' + f.name, href: projectFilesPath(editingProject.id) + '/' + encodeURIComponent(f.name), download: f.name }),
+          : h('a', { class: 'pfile-name', text: f.name, title: 'Download ' + f.name, ...downloadLink(projectFilesPath(editingProject.id) + '/' + encodeURIComponent(f.name), f.name) }),
         h('span', { class: 'pfile-size', text: f.uploading ? 'Uploading' : formatSize(f.size) }),
         h('button', {
           type: 'button',
@@ -1284,6 +1316,56 @@ function fileUrl(messageId, index) {
   return '/api/web/messages/' + encodeURIComponent(messageId) + '/files/' + encodeURIComponent(index)
 }
 
+// ---------- files from the box inside the iPhone app (ADO #217) ----------
+// A link or picture pointing at the box carries no sign-in in the app (the page
+// is not on the box's site), so the app fetches with the token and shows or
+// saves the bytes from memory. In a browser the plain address works as before.
+
+/** Save a file from the box under `name`. */
+async function saveFromBox(path, name) {
+  try {
+    const { blob } = await api.getFile(path)
+    // Saved as plain bytes: never opened, so the page cannot be made to run it.
+    const url = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }))
+    const a = h('a', { href: url, download: name || 'file' })
+    document.body.append(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 10000)
+  } catch {
+    // a 401 already showed the signed-out screen; anything else leaves the page as it was
+  }
+}
+
+/** Link attributes for downloading `path` as `name`: the address in a browser, a fetch in the app. */
+function downloadLink(path, name) {
+  if (!api.isAppMode()) return { href: path, download: name }
+  return {
+    href: '#',
+    click: (e) => {
+      e.preventDefault()
+      saveFromBox(path, name)
+    },
+  }
+}
+
+/** Show a picture from the box in `img`, only as one of the image types previews allow. */
+async function loadBoxImage(img, path) {
+  try {
+    const res = await api.apiFetch(path)
+    if (res.status === 401) return signedOut('')
+    if (!res.ok) return
+    const type = previewBlobType('image', res.headers.get('content-type'))
+    if (!type) return
+    const url = URL.createObjectURL(new Blob([await res.blob()], { type }))
+    img.addEventListener('load', () => URL.revokeObjectURL(url), { once: true })
+    img.addEventListener('error', () => URL.revokeObjectURL(url), { once: true })
+    img.src = url
+  } catch {
+    // left blank, with its name as the alt text
+  }
+}
+
 // A button click is sent as this text, the same contract as Telegram's.
 const CLICK_PREFIX = '[button_click]: '
 
@@ -1307,11 +1389,23 @@ function messageEl(m) {
         files.append(pastedEl(f, url))
         continue
       }
+      // Inside the iPhone app a box address carries no sign-in, so pictures and
+      // downloads are fetched with the token instead (ADO #217). The tray's local copy needs neither.
+      const fromBox = !f.url && api.isAppMode()
       if (f.kind === 'photo') {
-        files.append(h('a', { class: 'file-thumb', href: url, target: '_blank', rel: 'noopener', title: 'Open full size' }, h('img', { src: url, alt: f.name, loading: 'lazy' })))
+        if (fromBox) {
+          const img = h('img', { alt: f.name })
+          loadBoxImage(img, url)
+          files.append(h('a', { class: 'file-thumb', href: '#', title: 'Open full size', click: (e) => {
+            e.preventDefault()
+            preview({ name: f.name, url, kind: 'image', download: f.name })
+          } }, img))
+        } else {
+          files.append(h('a', { class: 'file-thumb', href: url, target: '_blank', rel: 'noopener', title: 'Open full size' }, h('img', { src: url, alt: f.name, loading: 'lazy' })))
+        }
         if (m.role === 'user') continue // the owner's own picture needs no download chip
       }
-      files.append(h('a', { class: 'file-chip', href: url, download: f.name, icon: 'clip' }, h('span', { text: f.name })))
+      files.append(h('a', { class: 'file-chip', icon: 'clip', ...(fromBox ? downloadLink(url, f.name) : { href: url, download: f.name }) }, h('span', { text: f.name })))
     }
     // The owner's attachments sit above their words, as they were in the tray.
     if (m.role === 'user') el.prepend(files)
@@ -1424,7 +1518,8 @@ function pastedEl(f, url) {
     if (!box.open || loaded) return
     pre.textContent = 'Loading...'
     try {
-      const res = await fetch(url, { credentials: 'same-origin' })
+      const res = await api.apiFetch(url)
+      if (res.status === 401) return signedOut('')
       if (!res.ok) throw new Error(String(res.status))
       fill(await res.text())
     } catch {
@@ -3379,24 +3474,27 @@ function dropPreviewBlob() {
   state.previewBlob = ''
 }
 
-// A Drive image or PDF: fetched first, so a failure is explained in words, then shown from memory.
-async function driveMediaPreview(entry, gen) {
+// A Drive image or PDF (or, in the iPhone app, any picture or PDF): fetched first, so a failure is
+// explained in words, then shown from memory.
+async function mediaPreview(entry, gen) {
   const bodyEl = $('preview-body')
+  // Drive keeps its own words; a file from the box (inside the iPhone app) keeps the viewer's.
+  const unavailable = entry.openUrl ? errorText('unavailable') : 'Could not open this file.'
   try {
-    const res = await fetch(entry.url, { credentials: 'same-origin' })
-    if (res.status === 401) return showSignedOut('')
+    const res = await api.apiFetch(entry.url)
+    if (res.status === 401) return signedOut('')
     if (!res.ok) throw await httpProblem(res)
     const type = previewBlobType(entry.kind, res.headers.get('content-type'))
     const blob = await res.blob()
     if (gen !== state.previewGen) return
     dropPreviewBlob()
-    if (!type) return bodyEl.replaceChildren(h('p', { class: 'preview-note', text: errorText('unavailable') }))
+    if (!type) return bodyEl.replaceChildren(h('p', { class: 'preview-note', text: unavailable }))
     // Rebuilt with the type the page chose, so the bytes can never be read as HTML in the frame.
     state.previewBlob = URL.createObjectURL(new Blob([blob], { type }))
     if (entry.kind === 'image') {
       const img = h('img', { src: state.previewBlob, alt: entry.name })
       img.addEventListener('error', () => {
-        if (gen === state.previewGen) bodyEl.replaceChildren(h('p', { class: 'preview-note', text: errorText('unavailable') }))
+        if (gen === state.previewGen) bodyEl.replaceChildren(h('p', { class: 'preview-note', text: unavailable }))
       })
       bodyEl.replaceChildren(img)
     } else {
@@ -3449,7 +3547,8 @@ async function preview(entry, opener) {
   const btn = treeButtonFor(entry)
   if (btn) btn.classList.add('current')
   $('preview-name').textContent = entry.name
-  $('preview-download').href = url
+  state.previewSave = { url, name: entry.download || entry.name }
+  $('preview-download').href = api.isAppMode() ? '#' : url
   $('preview-download').setAttribute('download', entry.download || entry.name)
   show($('preview-download'))
   const open = $('preview-open')
@@ -3473,7 +3572,9 @@ async function preview(entry, opener) {
       : drive ? errorText('too_large') : 'This file is too large to preview. Use Download to open it.'
     return bodyEl.replaceChildren(h('p', { class: 'preview-note', text }))
   }
-  if (plan.mode === 'media') return driveMediaPreview(entry, gen)
+  // Inside the iPhone app the raw address carries no sign-in, so a picture or PDF is fetched first
+  // and shown from memory, as one of the types previews allow (never the type the box sent).
+  if (plan.mode === 'media' || (plan.mode === 'embed' && api.isAppMode())) return mediaPreview(entry, gen)
   if (plan.mode === 'embed') {
     if (entry.kind !== 'image') return bodyEl.replaceChildren(h('iframe', { src: url, title: entry.name }))
     const img = h('img', { src: url, alt: entry.name })
@@ -3487,8 +3588,8 @@ async function preview(entry, opener) {
     return bodyEl.replaceChildren(...detailLines(entry).map((t, i) => h('p', { class: i ? 'preview-note' : 'preview-detail-name', text: t })), h('p', { class: 'preview-note', text: note }))
   }
   try {
-    const res = await fetch(url, { credentials: 'same-origin' })
-    if (res.status === 401) return showSignedOut('')
+    const res = await api.apiFetch(url)
+    if (res.status === 401) return signedOut('')
     if (!res.ok) throw await httpProblem(res)
     if (!(res.headers.get('content-type') || '').startsWith('text/plain')) {
       const text = entry.openUrl ? errorText('too_large') : 'This file is too large to preview. Use Download to open it.'
@@ -3540,6 +3641,11 @@ document.addEventListener('keydown', (e) => {
   closePreview()
 })
 
+$('preview-download').addEventListener('click', (e) => {
+  if (!api.isAppMode() || !state.previewSave) return // a browser follows the link
+  e.preventDefault()
+  saveFromBox(state.previewSave.url, state.previewSave.name)
+})
 $('preview-close').addEventListener('click', closePreview)
 $('tree-refresh').addEventListener('click', loadFiles)
 
@@ -4068,7 +4174,7 @@ $('dev-signout').addEventListener('click', async () => {
     // signed out either way
   }
   state.me = null
-  showSignedOut('You are signed out.')
+  signedOut('You are signed out.')
 })
 
 // ---------- update notice ----------
@@ -4137,7 +4243,7 @@ $('tip-hide').addEventListener('click', () => answerTip('hide'))
 
 // A new link pasted into an open tab only changes the fragment.
 window.addEventListener('hashchange', () => {
-  if (/(?:^#|&)token=/.test(location.hash)) boot()
+  if (!api.isAppMode() && /(?:^#|&)token=/.test(location.hash)) boot()
 })
 
 boot()

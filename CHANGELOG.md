@@ -3,6 +3,7 @@
 ## 1.109.0 - 2026-12-22
 
 - **Groundwork for the Havn iPhone app's App Store version.** The App Store version of the app will carry its own screens instead of loading the web app from your assistant, so it needs a sign-in of its own. Your assistant can now sign the app in with a token the iPhone keeps in its Keychain, and answers the app's requests (and nobody else's) from inside the app. The app shows in Settings > Signed-in devices as "Havn app (iPhone)", and signing out there, `/app signout` in your chat, or removing the chat signs it out like any browser. The web app in a browser is unchanged. Nothing to set up: this only matters once that version of the app is available.
+- **The web app can run from inside the Havn iPhone app.** In that version of the app, the chat, projects, files and Settings come with the app, which talks to your assistant with its own sign-in. Pictures, PDFs and downloads come through that sign-in too. If the app cannot reach your assistant it says so and offers Try again, without signing you out; signing the app out (in Settings, from another device or with `/app signout`) sends it back to its connect screen. The web app in a browser works exactly as before.
 - **Signing a device out now also cuts off a reply it was already receiving.** Before, a browser signed out from another device (or with `/app signout`) was refused new requests at once, but a reply already streaming to it kept arriving until it finished. It now stops within a second.
 
 ## 1.108.3 - 2026-12-22
