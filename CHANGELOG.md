@@ -2,7 +2,7 @@
 
 ## 1.108.3 - 2026-12-22
 
-- **New: the Havn iPhone app can sign in again after you are signed out.** Inside the app, the web app's sign-in screen now has a "Paste a new sign-in link" button that goes back to the app's connect screen, where you paste the link you get by sending `/app` to your assistant. Before, a signed-out app was stuck: the link opens in Safari, not in the app. The button only appears inside the app; browsers are unchanged.
+- **For the Havn iPhone app (TestFlight): sign in again after being signed out.** Inside the app, the web app's sign-in screen now has a "Paste a new sign-in link" button that goes back to the app's connect screen, where you paste the link you get by sending `/app` to your assistant. Before, a signed-out app was stuck: the link opens in Safari, not in the app. The button only appears inside the app; browsers are unchanged.
 
 ## 1.108.2 - 2026-12-22
 
