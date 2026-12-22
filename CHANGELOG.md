@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.109.0 - 2026-12-22
+
+- **Groundwork for the Havn iPhone app's App Store version.** The App Store version of the app will carry its own screens instead of loading the web app from your assistant, so it needs a sign-in of its own. Your assistant can now sign the app in with a token the iPhone keeps in its Keychain, and answers the app's requests (and nobody else's) from inside the app. The app shows in Settings > Signed-in devices as "Havn app (iPhone)", and signing out there, `/app signout` in your chat, or removing the chat signs it out like any browser. The web app in a browser is unchanged. Nothing to set up: this only matters once that version of the app is available.
+
 ## 1.108.3 - 2026-12-22
 
 - **For the Havn iPhone app (TestFlight): sign in again after being signed out.** Inside the app, the web app's sign-in screen now has a "Paste a new sign-in link" button that goes back to the app's connect screen, where you paste the link you get by sending `/app` to your assistant. Before, a signed-out app was stuck: the link opens in Safari, not in the app. The button only appears inside the app; browsers are unchanged.
