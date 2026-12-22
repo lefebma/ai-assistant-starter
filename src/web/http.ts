@@ -21,6 +21,7 @@ import { assistantName } from '../shortcut-setup.js'
 import { dictationDeps } from './dictation.js'
 import { voiceChatAvailable } from './voice-chat.js'
 import { LIVE_VOICES } from '../voice-live.js'
+import { getCurrentVersion } from '../updater.js'
 import {
   SESSION_TTL_MS,
   exchangeWebLink,
@@ -55,6 +56,8 @@ export interface WebContext {
   sessionIdHash: string
   /** Whether the browser reached us over TLS (decides the cookie Secure flag). */
   secure: boolean
+  /** The Havn iOS app's bundled UI (ADO #217): bearer token, never a cookie. */
+  app: boolean
 }
 
 export interface WebRoute {
@@ -79,6 +82,43 @@ export function registerWebRoutes(add: WebRoute[]): () => void {
       if (i >= 0) routes.splice(i, 1)
     }
   }
+}
+
+// ---------- the Havn iOS app (ADO #217) ----------
+
+/**
+ * The origin of the web UI bundled in the Havn iOS app. Matched exactly and
+ * never reflected. It is not a credential: any Capacitor app has this origin,
+ * so what lets a request in is the bearer token only the paired app holds.
+ * Cookies play no part in app requests and CORS never allows credentials.
+ */
+export const APP_ORIGIN = 'capacitor://localhost'
+/** Shown in Settings > Signed-in devices for a session the app holds. */
+export const APP_SESSION_LABEL = 'Havn app (iPhone)'
+/** The API level this box speaks to the app, and the oldest app level it still serves. */
+export const WEB_API = 1
+export const MIN_WEB_API = 1
+
+const APP_ALLOW_METHODS = 'GET, POST, PUT, PATCH, DELETE'
+const APP_ALLOW_HEADERS = 'Authorization, Content-Type, Accept, X-Havn-Web'
+
+export function isAppRequest(req: IncomingMessage): boolean {
+  return req.headers.origin === APP_ORIGIN
+}
+
+/** Set before routing, so error answers carry it too and the app can read them. */
+function applyAppCors(res: ServerResponse): void {
+  res.setHeader('Access-Control-Allow-Origin', APP_ORIGIN)
+  res.setHeader('Vary', 'Origin')
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition')
+}
+
+/** The token from `Authorization: Bearer <token>`, or '' for anything else. */
+function bearerToken(req: IncomingMessage): string {
+  const h = req.headers.authorization
+  if (typeof h !== 'string') return ''
+  const m = /^Bearer ([A-Za-z0-9_-]{1,128})$/.exec(h)
+  return m ? m[1]! : ''
 }
 
 // ---------- rate limit (exchange route) ----------
@@ -259,6 +299,8 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
 
   const api = rawPath.startsWith('/api/web')
   applySecurityHeaders(res, { api })
+  const app = api && isAppRequest(req)
+  if (app) applyAppCors(res)
 
   try {
     if (!api) {
@@ -267,14 +309,24 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     }
 
     // Browser-origin checks apply to every API request, before routing.
-    if (!originAllowed(req)) return sendError(res, 403, 'bad_origin'), true
+    // The app's page is cross-site by nature; its requests carry no cookie.
+    if (!app && !originAllowed(req)) return sendError(res, 403, 'bad_origin'), true
     const site = req.headers['sec-fetch-site']
-    if (site === 'cross-site') return sendError(res, 403, 'bad_origin'), true
+    if (!app && site === 'cross-site') return sendError(res, 403, 'bad_origin'), true
 
     const method = (req.method ?? 'GET').toUpperCase()
     if (method === 'OPTIONS') {
-      // No CORS for the web API: a preflight gets nothing that grants access.
-      res.writeHead(405, { Allow: 'GET, POST, PUT, PATCH, DELETE' })
+      if (app) {
+        res.writeHead(204, {
+          'Access-Control-Allow-Methods': APP_ALLOW_METHODS,
+          'Access-Control-Allow-Headers': APP_ALLOW_HEADERS,
+          'Access-Control-Max-Age': '600',
+        })
+        res.end()
+        return true
+      }
+      // No CORS for browsers: a preflight gets nothing that grants access.
+      res.writeHead(405, { Allow: APP_ALLOW_METHODS })
       res.end()
       return true
     }
@@ -302,7 +354,8 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     let sessionIdHash = ''
 
     if (route.auth) {
-      const presented = webSessionFromCookies(req.headers.cookie) ?? ''
+      // The app sends a bearer token and its cookie is ignored; a browser is the reverse.
+      const presented = app ? bearerToken(req) : (webSessionFromCookies(req.headers.cookie) ?? '')
       const session = resolveWebSession(presented)
       if (!session) {
         sendError(res, 401, 'unauthorized')
@@ -324,7 +377,8 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
       // The session slid on the server: tell the browser too, or it drops the
       // cookie at the Max-Age it was first given. A handler that sets its own
       // cookie (sign out) overrides this through writeHead.
-      if (session.slid) res.setHeader('Set-Cookie', webSessionCookie(presented, secure, SESSION_TTL_MS))
+      // The app keeps its token and needs no cookie.
+      if (session.slid && !app) res.setHeader('Set-Cookie', webSessionCookie(presented, secure, SESSION_TTL_MS))
     }
 
     if (method !== 'GET' && method !== 'HEAD') {
@@ -342,7 +396,7 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
       return sendError(res, 400, 'bad_path'), true
     }
 
-    await route.handler({ req, res, url, params, chatId, sessionIdHash, secure })
+    await route.handler({ req, res, url, params, chatId, sessionIdHash, secure, app })
     return true
   } catch (err) {
     if (err instanceof BodyError) {
@@ -418,9 +472,31 @@ registerWebRoutes([
       if (!allowAttempt(clientIp(ctx.req))) return sendError(ctx.res, 429, 'too_many_attempts', { 'Retry-After': '600' })
       const b = await body(ctx)
       const token = typeof b.token === 'string' ? b.token : ''
+      if (ctx.app) {
+        // The app keeps the session in the Keychain and sends it as a bearer token.
+        const made = exchangeWebLink(token, APP_SESSION_LABEL, Date.now(), 'app')
+        if (!made) return sendError(ctx.res, 401, 'invalid_link')
+        return sendJson(ctx.res, 200, { ok: true, token: made.sessionId, expiresAt: made.expiresAt })
+      }
       const made = exchangeWebLink(token, sessionLabel(ctx.req.headers['user-agent']))
       if (!made) return sendError(ctx.res, 401, 'invalid_link')
       sendJson(ctx.res, 200, { ok: true }, { 'Set-Cookie': webSessionCookie(made.sessionId, ctx.secure, SESSION_TTL_MS) })
+    },
+  },
+  {
+    // The app's version check before it signs in (ADO #217). Open, and says
+    // nothing about the owner: only the API levels and the box version.
+    method: 'GET',
+    pattern: /^\/api\/web\/hello$/,
+    auth: false,
+    handler(ctx) {
+      let version = ''
+      try {
+        version = getCurrentVersion()
+      } catch {
+        // an unreadable VERSION file still answers the levels
+      }
+      sendJson(ctx.res, 200, { webApi: WEB_API, minWebApi: MIN_WEB_API, version })
     },
   },
   {
@@ -448,7 +524,7 @@ registerWebRoutes([
     auth: true,
     handler(ctx) {
       revokeWebSession(ctx.chatId, ctx.sessionIdHash)
-      sendJson(ctx.res, 200, { ok: true }, { 'Set-Cookie': clearWebCookie(ctx.secure) })
+      sendJson(ctx.res, 200, { ok: true }, ctx.app ? {} : { 'Set-Cookie': clearWebCookie(ctx.secure) })
     },
   },
   {
@@ -471,7 +547,8 @@ registerWebRoutes([
       }
       if (typeof b.idHash === 'string' && /^[0-9a-f]{64}$/.test(b.idHash)) {
         const ok = revokeWebSession(ctx.chatId, b.idHash)
-        const headers: Record<string, string> = b.idHash === ctx.sessionIdHash ? { 'Set-Cookie': clearWebCookie(ctx.secure) } : {}
+        const headers: Record<string, string> =
+          b.idHash === ctx.sessionIdHash && !ctx.app ? { 'Set-Cookie': clearWebCookie(ctx.secure) } : {}
         return sendJson(ctx.res, 200, { ok: true, revoked: ok ? 1 : 0 }, headers)
       }
       sendError(ctx.res, 400, 'bad_request')
