@@ -88,7 +88,7 @@ interface AppPage {
   close(): Promise<void>
 }
 
-async function openApp(token: string, opts: { box?: string } = {}): Promise<AppPage> {
+async function openApp(token: string, opts: { box?: string; failPaths?: string[] } = {}): Promise<AppPage> {
   const box = opts.box ?? srv.base
   const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 } })
   const seen: Seen[] = []
@@ -110,6 +110,8 @@ async function openApp(token: string, opts: { box?: string } = {}): Promise<AppP
   // The box: passed on as the app sends it.
   await ctx.route(srv.base + '/**', async (route) => {
     const req = route.request()
+    // A request that never reaches the box, as on a dropped connection.
+    if (opts.failPaths?.includes(new URL(req.url()).pathname)) return route.abort('failed')
     const headers = { ...req.headers(), origin: APP_ORIGIN, 'x-forwarded-for': client }
     const res = await route.fetch({ headers })
     const out = res.headers()
@@ -224,6 +226,24 @@ describe('web app inside the iPhone app (ADO #217)', () => {
     await page.locator('#signin').waitFor({ state: 'visible' })
     expect(await told()).toEqual([{ action: 'signedOut' }])
     expect(await bearerWorks(token)).toBe(401)
+    await app.close()
+  })
+
+  it('a Sign out that never reaches the box keeps the app signed in and says so', async () => {
+    const token = await appToken()
+    const app = await openApp(token, { failPaths: ['/api/web/signout'] })
+    const { page, told } = app
+    await page.locator('#app').waitFor({ state: 'visible', timeout: 10_000 })
+    await page.locator('#open-settings').click()
+    await page.locator('#settings').getByText('Signed-in devices', { exact: true }).first().click()
+    await expectLoc(page.locator('#devices')).toContainText('Havn app (iPhone)')
+    await page.locator('#dev-signout').click()
+    await expectLoc(page.locator('#dev-note')).toContainText('Could not sign out')
+    expect(await page.locator('#signin').isVisible()).toBe(false)
+    expect(await told()).toEqual([])
+    // The box never heard it, so the token still works: the app must keep it.
+    expect(await bearerWorks(token)).toBe(200)
+    await shot(page, '06-signout-failed')
     await app.close()
   })
 

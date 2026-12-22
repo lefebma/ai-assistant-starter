@@ -4171,8 +4171,15 @@ $('dev-others').addEventListener('click', async () => {
 $('dev-signout').addEventListener('click', async () => {
   try {
     await api.post('/api/web/signout')
-  } catch {
-    // signed out either way
+  } catch (err) {
+    // In the iPhone app, signing out makes the app forget its token. If the box never heard
+    // the sign-out, the session would live on there unseen: stay signed in and say so (ADO #217).
+    // A 401 means it is already signed out, and the handler has shown that.
+    if (api.isAppMode()) {
+      if (err && err.status !== 401) note($('dev-note'), 'Could not sign out. Check your connection and try again.')
+      return
+    }
+    // in a browser: signed out either way
   }
   state.me = null
   signedOut('You are signed out.')
