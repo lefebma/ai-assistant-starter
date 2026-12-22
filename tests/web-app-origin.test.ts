@@ -309,3 +309,42 @@ describe('hello', () => {
     expectAppCors(r)
   })
 })
+
+describe('open streams', () => {
+  it('stop delivering once the session is revoked (Codex review)', async () => {
+    const web = await import('../src/web/http.js')
+    const { openSse } = await import('../src/web/respond.js')
+    let next: (() => void) | null = null
+    const off = web.registerWebRoutes([
+      {
+        method: 'GET',
+        pattern: /^\/api\/web\/_probe_stream$/,
+        auth: true,
+        handler(ctx) {
+          const sse = openSse(ctx.res, { heartbeatMs: 0 })
+          sse.writeEvent('one', {})
+          next = () => sse.writeEvent('two', {})
+        },
+      },
+    ])
+    const t = appToken(PRIMARY)
+    const chunks: string[] = []
+    const ended = new Promise<void>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path: '/api/web/_probe_stream', headers: fromApp(t) }, (res) => {
+        res.on('data', (c) => chunks.push(String(c)))
+        res.on('end', resolve)
+        res.on('close', resolve)
+      })
+      req.on('error', reject)
+      req.end()
+    })
+    for (let i = 0; i < 50 && !chunks.join('').includes('event: one'); i++) await new Promise((r) => setTimeout(r, 20))
+    expect(chunks.join('')).toContain('event: one')
+    sessions.revokeAllWebSessions(PRIMARY)
+    await new Promise((r) => setTimeout(r, 1100))
+    next!()
+    await ended
+    expect(chunks.join('')).not.toContain('event: two')
+    off()
+  })
+})

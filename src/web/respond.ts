@@ -107,6 +107,9 @@ export function readJsonCapped(req: IncomingMessage, max: number = MAX_JSON_BYTE
   })
 }
 
+/** How often an open stream re-checks that its session and chat are still allowed. */
+export const SSE_GATE_CHECK_MS = 1000
+
 export interface SseStream {
   /** Write one named event. `data` is JSON-encoded. No-op after the client has gone. */
   writeEvent(name: string, data: unknown): void
@@ -151,8 +154,26 @@ export function openSse(res: ServerResponse, opts: { heartbeatMs?: number } = {}
   }
   res.on('close', markClosed)
 
+  // A session revoked while its stream is open (sign out, /app signout, the
+  // chat removed or lowered) must stop receiving: re-check the request gate
+  // before writing, at most once a second, and end the stream when it fails.
+  const req = res.req as IncomingMessage | undefined
+  let checkedAt = 0
+  const stillAllowed = (): boolean => {
+    if (!req) return true
+    const now = Date.now()
+    if (now - checkedAt < SSE_GATE_CHECK_MS) return true
+    checkedAt = now
+    return requestStillAllowed(req)
+  }
+
   const write = (chunk: string): void => {
     if (closed || res.writableEnded || res.destroyed) return
+    if (!stillAllowed()) {
+      res.end()
+      markClosed()
+      return
+    }
     try {
       res.write(chunk)
     } catch {
