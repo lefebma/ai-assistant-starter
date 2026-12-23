@@ -157,6 +157,7 @@ function showSignedOut(message) {
   note($('signin-note'), message)
   // Inside the Havn iOS app the /app link opens in Safari, so the app offers its own paste screen (ADO #212).
   show($('signin-app-connect'), Boolean(window.__havnApp))
+  show($('signin-app-signout'), false)
   show($('signin-retry'), false)
   show($('signin'))
   document.title = 'Sign in'
@@ -181,7 +182,32 @@ function signedOut(message) {
 function cannotReach() {
   showSignedOut('Cannot reach your assistant right now.')
   show($('signin-retry'))
-  if (api.isAppMode()) show($('signin-app-connect'), false)
+  if (api.isAppMode()) {
+    show($('signin-app-connect'), false)
+    show($('signin-app-signout'))
+  }
+}
+
+// Sign out inside the iPhone app (ADO #218). Asks first, then tells the box when
+// it can. Either way the app signs out: it forgets its token and everything this
+// page kept on the phone, and its connect screen says whether the box heard it.
+// A box that is down no longer keeps the phone signed in.
+let signingOut = false
+async function appSignOut() {
+  if (signingOut) return
+  const app = api.appMode()
+  const host = app ? new URL(app.box).host : 'your assistant'
+  if (!window.confirm('Sign out of ' + host + '?\n\nThis phone forgets it. Your chats and files stay on your assistant.')) return
+  // The box may take up to 10 seconds to answer: say so, and take no second tap.
+  signingOut = true
+  $('dev-signout').disabled = true
+  $('signin-app-signout').disabled = true
+  note($('dev-note'), 'Signing out...')
+  if (!$('signin').hidden) note($('signin-note'), 'Signing out...')
+  const result = await api.signOutBox()
+  state.me = null
+  showSignedOut(result === 'told' ? 'You are signed out.' : 'Signed out on this phone.')
+  api.tellApp('signOut', { told: result === 'told' })
 }
 
 api.setSignedOutHandler(() => signedOut(''))
@@ -194,6 +220,8 @@ $('signin-retry').addEventListener('click', () => {
   show($('boot'))
   boot()
 })
+
+$('signin-app-signout').addEventListener('click', appSignOut)
 
 $('signin-app-connect').addEventListener('click', () => {
   location.href = 'capacitor://localhost/?connect=1'
@@ -4223,16 +4251,11 @@ $('dev-others').addEventListener('click', async () => {
   }
 })
 $('dev-signout').addEventListener('click', async () => {
+  // Inside the iPhone app: ask first, and sign out even when the box cannot be told (ADO #218).
+  if (api.isAppMode()) return appSignOut()
   try {
     await api.post('/api/web/signout')
-  } catch (err) {
-    // In the iPhone app, signing out makes the app forget its token. If the box never heard
-    // the sign-out, the session would live on there unseen: stay signed in and say so (ADO #217).
-    // A 401 means it is already signed out, and the handler has shown that.
-    if (api.isAppMode()) {
-      if (err && err.status !== 401) note($('dev-note'), 'Could not sign out. Check your connection and try again.')
-      return
-    }
+  } catch {
     // in a browser: signed out either way
   }
   state.me = null

@@ -215,7 +215,8 @@ describe('the page in app mode (app.js)', () => {
     expect(signedOut).toContain("api.tellApp('signedOut')")
     // Once per page, however many calls come back 401 together.
     expect(signedOut).toContain('if (!appToldSignedOut)')
-    const cannotReach = js.slice(js.indexOf('function cannotReach('), js.indexOf('api.setSignedOutHandler'))
+    // Only cannotReach itself: Sign out on that screen (appSignOut, ADO #218) follows it.
+    const cannotReach = js.slice(js.indexOf('function cannotReach('), js.indexOf('// Sign out inside the iPhone app (ADO #218)'))
     expect(cannotReach).not.toContain('tellApp')
     expect(js).toContain("api.setSignedOutHandler(() => signedOut(''))")
     // Settings > Sign out, and the preview's own 401 checks.
