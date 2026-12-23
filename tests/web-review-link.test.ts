@@ -98,6 +98,7 @@ describe('review link', () => {
     const { sessionId } = s.exchangeWebLink(token, '', 1)!
     db.getDb().prepare('UPDATE web_sessions SET expires_at = ? WHERE review_until IS NOT NULL').run(31 * DAY)
     expect(s.resolveWebSession(sessionId, 2 * DAY)).toBeNull()
+    expect(s.listWebSessions('4242')).toEqual([])
   })
   it('signing out other devices from an owner session cancels the link as well', () => {
     const { token } = r.createReviewLink('4242', 30, 0)

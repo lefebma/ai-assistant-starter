@@ -114,8 +114,9 @@ export function resolveWebSession(
     | undefined
   if (!row) return null
   // Checked on its own: a version from before the column slides expires_at past it.
-  if (row.review_until !== null && (!REVIEW_LINK || row.review_until <= now)) return null
-  if (row.expires_at <= now) {
+  const ended = row.review_until !== null && row.review_until <= now
+  if (row.review_until !== null && !REVIEW_LINK && !ended) return null
+  if (ended || row.expires_at <= now) {
     d.prepare('DELETE FROM web_sessions WHERE id_hash = ?').run(idHash)
     return null
   }
