@@ -31,11 +31,49 @@ function addressOf(a: { name?: string; address?: string } | undefined): string {
 }
 
 /**
+ * The SMTP transport settings, shared by sending and by the connect check so
+ * the two can never disagree. On a STARTTLS port (secure false) requireTLS
+ * makes nodemailer refuse to continue without the upgrade: without it, a
+ * server that does not offer STARTTLS would get the password in the clear.
+ */
+export function smtpOptions(account: ImapAccount, password: string) {
+  return {
+    host: account.smtp.host,
+    port: account.smtp.port,
+    secure: account.smtp.secure,
+    requireTLS: !account.smtp.secure,
+    auth: { user: login(account), pass: password },
+    connectionTimeout: TIMEOUT_MS,
+    greetingTimeout: TIMEOUT_MS,
+    socketTimeout: TIMEOUT_MS * 3,
+  }
+}
+
+const UNREACHABLE = ['ENOTFOUND', 'ECONNREFUSED', 'ETIMEDOUT']
+
+/**
+ * The system code when the server could not be reached, else null. nodemailer
+ * replaces it with its own ESOCKET (connect failed) or EDNS (name lookup
+ * failed) and keeps the original only in the message ("connect ECONNREFUSED
+ * 1.2.3.4:587"), so look there too. Other ESOCKET errors (a bad certificate)
+ * are not about reaching the server and keep their own words.
+ */
+function unreachableCode(e: { code?: string; message?: string } | undefined): string | null {
+  if (!e?.code) return null
+  if (UNREACHABLE.includes(e.code)) return e.code
+  if (e.code === 'ESOCKET' || e.code === 'EDNS') {
+    const inner = (e.message ?? '').match(/\bE[A-Z]+\b/g)?.find((c) => UNREACHABLE.includes(c))
+    if (inner) return inner
+  }
+  return null
+}
+
+/**
  * What the provider calls its server for the error, for the owner. ImapFlow
  * puts the server's own words on `responseText`, and those are the useful
  * part ("Invalid credentials", "Please use an app password").
  */
-export function describeError(err: unknown, account: ImapAccount): string {
+export function describeError(err: unknown, account: ImapAccount, side: 'imap' | 'smtp' = 'imap'): string {
   const e = err as { authenticationFailed?: boolean; responseText?: string; code?: string; message?: string }
   if (e?.authenticationFailed || /auth|credential|password|login/i.test(e?.responseText ?? '')) {
     return (
@@ -47,8 +85,12 @@ export function describeError(err: unknown, account: ImapAccount): string {
         : '')
     )
   }
-  if (e?.code === 'ENOTFOUND' || e?.code === 'ECONNREFUSED' || e?.code === 'ETIMEDOUT') {
-    return `Could not reach ${account.imap.host} (${e.code}). Check the server name, or try again shortly.`
+  const code = unreachableCode(e)
+  if (code) {
+    // Name the server that failed: an SMTP timeout reported as the IMAP host
+    // sent the owner looking at the wrong server (ADO #120).
+    const server = side === 'smtp' ? account.smtp : account.imap
+    return `Could not reach ${server.host} port ${server.port} (${code}). Check the server name, or try again shortly.`
   }
   return e?.responseText || e?.message || String(err)
 }
@@ -134,24 +176,14 @@ export async function connect(account: ImapAccount, password: string): Promise<C
       }),
   }
 
-  const transport = nodemailer.createTransport({
-    host: account.smtp.host,
-    port: account.smtp.port,
-    secure: account.smtp.secure,
-    // Without this, a STARTTLS port that fails to upgrade sends in the clear.
-    requireTLS: !account.smtp.secure,
-    auth: { user: login(account), pass: password },
-    connectionTimeout: TIMEOUT_MS,
-    greetingTimeout: TIMEOUT_MS,
-    socketTimeout: TIMEOUT_MS * 3,
-  })
+  const transport = nodemailer.createTransport(smtpOptions(account, password))
 
   const sender: SenderLike = {
     send: async (raw, envelope) => {
       try {
         await transport.sendMail({ envelope, raw })
       } catch (err) {
-        const e = new Error(`${account.provider} did not accept the message for sending: ${describeError(err, account)}`)
+        const e = new Error(`${account.provider} did not accept the message for sending: ${describeError(err, account, 'smtp')}`)
         // An SMTP reply code means the server answered and refused, so nothing
         // went out. A dropped connection or timeout has none (card #229).
         throw typeof (err as { responseCode?: unknown })?.responseCode === 'number' ? markNotSent(e) : e
@@ -181,19 +213,11 @@ export async function verifyAccount(account: ImapAccount, password: string): Pro
   } finally {
     await conn.close()
   }
-  const transport = nodemailer.createTransport({
-    host: account.smtp.host,
-    port: account.smtp.port,
-    secure: account.smtp.secure,
-    requireTLS: !account.smtp.secure,
-    auth: { user: login(account), pass: password },
-    connectionTimeout: TIMEOUT_MS,
-    greetingTimeout: TIMEOUT_MS,
-  })
+  const transport = nodemailer.createTransport(smtpOptions(account, password))
   try {
     await transport.verify()
   } catch (err) {
-    throw new Error(`Reading mail works, but sending does not: ${describeError(err, account)}`)
+    throw new Error(`Reading mail works, but sending does not: ${describeError(err, account, 'smtp')}`)
   } finally {
     transport.close()
   }

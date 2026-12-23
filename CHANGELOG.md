@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.109.4 - 2026-12-23
+
+- **Fixed: Gmail by app password now sends on port 587.** Sending went out on port 465, which some hosting providers block (Hetzner does on new accounts), so connecting a Gmail mailbox by app password failed on those boxes with a timeout even though reading mail worked. Sending now uses smtp.gmail.com on port 587 and insists on the encrypted upgrade (STARTTLS): if the upgrade fails, nothing is sent. The servers are still fixed and cannot be changed from the command line. A Gmail mailbox connected by app password before this version keeps port 465; connect it again if sending from it times out.
+- **Fixed: a server that cannot be reached is named correctly.** When sending failed because the mail server could not be reached, the message named the reading server (for example imap.gmail.com) instead of the sending one. It now names the server that failed, with its port.
+
 ## 1.109.3 - 2026-12-23
 
 - **Improved: the Havn iPhone app keeps the screen on for the whole voice call.** The screen stays on from the moment you start a voice call until it is over, including while it connects, so the phone does not lock and cut the call short. As soon as the call ends, however it ends (End, a dropped line, leaving the chat), the phone goes back to its normal sleep. The web app in a browser is unchanged.

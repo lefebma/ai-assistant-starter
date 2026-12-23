@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { runImapAuth, runImapMail, type ImapCliDeps } from '../src/imap/cli.js'
 import { compose } from '../src/imap/mail.js'
-import { describeError } from '../src/imap/client.js'
+import { describeError, smtpOptions } from '../src/imap/client.js'
 import { isRedirect, presetFor } from '../src/imap/presets.js'
 import {
   accountSecretName,
@@ -169,11 +169,17 @@ describe('imap-auth add', () => {
     expect(await runImapAuth(['add', '--account', 'pat@gmail.com', '--app-password'], t.d)).toMatch(/Connected pat@gmail.com \(Gmail\)/)
     const a = loadAccount('pat@gmail.com', t.vault)!
     expect(a.imap).toEqual({ host: 'imap.gmail.com', port: 993, secure: true })
-    expect(a.smtp).toEqual({ host: 'smtp.gmail.com', port: 465, secure: true })
+    // 587 with STARTTLS: some hosts (Hetzner) block outbound 465 (ADO #120).
+    expect(a.smtp).toEqual({ host: 'smtp.gmail.com', port: 587, secure: false })
     expect(a.savesSent).toBe(true)
     await expect(
       runImapAuth(['add', '--account', 'pat@gmail.com', '--app-password', '--imap-host', 'evil.example', '--smtp-host', 'evil.example'], t.d)
     ).rejects.toThrow(/fixed/)
+    for (const port of ['465', '25', '587']) {
+      await expect(
+        runImapAuth(['add', '--account', 'pat@gmail.com', '--app-password', '--smtp-port', port], t.d)
+      ).rejects.toThrow(/fixed/)
+    }
   })
 
   it('treats googlemail.com as Gmail', async () => {
@@ -337,5 +343,59 @@ describe('sign-in errors', () => {
   })
   it('leaves other providers as they were', () => {
     expect(describeError({ authenticationFailed: true }, YAHOO_ACCT)).not.toContain('/connect gmail')
+  })
+  it('names the server that could not be reached: IMAP by default, SMTP when sending', () => {
+    const t = { code: 'ETIMEDOUT' }
+    expect(describeError(t, gmail)).toBe('Could not reach imap.gmail.com port 993 (ETIMEDOUT). Check the server name, or try again shortly.')
+    expect(describeError(t, gmail, 'imap')).toContain('imap.gmail.com port 993')
+    const s = describeError(t, gmail, 'smtp')
+    expect(s).toContain('smtp.gmail.com port 465')
+    expect(s).not.toContain('imap.gmail.com')
+    expect(describeError({ code: 'ECONNREFUSED' }, YAHOO_ACCT, 'smtp')).toContain(`${YAHOO_ACCT.smtp.host} port ${YAHOO_ACCT.smtp.port}`)
+  })
+  it('sees through nodemailer\'s own codes for a refused connection or an unknown server name', () => {
+    // nodemailer replaces the system code with ESOCKET or EDNS and keeps it in the message.
+    const refused = describeError({ code: 'ESOCKET', message: 'connect ECONNREFUSED 142.250.0.1:587' }, gmail, 'smtp')
+    expect(refused).toBe('Could not reach smtp.gmail.com port 465 (ECONNREFUSED). Check the server name, or try again shortly.')
+    expect(describeError({ code: 'EDNS', message: 'getaddrinfo ENOTFOUND smtp.gmail.com' }, gmail, 'smtp')).toContain('(ENOTFOUND)')
+    // A socket error that is not about reaching the server keeps nodemailer's words.
+    const tls = describeError({ code: 'ESOCKET', message: 'unable to verify the first certificate' }, gmail, 'smtp')
+    expect(tls).toBe('unable to verify the first certificate')
+  })
+  it('names the SMTP server for a real nodemailer refusal', async () => {
+    const net = await import('node:net')
+    const nodemailer = (await import('nodemailer')).default
+    // A port that was free a moment ago: nothing listens, so the connect is refused locally.
+    const port = await new Promise<number>((resolve) => {
+      const srv = net.createServer().listen(0, '127.0.0.1', () => {
+        const p = (srv.address() as { port: number }).port
+        srv.close(() => resolve(p))
+      })
+    })
+    const acct: ImapAccount = { ...gmail, smtp: { host: '127.0.0.1', port, secure: false } }
+    const t = nodemailer.createTransport(smtpOptions(acct, 'pw'))
+    const err = await t.verify().then(() => null, (e: unknown) => e)
+    t.close()
+    expect(err).toBeTruthy()
+    expect(describeError(err, acct, 'smtp')).toBe(`Could not reach 127.0.0.1 port ${port} (ECONNREFUSED). Check the server name, or try again shortly.`)
+  })
+})
+
+describe('sending transport', () => {
+  const base = { address: 'pat@gmail.com', provider: 'Gmail', imap: { host: 'imap.gmail.com', port: 993, secure: true }, savesSent: true }
+  it('requires the STARTTLS upgrade on a submission port, so a failed upgrade never sends in the clear', () => {
+    const o = smtpOptions({ ...base, smtp: { host: 'smtp.gmail.com', port: 587, secure: false } }, 'pw')
+    expect(o).toMatchObject({ host: 'smtp.gmail.com', port: 587, secure: false, requireTLS: true })
+    expect(o.auth).toEqual({ user: 'pat@gmail.com', pass: 'pw' })
+  })
+  it('uses TLS from the first byte on 465', () => {
+    const o = smtpOptions({ ...base, smtp: { host: 'smtp.example.com', port: 465, secure: true } }, 'pw')
+    expect(o).toMatchObject({ port: 465, secure: true, requireTLS: false })
+  })
+  it('sends Gmail through smtp.gmail.com on 587 with STARTTLS required', () => {
+    const p = presetFor('pat@gmail.com', { gmailAppPassword: true })
+    if (!p || isRedirect(p)) throw new Error('expected the Gmail preset')
+    expect(p.smtp).toEqual({ host: 'smtp.gmail.com', port: 587, secure: false })
+    expect(smtpOptions({ ...base, smtp: p.smtp }, 'pw')).toMatchObject({ requireTLS: true })
   })
 })
