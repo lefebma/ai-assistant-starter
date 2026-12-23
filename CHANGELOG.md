@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.109.2 - 2026-12-22
+
+- **Fixed: Try again after a sign-in link that could not reach your assistant.** If you opened a sign-in link while your assistant was not answering, Try again then showed an empty sign-in page and you needed a new link. Try again now uses the same link. And a link opened while your assistant's computer is off or restarting now says "Cannot reach your assistant right now" with Try again, instead of saying the link expired.
+
 ## 1.109.1 - 2026-12-22
 
 - **Fixed: the web app no longer sits on its logo when your assistant stops answering.** If your assistant's computer took the connection but never replied (frozen, overloaded or stuck behind a proxy), the web app and the Havn iPhone app showed the logo for a minute or more. They now show "Cannot reach your assistant right now" within about 12 seconds, with a Try again button that opens the chat once your assistant answers. You stay signed in. Only that first check has a time limit: long replies, voice calls and large uploads are not cut short.

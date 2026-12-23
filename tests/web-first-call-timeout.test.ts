@@ -156,7 +156,7 @@ describe('the page (ADO #220)', () => {
 
   it('the link exchange in boot() has the limit too, and nothing else does (replies, voice, uploads can be slow)', () => {
     const boot = js.slice(js.indexOf('async function boot()'), js.indexOf('async function start()'))
-    expect(boot).toContain('api.exchange(decodeURIComponent(m[1]), { timeout: FIRST_CALL_MS })')
+    expect(boot).toContain('api.exchange(token, { timeout: FIRST_CALL_MS })')
     expect(js.match(/timeout: FIRST_CALL_MS/g)?.length).toBe(3)
   })
 
@@ -172,16 +172,33 @@ describe('the page (ADO #220)', () => {
 
   it('a link that cannot reach the box says Cannot reach, not that the link expired', () => {
     const boot = js.slice(js.indexOf('async function boot()'), js.indexOf('async function start()'))
-    expect(boot.match(/if \(err instanceof TypeError\) return cannotReach\(\)/g)?.length).toBe(2)
+    expect(boot).toContain('if (err instanceof TypeError) {')
   })
 
   it('an answer that is not an account is not taken as signed in', () => {
     const boot = js.slice(js.indexOf('async function boot()'), js.indexOf('async function start()'))
-    expect(boot).toContain("if (!state.me || typeof state.me !== 'object') return cannotReach()")
+    expect(boot).toContain("if (!me || typeof me !== 'object' || Array.isArray(me)) return cannotReach()")
   })
 
   it('offers Try again in a browser too, not only in the app', () => {
     const cannotReach = js.slice(js.indexOf('function cannotReach('), js.indexOf('api.setSignedOutHandler'))
     expect(cannotReach).toMatch(/\n  show\(\$\('signin-retry'\)\)/)
+  })
+
+  it('Try again after a link that could not reach the box tries that link again (v1.109.2)', () => {
+    const boot = js.slice(js.indexOf('async function boot()'), js.indexOf('async function start()'))
+    expect(js).toContain('let retryToken = null')
+    expect(boot).toContain('const token = m ? decodeURIComponent(m[1]) : api.isAppMode() ? null : retryToken')
+    expect(boot.match(/retryToken = token/g)?.length).toBe(2)
+  })
+
+  it('a link sent while the box is down (a proxy answers 502) says Cannot reach, not expired (v1.109.2)', () => {
+    const boot = js.slice(js.indexOf('async function boot()'), js.indexOf('async function start()'))
+    expect(boot).toContain('if (err instanceof TypeError || err.status !== 401)')
+  })
+
+  it('a replaced boot() never writes the account: it is set only after the staleness check (v1.109.2)', () => {
+    const boot = js.slice(js.indexOf('async function boot()'), js.indexOf('async function start()'))
+    expect(boot).not.toMatch(/state\.me = await api\.get|state\.me = state\.me \|\| \(await/)
   })
 })
