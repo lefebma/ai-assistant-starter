@@ -51,6 +51,7 @@ import { transcriptDirFor } from './voice-history.js'
 import { projectCommand } from './projects/command.js'
 import { synthesizeSpeech, transcribeAudio, voiceCapabilities } from './voice.js'
 import { mintWebLink, revokeAllWebSessions, webAppUrl } from './web/sessions.js'
+import { reviewBlocksCommand, REVIEW_REFUSAL } from './web/review-link.js'
 import { mintVoiceLink, revokeVoiceLinks, voiceLinkMessage, voiceLinkUrl } from './voice-links.js'
 import { revokeVoiceSessions } from './voice-sessions.js'
 import { abortVoiceRuns, forgetVoiceConversations } from './voice-conversations.js'
@@ -1262,6 +1263,11 @@ export async function runWebCommand(input: WebCommandInput): Promise<WebCommandR
     // so starting fresh here clears that one and leaves the chat's alone.
     const cmd = commandWord(trimmed)
     const webEffort = isEffort(input.effort) ? input.effort : undefined
+    if (reviewBlocksCommand(trimmed)) {
+      logger.info({ chatId, surface: 'web' }, 'Command refused: review access is on')
+      await adapter.sendMessage(chatId, REVIEW_REFUSAL)
+      return { handled: true, clearSession: false }
+    }
     noteOwnerMessage(isPrimaryChat(chatId), trimmed)
     if (cmd === '/tips') {
       logger.info({ chatId, command: cmd, surface: 'web' }, 'Handling command')

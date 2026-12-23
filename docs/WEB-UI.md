@@ -21,6 +21,46 @@ every visit extends it.
 Send `/app signout` in your chat. It signs out every browser, and tells you how
 many. You can also sign out from **Settings** in the page.
 
+## A sign-in link for Apple's App Review
+
+For the operator, and only on a demo box with nothing personal on it: Apple's
+reviewer of the Havn iPhone app needs a sign-in that keeps working, and a normal
+link works once. A review link works any number of times until it expires (60
+days unless you say otherwise, 180 at most) or you cancel it.
+
+It is off by default. Turn it on by adding `REVIEW_LINK=on` to the box's
+settings and restarting. On a hosted box, as `havn-admin`:
+
+```bash
+echo REVIEW_LINK=on | sudo node /usr/local/lib/havn/havn-root.mjs env-set && sudo systemctl restart havn
+sudo -u havn -H /usr/bin/node --import /opt/havn/dist/src/hosted/node-paths.js /opt/havn/dist/scripts/review-link.js create demo.example.com
+```
+
+The same command takes `status` and `revoke`. On your own computer it is
+`node dist/scripts/review-link.js`.
+
+- Whoever has the link uses the assistant as its owner: chats, files, memory and
+  any connected mailbox. Disconnect everything and clear the box first.
+- Every session it opens ends when the link does. They show in **Signed-in
+  devices** as "App Review".
+- While it is on, the web chat runs only `/help`, `/newchat`, `/model`,
+  `/effort`, `/cancel`, `/steer` and `/tips`, so a reviewer cannot get another
+  sign-in or key, and Google Drive cannot be connected. Your own chat app keeps
+  every command.
+- `revoke` cancels the link, signs every browser and phone out, yours included,
+  and ends the Shortcut key and voice links. `/app signout` in your chat app, or
+  signing out other devices in Settings, cancels the link too.
+- `create` also ends any Shortcut key, voice link and unused sign-in link, since
+  a reviewer can read the web chats they were shown in. Clear old chats first.
+- A reply, download or voice call already under way when the link ends is allowed
+  to finish. A voice call stops at 45 minutes at the latest.
+- When the review is over, run `revoke`, set `REVIEW_LINK=off` and restart. The
+  restart also ends a voice call still running. Do this before going back to a
+  version older than 1.110.0, which does not know about the link's end date.
+- The assistant can run commands on its own box, so a determined visitor could
+  still talk it into something. Treat the box as public: reset or delete it
+  after the review.
+
 ## What is in it
 
 - **Chats.** Conversations in the web app are separate from your chat app

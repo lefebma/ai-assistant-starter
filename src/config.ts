@@ -68,6 +68,8 @@ export const PUBLIC_HOSTNAME = env['PUBLIC_HOSTNAME']?.trim() ?? ''
  * call run; enforce refuses it; off skips the check. See src/assurance/tool-guard.ts.
  */
 export const TOOL_GUARD = env['TOOL_GUARD']?.trim() || 'log'
+/** REVIEW_LINK=on accepts the App Review sign-in link (src/web/review-link.ts). Demo boxes only. */
+export const REVIEW_LINK = env['REVIEW_LINK']?.trim().toLowerCase() === 'on'
 /**
  * Most distinct people one run may email or message (card #229), counted
  * outside the model in src/assurance/effect-journal.ts. A run that would pass

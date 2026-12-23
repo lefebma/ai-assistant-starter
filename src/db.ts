@@ -235,6 +235,17 @@ export function initDatabase(): void {
   // the Havn iOS app's bearer token. Rows from before the column are browsers.
   const webSessionCols = (d.prepare('PRAGMA table_info(web_sessions)').all() as { name: string }[]).map((c) => c.name)
   if (!webSessionCols.includes('kind')) d.exec("ALTER TABLE web_sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'browser'")
+  // Set on a session opened by the App Review link: when that link expires, so
+  // the session can never outlive it. NULL on every other session.
+  if (!webSessionCols.includes('review_until')) d.exec('ALTER TABLE web_sessions ADD COLUMN review_until INTEGER')
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS web_review_links (
+      token_hash TEXT PRIMARY KEY,
+      chat_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    )
+  `)
   d.exec(`
     CREATE TABLE IF NOT EXISTS web_conversations (
       id TEXT PRIMARY KEY,

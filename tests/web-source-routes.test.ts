@@ -14,13 +14,16 @@ const h = vi.hoisted(() => {
   const { tmpdir } = require('node:os') as typeof import('node:os')
   const { join } = require('node:path') as typeof import('node:path')
   process.env['AGENT_STORE_DIR'] = mkdtempSync(join(tmpdir(), 'web-src-store-'))
-  return { resetDrive: { calls: 0 }, root: mkdtempSync(join(tmpdir(), 'web-src-root-')), flow: { current: null as null | { startLink(chat: string, p: string): string } }, streams: [] as import('node:fs').ReadStream[] }
+  return { review: false, resetDrive: { calls: 0 }, root: mkdtempSync(join(tmpdir(), 'web-src-root-')), flow: { current: null as null | { startLink(chat: string, p: string): string } }, streams: [] as import('node:fs').ReadStream[] }
 })
 
 vi.mock('../src/config.js', async (orig) => ({
   ...(await orig<typeof import('../src/config.js')>()),
   PRIMARY_CHAT_ID: '4242',
   PROJECT_ROOT: h.root,
+  get REVIEW_LINK() {
+    return h.review
+  },
 }))
 vi.mock('node:fs', async (orig) => {
   const actual = await orig<typeof import('node:fs')>()
@@ -279,6 +282,18 @@ describe('connect', () => {
     const body = (await r.json()) as { url: string }
     expect(new URL(body.url).searchParams.get('provider')).toBe('drive')
     expect(new URL(body.url).searchParams.get('nonce')).toBe('4242n')
+  })
+
+  it('neither offers nor starts a Drive sign-in while App Review access is on', async () => {
+    h.flow.current = { startLink: () => 'https://relay.example/start' }
+    routes.setDriveDepsForTests(makeDeps({ relayConfigured: true, keeper: { accounts: async () => [], token: async () => null } }))
+    h.review = true
+    try {
+      expect((await post('/api/web/sources/drive/connect', '4242')).status).toBe(404)
+      expect(await (await get('/api/web/sources', '4242')).json()).toMatchObject({ canConnectDrive: false, connect: null })
+    } finally {
+      h.review = false
+    }
   })
 
   it('answers 503 on a relay box with no connect flow', async () => {
