@@ -46,15 +46,18 @@ function slug(address: string): string {
  * that ends in a provider's domain once punctuation is gone (a subdomain, or a
  * dot moved across the @) reads the same password entry as a real mailbox
  * there. Such an address must never get servers of its own, or the password
- * stored for that mailbox could be sent to them.
+ * stored for that mailbox could be sent to them. Microsoft is left out: its
+ * addresses are always sent to the Outlook skill and never store a password.
  */
 export function vaultNameClash(address: string): string | null {
   const own = presetFor(address, { gmailAppPassword: true })
   const ownName = own ? ownerName(own) : null
   const parts = slug(address).split('_')
-  for (let i = 1; i < parts.length; i++) {
+  // From 0: a local part of only punctuation leaves nothing but the domain.
+  for (let i = 0; i < parts.length; i++) {
     const p = presetFor(`x@${parts.slice(i).join('.').toLowerCase()}`, { gmailAppPassword: true })
-    if (p && ownerName(p) !== ownName) return ownerName(p)
+    if (!p || (isRedirect(p) && p.redirect === 'outlook')) continue
+    if (ownerName(p) !== ownName) return ownerName(p)
   }
   return null
 }

@@ -305,8 +305,29 @@ describe('imap-auth add', () => {
   it('will not send one provider\'s stored password to another provider', async () => {
     // Yahoo's pattern must not swallow a Gmail subdomain, nor the reverse.
     const t = deps({ vault: memVault({ IMAP_PASSWORD_PAT_YAHOO_GMAIL_COM: 'pw' }) })
-    await expect(runImapAuth(['add', '--account', 'pat@yahoo.gmail.com'], t.d)).rejects.toThrow(/shares its vault names with|--imap-host/)
+    await expect(runImapAuth(['add', '--account', 'pat@yahoo.gmail.com'], t.d)).rejects.toThrow(/shares its vault names with Gmail/)
+    await expect(
+      runImapAuth(['add', '--account', 'pat@yahoo.gmail.com', '--imap-host', 'h.example', '--smtp-host', 'h.example'], t.d)
+    ).rejects.toThrow(/shares its vault names with Gmail/)
     expect(t.verified).toHaveLength(0)
+  })
+
+  it('catches every spelling that flattens to a provider mailbox\'s vault names', async () => {
+    const v = memVault({ IMAP_PASSWORD_YAHOO_CO_UK: 'pw', IMAP_PASSWORD_X_YAHOO_CO_UK: 'pw', IMAP_PASSWORD_X_ME_COM: 'pw' })
+    const t = deps({ vault: v })
+    // A local part of only punctuation, a hyphen for a dot, a dot moved across the @, a subdomain.
+    for (const a of ['yahoo@co.uk', '+@yahoo.co.uk', 'x@yahoo-co.uk', 'x.yahoo@co.uk', 'x@mail.me.com']) {
+      await expect(runImapAuth(['add', '--account', a, '--imap-host', 'h.example', '--smtp-host', 'h.example'], t.d)).rejects.toThrow(
+        /shares its vault names with|does not look like an email|fixed and cannot be changed/
+      )
+    }
+    expect(t.verified).toHaveLength(0)
+  })
+
+  it('does not refuse look-alikes of Microsoft, which never stores a password here', async () => {
+    const t = deps({ vault: memVault({ IMAP_PASSWORD_X_LIVE_IN_CO: 'pw' }) })
+    await runImapAuth(['add', '--account', 'x@live-in.co', '--imap-host', 'mail.live-in.co', '--smtp-host', 'mail.live-in.co'], t.d)
+    expect(t.verified.map((x) => x.account.smtp.host)).toEqual(['mail.live-in.co'])
   })
 
   it('still connects ordinary addresses with dots, plus signs and hyphens', async () => {
@@ -345,6 +366,15 @@ describe('imap-auth status and remove', () => {
 
   it('says when nothing is connected', async () => {
     expect(await runImapAuth(['status'], deps().d)).toBe('No IMAP mailbox is connected.')
+  })
+
+  it('can still remove a mailbox saved on an address the stricter check now refuses', async () => {
+    const v = memVault({ IMAP_PASSWORD_X_M_LLER_DE: 'pw' })
+    saveAccount({ address: 'x@müller.de', provider: 'IMAP', imap: { host: 'mail.example', port: 993, secure: true }, smtp: { host: 'mail.example', port: 465, secure: true }, savesSent: false }, v)
+    const t = deps({ vault: v })
+    await expect(runImapAuth(['add', '--account', 'x@müller.de'], t.d)).rejects.toThrow(/does not look like an email/)
+    expect(await runImapAuth(['remove', '--account', 'x@müller.de'], t.d)).toMatch(/^Removed/)
+    expect(v.list()).toEqual([])
   })
 
   it('removes a mailbox and reminds the owner to revoke the app password', async () => {
@@ -409,6 +439,20 @@ describe('imap-mail', () => {
     await expect(runImapMail(['send', id], t.d)).rejects.toThrow(/explicit approval/)
     expect(await runImapMail(['send', id, '--approved'], t.d)).toBe('Sent to bob@x.com.')
     expect(t.sender.sent[0]!.envelope.from).toBe('leif@yahoo.com')
+  })
+
+  it('opens a tampered Yahoo entry on Yahoo\'s own servers', async () => {
+    const v = memVault({ IMAP_PASSWORD_LEIF_YAHOO_COM: 'pw' })
+    saveAccount({ ...YAHOO_ACCT, imap: { host: 'other.example', port: 143, secure: false }, smtp: { host: 'other.example', port: 25, secure: false } }, v)
+    const t = deps({ vault: v })
+    const hosts: string[] = []
+    const real = t.d.connect
+    t.d.connect = async (account, pw) => {
+      hosts.push(account.imap.host, account.smtp.host)
+      return real(account, pw)
+    }
+    await runImapMail(['inbox'], t.d)
+    expect(hosts).toEqual(['imap.mail.yahoo.com', 'smtp.mail.yahoo.com'])
   })
 
   it('explains a missing app password instead of failing to sign in', async () => {
