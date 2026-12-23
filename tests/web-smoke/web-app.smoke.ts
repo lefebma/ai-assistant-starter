@@ -6,7 +6,7 @@
  * the names used below and docs/web-smoke.md for what is and is not stubbed.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
+import { chromium, type Browser, type BrowserContext, type Page, type Route } from 'playwright'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -154,6 +154,46 @@ describe('web app smoke', () => {
     await expectLoc(page.locator('#signin')).toBeHidden()
     await ctx.close()
   }, 45_000)
+
+  it('Try again after a link whose exchange got no answer signs in with that same link (v1.109.2)', async () => {
+    const ctx = await newBrowser()
+    let hang = true
+    await ctx.route(srv.base + '/api/web/session', async (route) => {
+      if (!hang) return route.continue()
+      await new Promise((r) => setTimeout(r, 14_000))
+      await route.abort('failed').catch(() => {})
+    })
+    const page = await ctx.newPage()
+    await page.goto(srv.signInLink())
+    await page.locator('#signin-retry').waitFor({ state: 'visible', timeout: 15_000 })
+    await expectLoc(page.locator('#signin-note')).toContainText('Cannot reach your assistant')
+    // The link is gone from the address, but Try again still has it.
+    expect(page.url()).not.toContain('token=')
+    hang = false
+    await page.locator('#signin-retry').click()
+    await page.locator('#app').waitFor({ state: 'visible', timeout: 10_000 })
+    await ctx.close()
+  }, 40_000)
+
+  it('a link opened while a proxy answers 502 for the box says Cannot reach, not expired, and works once the box is back (v1.109.2)', async () => {
+    const ctx = await newBrowser()
+    let down = true
+    const badGateway = async (route: Route) => {
+      if (!down) return route.continue()
+      await route.fulfill({ status: 502, contentType: 'text/html', body: '<h1>Bad gateway</h1>' })
+    }
+    await ctx.route(srv.base + '/api/web/session', badGateway)
+    await ctx.route(srv.base + '/api/web/me', badGateway)
+    const page = await ctx.newPage()
+    await page.goto(srv.signInLink())
+    await page.locator('#signin-retry').waitFor({ state: 'visible', timeout: 10_000 })
+    await expectLoc(page.locator('#signin-note')).toContainText('Cannot reach your assistant')
+    await expectLoc(page.locator('#signin-note')).not.toContainText('expired')
+    down = false
+    await page.locator('#signin-retry').click()
+    await page.locator('#app').waitFor({ state: 'visible', timeout: 10_000 })
+    await ctx.close()
+  }, 30_000)
 
   it('shows Sign in with no session', async () => {
     const ctx = await newBrowser()

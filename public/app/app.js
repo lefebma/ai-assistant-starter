@@ -206,47 +206,66 @@ const FIRST_CALL_MS = 12_000
 // take a working chat back to Cannot reach.
 let bootRun = 0
 
+// A sign-in link whose exchange could not reach the box. boot() clears the link
+// from the address first, so Try again needs it here to try that link again.
+let retryToken = null
+
 async function boot() {
   const run = ++bootRun
   const stale = () => run !== bootRun
   const hash = location.hash || ''
   // The iPhone app arrives signed in: a link in the address never applies there.
   const m = api.isAppMode() ? null : hash.match(/(?:^#|&)token=([^&]+)/)
-  if (m) {
+  const token = m ? decodeURIComponent(m[1]) : api.isAppMode() ? null : retryToken
+  retryToken = null
+  let me = null
+  if (token) {
     // Clear the fragment before anything else so the token is not left in history.
-    history.replaceState(null, '', location.pathname + location.search)
+    if (m) history.replaceState(null, '', location.pathname + location.search)
     state.me = null
     let ok = false
     try {
-      ok = await api.exchange(decodeURIComponent(m[1]), { timeout: FIRST_CALL_MS })
+      ok = await api.exchange(token, { timeout: FIRST_CALL_MS })
     } catch (err) {
       if (stale()) return
-      if (err instanceof TypeError) return cannotReach()
+      if (err instanceof TypeError) {
+        retryToken = token
+        return cannotReach()
+      }
       ok = false
     }
     if (stale()) return
     if (!ok) {
       // A link that already worked once may still have left a valid session.
       try {
-        state.me = await api.get('/api/web/me', { timeout: FIRST_CALL_MS })
+        me = await api.get('/api/web/me', { timeout: FIRST_CALL_MS })
       } catch (err) {
         if (stale()) return
-        if (err instanceof TypeError) return cannotReach()
+        // No answer, or a proxy answering for a box that is down (502, 530):
+        // the link was never tried, so keep it for Try again.
+        if (err instanceof TypeError || err.status !== 401) {
+          retryToken = token
+          return cannotReach()
+        }
         showSignedOut('That link has expired or was already used. Ask for a new one.')
         return
       }
+      if (stale()) return
     }
   }
-  try {
-    state.me = state.me || (await api.get('/api/web/me', { timeout: FIRST_CALL_MS }))
-  } catch (err) {
-    if (stale()) return
-    if (err.status !== 401) cannotReach()
-    return
+  if (!me) {
+    try {
+      me = state.me || (await api.get('/api/web/me', { timeout: FIRST_CALL_MS }))
+    } catch (err) {
+      if (stale()) return
+      if (err.status !== 401) cannotReach()
+      return
+    }
   }
   if (stale()) return
   // Anything but an account (an empty or garbled answer) is not the box answering.
-  if (!state.me || typeof state.me !== 'object') return cannotReach()
+  if (!me || typeof me !== 'object' || Array.isArray(me)) return cannotReach()
+  state.me = me
   start()
 }
 
