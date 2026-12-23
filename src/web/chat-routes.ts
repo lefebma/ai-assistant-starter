@@ -10,6 +10,7 @@ import { isShuttingDown } from '../shutdown-state.js'
 import { listModelChoices } from '../models/catalog.js'
 import { effortLevelsFor } from '../models/effort.js'
 import { runtimeIdFor } from '../runtime/index.js'
+import { reviewBlocksCommand } from './review-link.js'
 import { runWebTurn, cancelWebTurn, webSecretAwaited, webSupportAwaited, extractButtons, runWebCommand, COMMAND_MENU } from '../bot.js'
 import { PIN_BUTTONS, proposalCard, proposalHint, proposeDecision, setProposalCard } from '../memory/decisions.js'
 import { extractReplyMarkers, hidePartialMarkers } from '../memory/remember.js'
@@ -504,7 +505,7 @@ registerWebRoutes([
     pattern: /^\/api\/web\/commands$/,
     auth: true,
     handler(ctx) {
-      sendJson(ctx.res, 200, { commands: COMMAND_MENU })
+      sendJson(ctx.res, 200, { commands: COMMAND_MENU.filter((c) => !reviewBlocksCommand(`/${c.command}`)) })
     },
   },
   {

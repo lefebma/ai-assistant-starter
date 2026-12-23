@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.110.0 - 2026-12-23
+
+- **For the operator: a sign-in link for Apple's App Review.** A demo box can now have a web app sign-in link that works more than once until it expires or is cancelled, so Apple's reviewer can sign in to the Havn iPhone app. It is off unless `REVIEW_LINK=on` is set (on a hosted box only root can set it), its sessions end when the link does, and while it is on the web chat refuses every command that could hand out another way in. Nothing changes on any other assistant. See docs/WEB-UI.md.
+
 ## 1.109.3 - 2026-12-23
 
 - **Improved: the Havn iPhone app keeps the screen on for the whole voice call.** The screen stays on from the moment you start a voice call until it is over, including while it connects, so the phone does not lock and cut the call short. As soon as the call ends, however it ends (End, a dropped line, leaving the chat), the phone goes back to its normal sleep. The web app in a browser is unchanged.

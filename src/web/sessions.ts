@@ -10,7 +10,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { getDb } from '../db.js'
-import { PUBLIC_HOSTNAME, HTTP_PORT } from '../config.js'
+import { PUBLIC_HOSTNAME, HTTP_PORT, REVIEW_LINK } from '../config.js'
 import { reachableBase } from '../shortcut-setup.js'
 
 export const WEB_COOKIE = 'havn_web'
@@ -25,11 +25,11 @@ function asKind(v: unknown): WebSessionKind {
   return v === 'app' ? 'app' : 'browser'
 }
 
-function hash(value: string): string {
+export function hashSecret(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex')
 }
 
-function newSecret(): string {
+export function newSecret(): string {
   return randomBytes(32).toString('base64url')
 }
 
@@ -40,7 +40,7 @@ export function mintWebLink(chatId: string, now: number = Date.now()): { token: 
   const token = newSecret()
   const expiresAt = now + LINK_TTL_MS
   d.prepare('INSERT INTO web_link_tokens (token_hash, chat_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
-    hash(token),
+    hashSecret(token),
     chatId,
     now,
     expiresAt
@@ -56,11 +56,12 @@ export function exchangeWebLink(
 ): { sessionId: string; chatId: string; expiresAt: number } | null {
   if (!token) return null
   const d = getDb()
-  const h = hash(token)
+  const h = hashSecret(token)
   const row = d.prepare('SELECT chat_id, expires_at, used_at FROM web_link_tokens WHERE token_hash = ?').get(h) as
     | { chat_id: string; expires_at: number; used_at: number | null }
     | undefined
-  if (!row || row.used_at !== null || row.expires_at <= now) return null
+  if (!row) return exchangeReviewLink(h, label, now, kind)
+  if (row.used_at !== null || row.expires_at <= now) return null
   // Claim atomically: a concurrent second exchange sees zero changes.
   const claimed = d
     .prepare('UPDATE web_link_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL')
@@ -70,8 +71,29 @@ export function exchangeWebLink(
   const expiresAt = now + SESSION_TTL_MS
   d.prepare(
     'INSERT INTO web_sessions (id_hash, chat_id, label, created_at, expires_at, last_seen_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?)'
-  ).run(hash(sessionId), row.chat_id, label.slice(0, 120), now, expiresAt, now, kind)
+  ).run(hashSecret(sessionId), row.chat_id, label.slice(0, 120), now, expiresAt, now, kind)
   return { sessionId, chatId: row.chat_id, expiresAt }
+}
+
+/** The App Review link (review-link.ts): works again and again, and its sessions end when it does. */
+function exchangeReviewLink(
+  tokenHash: string,
+  label: string,
+  now: number,
+  kind: WebSessionKind
+): { sessionId: string; chatId: string; expiresAt: number } | null {
+  if (!REVIEW_LINK) return null
+  const d = getDb()
+  const link = d.prepare('SELECT chat_id, expires_at FROM web_review_links WHERE token_hash = ? AND expires_at > ?').get(tokenHash, now) as
+    | { chat_id: string; expires_at: number }
+    | undefined
+  if (!link) return null
+  const sessionId = newSecret()
+  const expiresAt = Math.min(now + SESSION_TTL_MS, link.expires_at)
+  d.prepare(
+    'INSERT INTO web_sessions (id_hash, chat_id, label, created_at, expires_at, last_seen_at, kind, review_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(hashSecret(sessionId), link.chat_id, `App Review: ${label}`.slice(0, 120), now, expiresAt, now, kind, link.expires_at)
+  return { sessionId, chatId: link.chat_id, expiresAt }
 }
 
 /**
@@ -86,17 +108,18 @@ export function resolveWebSession(
 ): { chatId: string; idHash: string; slid: boolean; expiresAt: number; kind: WebSessionKind } | null {
   if (!sessionId) return null
   const d = getDb()
-  const idHash = hash(sessionId)
-  const row = d.prepare('SELECT chat_id, expires_at, last_seen_at, kind FROM web_sessions WHERE id_hash = ?').get(idHash) as
-    | { chat_id: string; expires_at: number; last_seen_at: number; kind: string }
+  const idHash = hashSecret(sessionId)
+  const row = d.prepare('SELECT chat_id, expires_at, last_seen_at, kind, review_until FROM web_sessions WHERE id_hash = ?').get(idHash) as
+    | { chat_id: string; expires_at: number; last_seen_at: number; kind: string; review_until: number | null }
     | undefined
   if (!row) return null
+  if (row.review_until !== null && !REVIEW_LINK) return null
   if (row.expires_at <= now) {
     d.prepare('DELETE FROM web_sessions WHERE id_hash = ?').run(idHash)
     return null
   }
   if (now - row.last_seen_at > SLIDE_AFTER_MS) {
-    const expiresAt = now + SESSION_TTL_MS
+    const expiresAt = Math.min(now + SESSION_TTL_MS, row.review_until ?? Infinity)
     d.prepare('UPDATE web_sessions SET expires_at = ?, last_seen_at = ? WHERE id_hash = ?').run(expiresAt, now, idHash)
     return { chatId: row.chat_id, idHash, slid: true, expiresAt, kind: asKind(row.kind) }
   }
@@ -138,6 +161,7 @@ export function onAllWebSessionsRevoked(fn: (chatId: string) => void): void {
 export function revokeAllWebSessions(chatId: string): number {
   // An unused sign-in link would otherwise open a new session after this.
   getDb().prepare('DELETE FROM web_link_tokens WHERE chat_id = ?').run(chatId)
+  getDb().prepare('DELETE FROM web_review_links WHERE chat_id = ?').run(chatId)
   const n = getDb().prepare('DELETE FROM web_sessions WHERE chat_id = ?').run(chatId).changes
   for (const fn of revokeListeners) {
     try {
