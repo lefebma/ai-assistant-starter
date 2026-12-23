@@ -155,8 +155,8 @@ export async function get(path, { timeout = 0 } = {}) {
 }
 
 /**
- * Ask the box to end this session (ADO #218): 'told' when the box answered (a
- * 200, or its own JSON 401, meaning already signed out), 'notTold' for anything
+ * Ask the box to end this session (ADO #218): 'told' when the box answered (its
+ * 200 { ok: true }, or its own 401, meaning already signed out), 'notTold' for anything
  * else: no connection, no answer within `timeout`, a server error, or a page
  * from something in front of the box. Never runs the 401 handler: the caller
  * signs out either way.
@@ -170,9 +170,11 @@ export async function signOutBox({ timeout = 10_000 } = {}) {
         body: '{}',
         signal,
       })
-      if (res.ok) return 'told'
-      const own = res.status === 401 && (res.headers.get('content-type') || '').includes('application/json')
-      return own ? 'told' : 'notTold'
+      // Only the box's own answers count: { ok: true }, or its 401 { error: 'unauthorized' }.
+      const body = await readBody(res)
+      if (res.status === 200 && body && body.ok === true) return 'told'
+      if (res.status === 401 && body && body.error === 'unauthorized') return 'told'
+      return 'notTold'
     })
   } catch {
     return 'notTold'

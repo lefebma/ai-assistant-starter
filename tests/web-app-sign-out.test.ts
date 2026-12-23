@@ -57,7 +57,7 @@ describe('api.tellApp details (ADO #218)', () => {
 describe('api.signOutBox (ADO #218)', () => {
   it('the box ends the session: told', async () => {
     inApp()
-    const fetch = answer(200)
+    const fetch = answer(200, 'application/json', '{"ok":true}')
     vi.stubGlobal('fetch', fetch)
     expect(await api.signOutBox()).toBe('told')
     const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit]
@@ -73,6 +73,20 @@ describe('api.signOutBox (ADO #218)', () => {
     vi.stubGlobal('fetch', answer(401, 'application/json', '{"error":"unauthorized"}'))
     expect(await api.signOutBox()).toBe('told')
     expect(handler).not.toHaveBeenCalled()
+  })
+
+  it("a 200 that is not the box's answer is not told", async () => {
+    inApp()
+    vi.stubGlobal('fetch', answer(200, 'text/html', '<html>portal</html>'))
+    expect(await api.signOutBox()).toBe('notTold')
+    vi.stubGlobal('fetch', answer(200, 'application/json', '{}'))
+    expect(await api.signOutBox()).toBe('notTold')
+  })
+
+  it("a JSON 401 that is not the box's own refusal is not told", async () => {
+    inApp()
+    vi.stubGlobal('fetch', answer(401, 'application/json', '{"error":"edge_login"}'))
+    expect(await api.signOutBox()).toBe('notTold')
   })
 
   it('a 401 that is not the box (a proxy page) is not told', async () => {
@@ -121,6 +135,12 @@ describe('Sign out inside the app (ADO #218)', () => {
     expect(fn).toMatch(/api\.tellApp\('signOut', \{ told: result === 'told' \}\)/)
     // Cancel changes nothing.
     expect(fn.indexOf('return')).toBeLessThan(fn.indexOf('signOutBox'))
+  })
+
+  it('a second tap while a sign-out runs does nothing', () => {
+    const fn = js.slice(js.indexOf('async function appSignOut()'), js.indexOf('async function appSignOut()') + 1200)
+    expect(fn).toMatch(/^async function appSignOut\(\) \{\n\s+if \(signingOut\) return/)
+    expect(fn).toMatch(/signingOut = true/)
   })
 
   it('the Cannot reach screen offers Sign out in the app only', () => {

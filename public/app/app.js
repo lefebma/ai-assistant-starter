@@ -192,10 +192,18 @@ function cannotReach() {
 // it can. Either way the app signs out: it forgets its token and everything this
 // page kept on the phone, and its connect screen says whether the box heard it.
 // A box that is down no longer keeps the phone signed in.
+let signingOut = false
 async function appSignOut() {
+  if (signingOut) return
   const app = api.appMode()
   const host = app ? new URL(app.box).host : 'your assistant'
   if (!window.confirm('Sign out of ' + host + '?\n\nThis phone forgets it. Your chats and files stay on your assistant.')) return
+  // The box may take up to 10 seconds to answer: say so, and take no second tap.
+  signingOut = true
+  $('dev-signout').disabled = true
+  $('signin-app-signout').disabled = true
+  note($('dev-note'), 'Signing out...')
+  if (!$('signin').hidden) note($('signin-note'), 'Signing out...')
   const result = await api.signOutBox()
   state.me = null
   showSignedOut(result === 'told' ? 'You are signed out.' : 'Signed out on this phone.')

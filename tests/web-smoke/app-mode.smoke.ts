@@ -290,6 +290,27 @@ describe('web app inside the iPhone app (ADO #217)', () => {
     await app.close()
   })
 
+  it('a second tap while the box is slow asks nothing more and signs out once (ADO #218)', async () => {
+    const token = await appToken()
+    const app = await openApp(token, { hangPaths: ['/api/web/signout'] })
+    const { page, told } = app
+    await openDevices(page)
+    let asked = 0
+    page.on('dialog', (d) => {
+      asked++
+      void d.accept()
+    })
+    await page.locator('#dev-signout').click()
+    await expectLoc(page.locator('#dev-note')).toContainText('Signing out...')
+    expect(await page.locator('#dev-signout').isDisabled()).toBe(true)
+    await page.evaluate(() => document.getElementById('dev-signout')!.click())
+    await page.locator('#signin').waitFor({ state: 'visible', timeout: 15_000 })
+    expect(asked).toBe(1)
+    expect(await told()).toEqual([{ action: 'signOut', told: false }])
+    app.release()
+    await app.close()
+  }, 30_000)
+
   it('a sign-out from elsewhere locks the app out at its next call', async () => {
     const token = await appToken()
     const app = await openApp(token)
