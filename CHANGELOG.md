@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.109.3 - 2026-12-23
+
+- **Improved: the Havn iPhone app keeps the screen on for the whole voice call.** The screen stays on from the moment you start a voice call until it is over, including while it connects, so the phone does not lock and cut the call short. As soon as the call ends, however it ends (End, a dropped line, leaving the chat), the phone goes back to its normal sleep. The web app in a browser is unchanged.
+- **Fixed: the Havn app says where to turn the microphone on.** If the app is not allowed to use the microphone, dictation and voice chat now say to open the Settings app, find Havn and turn on Microphone (and Speech Recognition, for dictation on an assistant without its own transcription), instead of pointing to a browser's settings the app does not have.
+- **Fixed: a voice chat shows Connecting while it connects.** Since voice chat arrived, the button showed nothing until the call was live, so Connecting... and tap to cancel never appeared. It now shows straight away, in the browser and the app.
+- **Fixed: the Havn app opens without the keyboard.** On a phone the app brought the keyboard up on every launch, which covered half the screen and pushed the menu and model picker off the top. It now opens with the chat in view; tap the message box to type. Browsers are unchanged.
+
 ## 1.109.2 - 2026-12-22
 
 - **Fixed: Try again after a sign-in link that could not reach your assistant.** If you opened a sign-in link while your assistant was not answering, Try again then showed an empty sign-in page and you needed a new link. Try again now uses the same link. And a link opened while your assistant's computer is off or restarting now says "Cannot reach your assistant right now" with Try again, instead of saying the link expired.

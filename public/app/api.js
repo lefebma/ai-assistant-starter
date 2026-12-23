@@ -67,6 +67,35 @@ export function tellApp(action) {
   }
 }
 
+// What the page last asked the app for: null until the first ask, so the first
+// one always goes through (a page loaded after a stuck call lets the screen sleep).
+let awake = null
+
+/**
+ * Keep the screen on (true) or let it sleep (false), inside the Havn app only
+ * (ADO #214): a voice call must not drop or go quiet because the phone locked.
+ * Uses the app's keep-awake plugin; tells it only when the wish changes. A
+ * browser, an app without the plugin, or a plugin that fails changes nothing.
+ */
+export function keepAwake(on) {
+  const want = Boolean(on)
+  if (want === awake || !isAppMode()) return
+  awake = want
+  try {
+    const p = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.KeepAwake
+    if (!p) return
+    const done = want ? p.keepAwake() : p.allowSleep()
+    if (done && typeof done.catch === 'function') done.catch(() => {})
+  } catch {
+    // the screen just follows its normal timeout
+  }
+}
+
+/** Tests only: forget what was last asked. */
+export function resetKeepAwakeForTest() {
+  awake = null
+}
+
 /** Called once by the app: what to do when any call comes back 401. */
 export function setSignedOutHandler(fn) {
   signedOutHandler = fn

@@ -29,12 +29,14 @@ export function voiceCallSupport(win = globalThis) {
   return ''
 }
 
-/** Plain-language reason a call could not start, or dropped. Never a stack. */
-export function callProblem(err) {
+/** Plain-language reason a call could not start, or dropped. Never a stack. `app`: inside the Havn app. */
+export function callProblem(err, { app = false } = {}) {
   if (err === 'insecure') return 'Voice chat needs the secure (https) address of this page. Open the web app through its https link.'
   if (err === 'unsupported') return 'This browser cannot make voice calls. Try a current Chrome, Safari, Edge or Firefox.'
   const name = (err && err.name) || ''
   if (name === 'NotAllowedError' || name === 'SecurityError') {
+    // Inside the Havn app the switch is in the device's Settings (ADO #215).
+    if (app) return 'Havn is not allowed to use the microphone. Open the Settings app, find Havn and turn on Microphone, then tap the voice chat button again.'
     return "The microphone is blocked for this page. Allow it in your browser's settings for this site, then tap the voice chat button again."
   }
   if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'No microphone found. Connect one, then try again.'

@@ -4,7 +4,7 @@
  *
  * In the app the page comes from the app bundle (capacitor://localhost) and the
  * box is another site. Chromium cannot load a capacitor:// page, so the bundle
- * is served here from a stand-in site, http://app.test, straight from
+ * is served here from a stand-in site, https://app.test, straight from
  * public/app on disk. Every request the page makes to the box is passed on
  * with the app's Origin, capacitor://localhost, so the box answers exactly as
  * it answers the app; the box's CORS answer is checked and then pointed at the
@@ -31,7 +31,7 @@ const ARTIFACTS = process.env['SMOKE_ARTIFACTS']
 if (ARTIFACTS) mkdirSync(ARTIFACTS, { recursive: true })
 
 const APP_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'public', 'app')
-const PAGE_SITE = 'http://app.test'
+const PAGE_SITE = 'https://app.test'
 const APP_ORIGIN = 'capacitor://localhost'
 const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' }
 
@@ -90,13 +90,16 @@ interface AppPage {
   close(): Promise<void>
 }
 
-async function openApp(token: string, opts: { box?: string; failPaths?: string[]; hangPaths?: string[] } = {}): Promise<AppPage> {
+async function openApp(
+  token: string,
+  opts: { box?: string; failPaths?: string[]; hangPaths?: string[]; browser?: Browser; before?: (ctx: BrowserContext) => Promise<void> } = {},
+): Promise<AppPage> {
   const box = opts.box ?? srv.base
   // Paths that take the connection and never answer, as a frozen box does, until release().
   const hanging = new Set(opts.hangPaths ?? [])
   let release = () => {}
   const released = new Promise<void>((r) => (release = r))
-  const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 } })
+  const ctx = await (opts.browser ?? browser).newContext({ viewport: { width: 1360, height: 860 } })
   const seen: Seen[] = []
   const client = '10.40.1.' + nextClient++
 
@@ -147,6 +150,8 @@ async function openApp(token: string, opts: { box?: string; failPaths?: string[]
     },
     { box, token },
   )
+  // Routes added here win over the two above (Playwright tries the newest first).
+  if (opts.before) await opts.before(ctx)
   const page = await ctx.newPage()
   if (process.env['SMOKE_DEBUG']) page.on('console', (m) => console.log('[console]', m.text()))
   await page.goto(PAGE_SITE + '/app/index.html')
@@ -324,4 +329,107 @@ describe('web app inside the iPhone app (ADO #217)', () => {
     expect(await bearerWorks(token)).toBe(200)
     await app.close()
   }, 40_000)
+
+  // ADO #214. A real WebRTC call: the box's voice route is answered by a second
+  // peer in another tab standing in for the voice service, which says
+  // session.started over the call's data channel, as the real one does. The
+  // app's keep-awake plugin is a stand-in that records what it is told.
+  it('keeps the screen on while a voice call is on, and lets it sleep when it ends or drops (ADO #214)', async () => {
+    const callBrowser = await chromium.launch({
+      args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+    })
+    let service: Page | null = null
+    try {
+      const token = await appToken()
+      let sessions = 0
+      let answerAfterMs = 0
+      const app = await openApp(token, {
+        browser: callBrowser,
+        before: async (ctx) => {
+          service = await ctx.newPage()
+          await ctx.addInitScript(() => {
+            const log: string[] = []
+            ;(window as unknown as { __awake: string[] }).__awake = log
+            ;(window as unknown as { Capacitor: unknown }).Capacitor = {
+              Plugins: { KeepAwake: { keepAwake: async () => void log.push('on'), allowSleep: async () => void log.push('off') } },
+            }
+          })
+          // The box offers voice chat (this smoke box has no OpenAI key).
+          await ctx.route(srv.base + '/api/web/me', async (route) => {
+            const res = await route.fetch({ headers: { ...route.request().headers(), origin: APP_ORIGIN } })
+            const me = { ...(await res.json()), voiceChat: true }
+            await route.fulfill({ status: 200, json: me, headers: { 'access-control-allow-origin': PAGE_SITE } })
+          })
+          await ctx.route(/\/api\/web\/conversations\/[^/]+\/voice$/, async (route) => {
+            if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': PAGE_SITE, 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST' } })
+            const { sdp } = route.request().postDataJSON() as { sdp: string }
+            if (answerAfterMs) await new Promise((r) => setTimeout(r, answerAfterMs))
+            const answer = await service!.evaluate(async (offer: string) => {
+              const w = window as unknown as { pc?: RTCPeerConnection; dc?: RTCDataChannel }
+              w.pc?.close()
+              const pc = new RTCPeerConnection()
+              w.pc = pc
+              pc.ondatachannel = (e) => {
+                w.dc = e.channel
+                e.channel.onopen = () => e.channel.send(JSON.stringify({ type: 'session.started' }))
+              }
+              await pc.setRemoteDescription({ type: 'offer', sdp: offer })
+              await pc.setLocalDescription(await pc.createAnswer())
+              if (pc.iceGatheringState !== 'complete') {
+                await new Promise<void>((r) => {
+                  const t = setTimeout(r, 3000)
+                  pc.onicegatheringstatechange = () => pc.iceGatheringState === 'complete' && (clearTimeout(t), r())
+                })
+              }
+              return pc.localDescription!.sdp
+            }, sdp)
+            sessions++
+            await route.fulfill({ status: 200, json: { sessionId: 'call-' + sessions, sdp: answer }, headers: { 'access-control-allow-origin': PAGE_SITE } })
+          })
+          await ctx.route(srv.base + '/api/web/voice/**', async (route) => {
+            if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': PAGE_SITE, 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET, POST' } })
+            await route.fulfill({ status: 200, json: { finished: true, added: 0 }, headers: { 'access-control-allow-origin': PAGE_SITE } })
+          })
+        },
+      })
+      const { page } = app
+      const awake = () => page.evaluate(() => (window as unknown as { __awake: string[] }).__awake.slice())
+      await page.locator('#app').waitFor({ state: 'visible', timeout: 10_000 })
+      // The page loads with normal sleep.
+      expect(await awake()).toEqual(['off'])
+
+      // Call 1: connect, go live, End.
+      await page.locator('#call').click()
+      await page.locator('#call.live').waitFor({ timeout: 15_000 })
+      expect(await awake()).toEqual(['off', 'on'])
+      await shot(page, 'voice-live')
+      await page.locator('#call-end').click()
+      await page.locator('#call-bar').waitFor({ state: 'hidden', timeout: 10_000 })
+      expect(await awake()).toEqual(['off', 'on', 'off'])
+
+      // Call 2: live, then the voice service drops the line.
+      await page.locator('#call').click()
+      await page.locator('#call.live').waitFor({ timeout: 15_000 })
+      expect((await awake()).at(-1)).toBe('on')
+      await service!.evaluate(() => (window as unknown as { pc: RTCPeerConnection }).pc.close())
+      await page.locator('#call-bar').waitFor({ state: 'hidden', timeout: 15_000 })
+      expect((await awake()).at(-1)).toBe('off')
+      await expectLoc(page.locator('#composer-note')).toContainText('dropped')
+
+      // Call 3: cancelled while connecting.
+      const before = (await awake()).length
+      answerAfterMs = 2000 // the voice service is slow to answer this one
+      await page.locator('#call').click()
+      await page.locator('#call.working').waitFor({ timeout: 5_000 })
+      await page.locator('#call').click()
+      await page.locator('#call-bar').waitFor({ state: 'hidden', timeout: 15_000 })
+      expect((await awake()).slice(before)).toEqual(['on', 'off'])
+      // Never told twice in a row: only changes reach the plugin.
+      const log = await awake()
+      for (let i = 1; i < log.length; i++) expect(log[i]).not.toBe(log[i - 1])
+      await app.close()
+    } finally {
+      await callBrowser.close()
+    }
+  }, 60_000)
 })
