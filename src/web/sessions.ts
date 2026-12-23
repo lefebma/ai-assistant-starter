@@ -60,7 +60,12 @@ export function exchangeWebLink(
   const row = d.prepare('SELECT chat_id, expires_at, used_at FROM web_link_tokens WHERE token_hash = ?').get(h) as
     | { chat_id: string; expires_at: number; used_at: number | null }
     | undefined
-  if (!row) return exchangeReviewLink(h, label, now, kind)
+  if (!row) {
+    if (!REVIEW_LINK) return null
+    // Takes the write lock first: the revoke command runs in another process,
+    // and must not land between the link check and the new session.
+    return d.transaction(() => exchangeReviewLink(h, label, now, kind)).immediate()
+  }
   if (row.used_at !== null || row.expires_at <= now) return null
   // Claim atomically: a concurrent second exchange sees zero changes.
   const claimed = d
@@ -82,7 +87,6 @@ function exchangeReviewLink(
   now: number,
   kind: WebSessionKind
 ): { sessionId: string; chatId: string; expiresAt: number } | null {
-  if (!REVIEW_LINK) return null
   const d = getDb()
   const link = d.prepare('SELECT chat_id, expires_at FROM web_review_links WHERE token_hash = ? AND expires_at > ?').get(tokenHash, now) as
     | { chat_id: string; expires_at: number }

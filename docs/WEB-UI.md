@@ -50,6 +50,10 @@ The same command takes `status` and `revoke`. On your own computer it is
 - `revoke` cancels the link, signs every browser and phone out, yours included,
   and ends the Shortcut key and voice links. `/app signout` in your chat app, or
   signing out other devices in Settings, cancels the link too.
+- `create` also ends any Shortcut key, voice link and unused sign-in link, since
+  a reviewer can read the web chats they were shown in. Clear old chats first.
+- A reply, download or voice call already under way when the link ends is allowed
+  to finish. A voice call stops at 45 minutes at the latest.
 - When the review is over, run `revoke`, set `REVIEW_LINK=off` and restart. The
   restart also ends a voice call still running. Do this before going back to a
   version older than 1.110.0, which does not know about the link's end date.

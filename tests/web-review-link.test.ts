@@ -4,6 +4,7 @@
  * unless REVIEW_LINK=on, which on a hosted box only root can set.
  */
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
+import Database from 'better-sqlite3'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -118,6 +119,41 @@ describe('review link', () => {
     expect(id(owner)).toBeDefined()
     expect(s.exchangeWebLink(token, '', 6)).not.toBeNull()
     expect(s.revokeWebSession('4242', id(a)!, id(a)!)).toBe(true)
+  })
+  it('making a link ends keys and links handed out before, since old chats may still show them', async () => {
+    const keys = await import('../src/shortcut-tokens.js')
+    const voice = await import('../src/voice-links.js')
+    keys.mintShortcutToken('4242')
+    voice.mintVoiceLink('4242')
+    const old = s.mintWebLink('4242').token
+    r.createReviewLink('4242', 30)
+    for (const t of ['shortcut_tokens', 'voice_links', 'web_link_tokens'])
+      expect((db.getDb().prepare(`SELECT COUNT(*) n FROM ${t} WHERE chat_id = '4242'`).get() as { n: number }).n, t).toBe(0)
+    expect(s.exchangeWebLink(old, '')).toBeNull()
+  })
+  it('a link cannot be cancelled by another process between the check and the sign-in', () => {
+    const { token } = r.createReviewLink('4242', 30)
+    const d = db.getDb()
+    const other = new Database(d.name, { timeout: 0 })
+    const prepare = d.prepare.bind(d)
+    let refused = false
+    const spy = vi.spyOn(d, 'prepare').mockImplementation(((sql: string) => {
+      if (sql.startsWith('INSERT INTO web_sessions')) {
+        try {
+          other.prepare("DELETE FROM web_review_links WHERE chat_id = '4242'").run()
+        } catch (e) {
+          refused = (e as { code?: string }).code === 'SQLITE_BUSY'
+        }
+      }
+      return prepare(sql)
+    }) as typeof d.prepare)
+    try {
+      expect(s.exchangeWebLink(token, '')).not.toBeNull()
+      expect(refused).toBe(true)
+    } finally {
+      spy.mockRestore()
+      other.close()
+    }
   })
   it('stores no raw token', () => {
     const { token } = r.createReviewLink('4242', 30, 0)

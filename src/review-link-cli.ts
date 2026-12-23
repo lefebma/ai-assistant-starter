@@ -18,7 +18,7 @@ export function run(args: string[], now: number = Date.now()): string {
     const { token, expiresAt } = createReviewLink(PRIMARY_CHAT_ID, days, now)
     return [
       `https://${host}/app#token=${token}`,
-      `Works any number of times until ${day(expiresAt)} (UTC). Any earlier review link is cancelled.`,
+      `Works any number of times until ${day(expiresAt)} (UTC). Any earlier review link, Shortcut key and voice link is cancelled.`,
       'Anyone with it can use this assistant as its owner, so only on a demo box with nothing personal on it.',
       '',
     ].join('\n')

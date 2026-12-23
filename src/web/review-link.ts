@@ -24,7 +24,11 @@ export const REVIEW_DAYS_DEFAULT = 60
 export const REVIEW_DAYS_MAX = 180
 const DAY_MS = 24 * 3600_000
 
-/** One link per chat: making one cancels the last, and the sessions it opened. */
+/**
+ * One link per chat: making one cancels the last, and the sessions it opened.
+ * It also ends the Shortcut key and any unused sign-in or voice link: the chat
+ * they were handed out in is about to be readable by a reviewer.
+ */
 export function createReviewLink(chatId: string, days: number, now: number = Date.now()): { token: string; expiresAt: number } {
   const d = getDb()
   const token = newSecret()
@@ -32,6 +36,9 @@ export function createReviewLink(chatId: string, days: number, now: number = Dat
   d.transaction(() => {
     d.prepare('DELETE FROM web_review_links WHERE chat_id = ?').run(chatId)
     d.prepare('DELETE FROM web_sessions WHERE chat_id = ? AND review_until IS NOT NULL').run(chatId)
+    d.prepare('DELETE FROM web_link_tokens WHERE chat_id = ?').run(chatId)
+    revokeShortcutToken(chatId)
+    revokeVoiceLinks(chatId)
     d.prepare('INSERT INTO web_review_links (token_hash, chat_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
       hashSecret(token),
       chatId,
