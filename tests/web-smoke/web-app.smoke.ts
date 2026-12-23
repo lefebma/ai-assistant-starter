@@ -133,6 +133,28 @@ describe('web app smoke', () => {
     await ctx.close()
   }, 40_000)
 
+  it('a new link pasted while the first call hangs signs in, and the old call giving up does not undo it (ADO #220)', async () => {
+    const ctx = await newBrowser()
+    let hang = true
+    await ctx.route(srv.base + '/api/web/me', async (route) => {
+      if (!hang) return route.continue()
+      await new Promise((r) => setTimeout(r, 20_000))
+      await route.abort('failed').catch(() => {})
+    })
+    const page = await ctx.newPage()
+    await page.goto(srv.base + '/app')
+    await page.waitForTimeout(1_000)
+    // The box answers again and a fresh link arrives in the address while the first call still hangs.
+    hang = false
+    await page.goto(srv.signInLink())
+    await page.locator('#app').waitFor({ state: 'visible', timeout: 10_000 })
+    // Past the first call's limit: the app is still open, no Cannot reach on top of it.
+    await page.waitForTimeout(13_000)
+    await expectLoc(page.locator('#app')).toBeVisible()
+    await expectLoc(page.locator('#signin')).toBeHidden()
+    await ctx.close()
+  }, 45_000)
+
   it('shows Sign in with no session', async () => {
     const ctx = await newBrowser()
     const page = await ctx.newPage()

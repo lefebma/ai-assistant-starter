@@ -97,6 +97,37 @@ describe('api.get with a time limit (ADO #220)', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('holds even when the engine ignores the abort entirely (no reliance on WebKit stopping the read)', async () => {
+    vi.useFakeTimers()
+    // A fetch that never settles and never looks at its signal.
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+    const caught = api.get('/api/web/me', { timeout: 12_000 }).catch((e: unknown) => e)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(await caught).toBeInstanceOf(TypeError)
+  })
+
+  it('holds when the body stalls and the abort does not stop it', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{')) } }), { headers: { 'content-type': 'application/json' } })),
+    )
+    const caught = api.get('/api/web/me', { timeout: 12_000 }).catch((e: unknown) => e)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(await caught).toBeInstanceOf(TypeError)
+  })
+
+  it('the link exchange has the same limit when asked, and none otherwise', async () => {
+    vi.useFakeTimers()
+    const fetchMock = hangingFetch()
+    const caught = api.exchange('link-token', { timeout: 12_000 }).catch((e: unknown) => e)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(await caught).toBeInstanceOf(TypeError)
+    expect(fetchMock.mock.calls[0]![1]!.signal!.aborted).toBe(true)
+    vi.stubGlobal('fetch', vi.fn(async (_u: string, i: Init) => new Response(null, { status: i.signal ? 500 : 200 })))
+    await expect(api.exchange('link-token')).resolves.toBe(true)
+  })
+
   it('works the same in the app: the limit and the bearer token together', async () => {
     vi.useFakeTimers()
     vi.stubGlobal('window', { __havnApp: { box: 'https://box.example.com', token: 'abcDEF123_-xyz' } })
@@ -123,8 +154,30 @@ describe('the page (ADO #220)', () => {
     expect(ms).toBeLessThanOrEqual(13_000)
   })
 
-  it('nothing else gets a time limit (replies, voice, uploads can be slow)', () => {
-    expect(js.match(/timeout: FIRST_CALL_MS/g)?.length).toBe(2)
+  it('the link exchange in boot() has the limit too, and nothing else does (replies, voice, uploads can be slow)', () => {
+    const boot = js.slice(js.indexOf('async function boot()'), js.indexOf('async function start()'))
+    expect(boot).toContain('api.exchange(decodeURIComponent(m[1]), { timeout: FIRST_CALL_MS })')
+    expect(js.match(/timeout: FIRST_CALL_MS/g)?.length).toBe(3)
+  })
+
+  it('a boot() that a newer one replaced shows nothing when it finally gives up', () => {
+    const boot = js.slice(js.indexOf('async function boot()'), js.indexOf('async function start()'))
+    expect(boot).toContain('const run = ++bootRun')
+    // Every place that shows a screen or starts the app is behind a staleness check.
+    const shows = boot.split('\n').filter((l) => /cannotReach\(\)|showSignedOut\(|start\(\)/.test(l)).length
+    const checks = (boot.match(/if \(stale\(\)\) return/g) ?? []).length
+    expect(checks).toBeGreaterThanOrEqual(5)
+    expect(shows).toBeGreaterThan(0)
+  })
+
+  it('a link that cannot reach the box says Cannot reach, not that the link expired', () => {
+    const boot = js.slice(js.indexOf('async function boot()'), js.indexOf('async function start()'))
+    expect(boot.match(/if \(err instanceof TypeError\) return cannotReach\(\)/g)?.length).toBe(2)
+  })
+
+  it('an answer that is not an account is not taken as signed in', () => {
+    const boot = js.slice(js.indexOf('async function boot()'), js.indexOf('async function start()'))
+    expect(boot).toContain("if (!state.me || typeof state.me !== 'object') return cannotReach()")
   })
 
   it('offers Try again in a browser too, not only in the app', () => {

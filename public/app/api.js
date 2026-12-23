@@ -92,31 +92,37 @@ async function check(res) {
 }
 
 /**
+ * Run `work(signal)` with a time limit (ADO #220). Past `ms` the signal aborts
+ * and this rejects with a TypeError, which the page reads as "cannot reach".
+ * It races a timer rather than trusting the abort, so it holds even in an
+ * engine that does not stop a half-read body when the signal fires.
+ */
+function timeLimit(ms, work) {
+  const ctl = new AbortController()
+  let timer
+  const late = new Promise((_res, rej) => {
+    timer = setTimeout(() => {
+      rej(new TypeError('no answer in time'))
+      ctl.abort()
+    }, ms)
+  })
+  const run = work(ctl.signal)
+  run.catch(() => {}) // settles after the race is lost: nothing to report
+  return Promise.race([run, late]).finally(() => clearTimeout(timer))
+}
+
+/**
  * GET JSON. `timeout` (ms) is for the page's first call only (ADO #220): a box
  * that takes the connection but never answers would otherwise leave the logo
- * up until the browser gives up, a minute or more. Past the limit the request
- * is stopped and this throws a TypeError, which the page already reads as
- * "cannot reach". The limit covers the whole answer, body included.
+ * up until the browser gives up, a minute or more. The limit covers the whole
+ * answer, body included.
  */
 export async function get(path, { timeout = 0 } = {}) {
-  if (!timeout) {
-    const res = await check(await apiFetch(path, { headers: { Accept: 'application/json' } }))
+  const run = async (signal) => {
+    const res = await check(await apiFetch(path, { headers: { Accept: 'application/json' }, ...(signal ? { signal } : {}) }))
     return readBody(res)
   }
-  const ctl = new AbortController()
-  const timer = setTimeout(() => ctl.abort(), timeout)
-  try {
-    const res = await check(await apiFetch(path, { headers: { Accept: 'application/json' }, signal: ctl.signal }))
-    const body = await readBody(res)
-    // readBody turns a cut-off body into null; that must not pass for an answer.
-    if (ctl.signal.aborted) throw new TypeError('no answer in time')
-    return body
-  } catch (err) {
-    if (ctl.signal.aborted) throw new TypeError('no answer in time')
-    throw err
-  } finally {
-    clearTimeout(timer)
-  }
+  return timeout ? timeLimit(timeout, run) : run(null)
 }
 
 /** GET a file as a Blob, with the filename the server suggested (card #287). */
@@ -212,15 +218,20 @@ export async function voiceCallStatus(sessionId) {
 /**
  * Exchange a one-time link token for a session cookie. Never triggers the
  * signed-out handler. Browser only: the iPhone app exchanges its link natively.
+ * `timeout` as for get(): a box that never answers rejects with a TypeError.
  */
-export async function exchange(token) {
-  const res = await fetch('/api/web/session', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token }),
-  })
-  return res.ok
+export async function exchange(token, { timeout = 0 } = {}) {
+  const run = async (signal) => {
+    const res = await fetch('/api/web/session', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+      ...(signal ? { signal } : {}),
+    })
+    return res.ok
+  }
+  return timeout ? timeLimit(timeout, run) : run(null)
 }
 
 /**
