@@ -19,7 +19,8 @@ import { micProblem } from '../public/app/dictation.js'
 import { callProblem } from '../public/app/voicecall.js'
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'app')
-const js = readFileSync(join(APP, 'app.js'), 'utf-8')
+// CRLF on a Windows checkout: patterns below are written with \n.
+const js = readFileSync(join(APP, 'app.js'), 'utf-8').replace(/\r\n/g, '\n')
 
 const APP_WINDOW = { box: 'https://box.example.com', token: 'abcDEF123_-xyz' }
 
