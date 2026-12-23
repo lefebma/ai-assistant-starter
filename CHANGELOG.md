@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.111.1 - 2026-12-23
+
+- **Fixed: Gmail by app password now sends on port 587.** Sending went out on port 465, which some hosting providers block (Hetzner does on new accounts), so connecting a Gmail mailbox by app password failed on those boxes with a timeout even though reading mail worked. Sending now uses smtp.gmail.com on port 587 and insists on the encrypted upgrade (STARTTLS): if the upgrade fails, nothing is sent. The servers are still fixed and cannot be changed from the command line. A Gmail mailbox connected by app password before this version keeps port 465; connect it again if sending from it times out.
+- **Fixed: a server that cannot be reached is named correctly.** When sending failed because the mail server could not be reached, the message named the reading server (for example imap.gmail.com) instead of the sending one. It now names the server that failed, with its port.
+
 ## 1.111.0 - 2026-12-23
 
 - **Improved: sign out of one assistant and sign in to another in the Havn iPhone app.** Settings > Signed-in devices > Sign out now asks first, then signs this phone out and goes back to the connect screen, where you can paste a sign-in link for a different assistant. The app forgets everything it kept for the old one on the phone (its sign-in, settings like the theme and voice, which chats you have seen, files waiting to be saved), so nothing from it shows on the next. Connecting to a different assistant clears the phone the same way, and a sign-in the app still held for the old one is ended there.

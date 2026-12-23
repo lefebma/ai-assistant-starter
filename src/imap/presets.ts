@@ -96,7 +96,10 @@ const ZOHO: ImapPreset = {
 const GMAIL: ImapPreset = {
   provider: 'Gmail',
   imap: { host: 'imap.gmail.com', port: 993, secure: true },
-  smtp: { host: 'smtp.gmail.com', port: 465, secure: true },
+  // 587 with STARTTLS, not 465: some hosts block outbound 465 (Hetzner does
+  // on new accounts, ADO #120). secure false makes the client require the
+  // upgrade, so a failed STARTTLS refuses to send rather than going in the clear.
+  smtp: { host: 'smtp.gmail.com', port: 587, secure: false },
   // Gmail files its own Sent copy for mail sent through smtp.gmail.com.
   savesSent: true,
   appPasswordHelp:
