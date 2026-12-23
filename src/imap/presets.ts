@@ -134,13 +134,15 @@ export function presetFor(address: string, opts: { gmailAppPassword?: boolean } 
         `Only if the owner asks for mail only by app password (or /connect gmail can't be used), run add again with --app-password.`,
     }
   }
-  if (/^(outlook|hotmail|live|msn)\.[a-z.]+$/.test(d)) {
+  // The name, then a country or generic ending (outlook.com, yahoo.co.uk,
+  // yahoo.com.au), nothing else: yahoo.gmail.com is not a Yahoo address.
+  if (/^(outlook|hotmail|live|msn)\.[a-z]{2,3}(\.[a-z]{2})?$/.test(d)) {
     return {
       redirect: 'outlook',
       message: `${address} is a Microsoft address, and Microsoft has switched off app-password sign-in for it. Connect it with the Outlook skill instead (ms-auth start --account ${address}).`,
     }
   }
-  if (/^(yahoo|ymail|rocketmail)\.[a-z.]+$/.test(d)) return YAHOO
+  if (/^(yahoo|ymail|rocketmail)\.[a-z]{2,3}(\.[a-z]{2})?$/.test(d)) return YAHOO
   if (d === 'aol.com' || d === 'aim.com' || d === 'verizon.net') return AOL
   if (d === 'icloud.com' || d === 'me.com' || d === 'mac.com') return ICLOUD
   if (d === 'fastmail.com' || d === 'fastmail.fm') return FASTMAIL
@@ -151,6 +153,11 @@ export function presetFor(address: string, opts: { gmailAppPassword?: boolean } 
 
 export function isRedirect(p: ImapPreset | Redirect | null): p is Redirect {
   return p !== null && 'redirect' in p
+}
+
+/** A name for whoever owns an address: the provider, or the connector it is redirected to. */
+export function ownerName(p: ImapPreset | Redirect): string {
+  return isRedirect(p) ? (p.redirect === 'gmail' ? 'Gmail' : 'Microsoft') : p.provider
 }
 
 /** Names for the help text, in the order an owner is likely to ask. */

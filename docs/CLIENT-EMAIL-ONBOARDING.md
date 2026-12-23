@@ -440,9 +440,9 @@ node dist/scripts/imap-auth.js add --account client@gmail.com --app-password
 Google's servers are fixed (imap.gmail.com 993, smtp.gmail.com 587 with
 STARTTLS required), and Gmail files its own Sent copy, so nothing is appended.
 Sending uses 587 rather than 465 because some hosts block outgoing 465 (Hetzner
-does on new accounts). A Gmail mailbox connected before 1.109.4 keeps 465:
-if sending from it times out, run `remove`, store the app password again with
-`/secret set` (`remove` deletes it from the vault), then `add`.
+does on new accounts). A Gmail mailbox connected before 1.109.4 moves to 587
+by itself: a known provider's mailbox always uses the provider's current
+servers, whatever its saved entry says, so nothing needs reconnecting.
 
 **One address, one connection.** `add` refuses an address already connected
 with `/connect gmail`; run `/connect remove gmail <address>` first if the

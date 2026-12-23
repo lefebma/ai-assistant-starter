@@ -22,6 +22,7 @@ import {
   loadPassword,
   passwordSecretName,
   removeAccount,
+  vaultNameClash,
   saveAccount,
   savePassword,
   type ImapAccount,
@@ -82,8 +83,13 @@ function usageOr(cmd: string, usage: string): string {
   throw new Error(`Unknown command "${cmd}".\n${usage}`)
 }
 
+/**
+ * The domain must be a plain host name (letters, digits and inner hyphens,
+ * dot-separated, ending in letters): no trailing dot or stray punctuation,
+ * which would otherwise read the same vault entries as the real address.
+ */
 function looksLikeAddress(s: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)
+  return /^[^\s@]+@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i.test(s)
 }
 
 // ---------------------------------------------------------------- imap-auth
@@ -103,6 +109,12 @@ Presets: ${PRESET_PROVIDERS.join(', ')}, and Gmail with --app-password. The app 
 function settingsFor(address: string, flags: Flags): ImapAccount {
   const preset = presetFor(address, { gmailAppPassword: flags['app-password'] === true })
   if (isRedirect(preset)) throw new Error(preset.message)
+  const clash = vaultNameClash(address)
+  if (clash) {
+    throw new Error(
+      `${address} shares its vault names with ${clash} mailboxes, so it cannot be connected. Nothing changed. Check the address for a typo.`
+    )
+  }
   const imapHost = str(flags, 'imap-host')
   const smtpHost = str(flags, 'smtp-host')
   // A known provider's servers are fixed. Otherwise a prompt-injected
