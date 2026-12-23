@@ -285,7 +285,9 @@ async function start() {
   setupVoiceCall()
   if (!narrow.matches && window.innerWidth >= 1280) setFilesOpen(true)
   await Promise.all([loadProjects(), loadGoals(), loadStatus(), loadDefaults(), loadTip(), loadGeneral()])
-  $('input').focus()
+  // Inside the app on a phone a focused chat box brings the keyboard up on
+  // every launch, covering the header (ADO #213); a tap on the box does it.
+  if (!(api.isAppMode() && matchMedia('(pointer: coarse)').matches)) $('input').focus()
 }
 
 // ---------- drawers and files panel ----------

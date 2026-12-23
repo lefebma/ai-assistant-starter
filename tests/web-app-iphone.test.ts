@@ -1,5 +1,6 @@
 /**
- * ADO #214 and #215, Havn iPhone app.
+ * ADO #213, #214 and #215, Havn iPhone app.
+ * #213: the app opens without the keyboard covering half the screen.
  * #214: while a voice call is on (connecting, live or ending) the app keeps the
  * screen on; as soon as it is over, however it ends, normal sleep comes back.
  * #215: a microphone the app is not allowed to use says where to turn it on
@@ -147,5 +148,14 @@ describe('a blocked microphone says where to turn it on (ADO #215)', () => {
   it('the page tells both which one it is', () => {
     expect(js.match(/micProblem\(err, \{ app: api\.isAppMode\(\) \}\)/g)?.length).toBe(2)
     expect(js.match(/callProblem\(err, \{ app: api\.isAppMode\(\) \}\)/g)?.length).toBe(1)
+  })
+})
+
+describe('the app opens without the keyboard (ADO #213)', () => {
+  const start = js.slice(js.indexOf('async function start()'), js.indexOf('// ---------- drawers and files panel'))
+
+  it('start() leaves the chat box unfocused inside the app on a touch screen, so no keyboard pops up and hides the header', () => {
+    expect(start).toContain("if (!(api.isAppMode() && matchMedia('(pointer: coarse)').matches)) $('input').focus()")
+    expect(start).not.toMatch(/\n  \$\('input'\)\.focus\(\)/)
   })
 })
