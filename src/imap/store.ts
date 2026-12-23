@@ -9,7 +9,7 @@
  * same thing as "connected".
  */
 import { defaultVault } from '../vault/index.js'
-import type { ServerEndpoint } from './presets.js'
+import { isRedirect, ownerName, presetFor, type ImapPreset, type ServerEndpoint } from './presets.js'
 
 export interface ImapVault {
   get(name: string): string | undefined
@@ -38,6 +38,34 @@ function slug(address: string): string {
   const s = address.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '')
   if (!s) throw new Error('Email address cannot be empty.')
   return s
+}
+
+/**
+ * The provider whose mailboxes share this address's vault names when it is not
+ * the address's own, else null. The names flatten punctuation, so an address
+ * that ends in a provider's domain once punctuation is gone (a subdomain, or a
+ * dot moved across the @) reads the same password entry as a real mailbox
+ * there. Such an address must never get servers of its own, or the password
+ * stored for that mailbox could be sent to them. Microsoft is left out: its
+ * addresses are always sent to the Outlook skill and never store a password.
+ */
+export function vaultNameClash(address: string): string | null {
+  const own = presetFor(address, { gmailAppPassword: true })
+  const ownName = own ? ownerName(own) : null
+  const parts = slug(address).split('_')
+  // From 0: a local part of only punctuation leaves nothing but the domain.
+  for (let i = 0; i < parts.length; i++) {
+    const p = presetFor(`x@${parts.slice(i).join('.').toLowerCase()}`, { gmailAppPassword: true })
+    if (!p || (isRedirect(p) && p.redirect === 'outlook')) continue
+    if (ownerName(p) !== ownName) return ownerName(p)
+  }
+  return null
+}
+
+/** A known provider's preset for an address (Gmail included), else null. */
+function fixedPreset(address: string): ImapPreset | null {
+  const p = presetFor(address, { gmailAppPassword: true })
+  return p && !isRedirect(p) ? p : null
 }
 
 export function accountSecretName(address: string): string {
@@ -79,19 +107,31 @@ function validEndpoint(e: unknown): e is ServerEndpoint {
   return !!x && typeof x.host === 'string' && typeof x.port === 'number' && typeof x.secure === 'boolean'
 }
 
-/** Null for absent or unreadable: a corrupt entry means "connect it again", not a crash. */
+/**
+ * Null for absent or unreadable: a corrupt entry means "connect it again", not
+ * a crash. A known provider's mailbox always gets that provider's servers,
+ * whatever the entry says: the entry is only a record, and the password must
+ * not follow it anywhere else. That also moves a mailbox saved before a
+ * provider's servers changed (Gmail's 465 to 587 in 1.109.4) without a reconnect.
+ */
 export function loadAccount(address: string, vault: ImapVault = defaultVault()): ImapAccount | null {
   const raw = vault.get(accountSecretName(address))
   if (!raw) return null
   try {
     const a = JSON.parse(raw) as Partial<ImapAccount>
     if (typeof a.address !== 'string' || !validEndpoint(a.imap) || !validEndpoint(a.smtp)) return null
+    // Entry names are cut at 64, so a long address can land on another's entry.
+    if (slug(a.address) !== slug(address)) return null
+    if (vaultNameClash(a.address)) return null
+    const own = presetFor(a.address, { gmailAppPassword: true })
+    if (isRedirect(own)) return null
+    const preset = fixedPreset(a.address)
     return {
       address: a.address,
-      provider: typeof a.provider === 'string' ? a.provider : 'IMAP',
-      imap: a.imap,
-      smtp: a.smtp,
-      savesSent: a.savesSent === true,
+      provider: preset ? preset.provider : typeof a.provider === 'string' ? a.provider : 'IMAP',
+      imap: preset ? { ...preset.imap } : a.imap,
+      smtp: preset ? { ...preset.smtp } : a.smtp,
+      savesSent: preset ? preset.savesSent : a.savesSent === true,
       ...(typeof a.user === 'string' && a.user ? { user: a.user } : {}),
     }
   } catch {
