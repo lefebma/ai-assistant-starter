@@ -109,6 +109,30 @@ describe('web app smoke', () => {
     await ctx2.close()
   })
 
+  it('a box that never answers the first call shows Cannot reach and Try again within 15 seconds (ADO #220)', async () => {
+    const { ctx, page: first } = await signedIn()
+    await first.close()
+    let release = () => {}
+    const released = new Promise<void>((r) => (release = r))
+    await ctx.route(srv.base + '/api/web/me', async (route) => {
+      await released
+      await route.abort('failed').catch(() => {})
+    })
+    const page = await ctx.newPage()
+    const started = Date.now()
+    await page.goto(srv.base + '/app')
+    await page.locator('#signin-retry').waitFor({ state: 'visible', timeout: 15_000 })
+    expect(Date.now() - started).toBeLessThan(15_000)
+    await expectLoc(page.locator('#signin-note')).toContainText('Cannot reach your assistant')
+    await shot(page, 'no-answer')
+    // The box answers again: Try again opens the app on the same session.
+    release()
+    await ctx.unroute(srv.base + '/api/web/me')
+    await page.locator('#signin-retry').click()
+    await page.locator('#app').waitFor({ state: 'visible', timeout: 10_000 })
+    await ctx.close()
+  }, 40_000)
+
   it('shows Sign in with no session', async () => {
     const ctx = await newBrowser()
     const page = await ctx.newPage()

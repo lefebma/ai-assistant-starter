@@ -175,14 +175,13 @@ function signedOut(message) {
   showSignedOut(message)
 }
 
-// The box could not be reached. Inside the app the page comes from the app
-// itself, so it says so and offers to try again; the app keeps its token.
+// The box could not be reached, or took the connection and never answered
+// (ADO #220). It says so and offers to try again; inside the app the page comes
+// from the app itself, which keeps its token.
 function cannotReach() {
   showSignedOut('Cannot reach your assistant right now.')
-  if (api.isAppMode()) {
-    show($('signin-app-connect'), false)
-    show($('signin-retry'))
-  }
+  show($('signin-retry'))
+  if (api.isAppMode()) show($('signin-app-connect'), false)
 }
 
 api.setSignedOutHandler(() => signedOut(''))
@@ -196,6 +195,10 @@ $('signin-retry').addEventListener('click', () => {
 $('signin-app-connect').addEventListener('click', () => {
   location.href = 'capacitor://localhost/?connect=1'
 })
+
+// How long the page's first call may take before it shows Cannot reach
+// (ADO #220). Only this call has a limit: replies, voice and uploads can be slow.
+const FIRST_CALL_MS = 12_000
 
 async function boot() {
   const hash = location.hash || ''
@@ -214,7 +217,7 @@ async function boot() {
     if (!ok) {
       // A link that already worked once may still have left a valid session.
       try {
-        state.me = await api.get('/api/web/me')
+        state.me = await api.get('/api/web/me', { timeout: FIRST_CALL_MS })
       } catch {
         showSignedOut('That link has expired or was already used. Ask for a new one.')
         return
@@ -222,7 +225,7 @@ async function boot() {
     }
   }
   try {
-    state.me = state.me || (await api.get('/api/web/me'))
+    state.me = state.me || (await api.get('/api/web/me', { timeout: FIRST_CALL_MS }))
   } catch (err) {
     if (err.status !== 401) cannotReach()
     return

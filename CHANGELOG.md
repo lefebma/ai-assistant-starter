@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.109.1 - 2026-12-22
+
+- **Fixed: the web app no longer sits on its logo when your assistant stops answering.** If your assistant's computer took the connection but never replied (frozen, overloaded or stuck behind a proxy), the web app and the Havn iPhone app showed the logo for a minute or more. They now show "Cannot reach your assistant right now" within about 12 seconds, with a Try again button that opens the chat once your assistant answers. You stay signed in. Only that first check has a time limit: long replies, voice calls and large uploads are not cut short.
+
 ## 1.109.0 - 2026-12-22
 
 - **Groundwork for the Havn iPhone app's App Store version.** The App Store version of the app will carry its own screens instead of loading the web app from your assistant, so it needs a sign-in of its own. Your assistant can now sign the app in with a token the iPhone keeps in its Keychain, and answers the app's requests (and nobody else's) from inside the app. The app shows in Settings > Signed-in devices as "Havn app (iPhone)", and signing out there, `/app signout` in your chat, or removing the chat signs it out like any browser. The web app in a browser is unchanged. Nothing to set up: this only matters once that version of the app is available.

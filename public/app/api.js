@@ -91,9 +91,32 @@ async function check(res) {
   throw new ApiError(res.status, body && body.error, body)
 }
 
-export async function get(path) {
-  const res = await check(await apiFetch(path, { headers: { Accept: 'application/json' } }))
-  return readBody(res)
+/**
+ * GET JSON. `timeout` (ms) is for the page's first call only (ADO #220): a box
+ * that takes the connection but never answers would otherwise leave the logo
+ * up until the browser gives up, a minute or more. Past the limit the request
+ * is stopped and this throws a TypeError, which the page already reads as
+ * "cannot reach". The limit covers the whole answer, body included.
+ */
+export async function get(path, { timeout = 0 } = {}) {
+  if (!timeout) {
+    const res = await check(await apiFetch(path, { headers: { Accept: 'application/json' } }))
+    return readBody(res)
+  }
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), timeout)
+  try {
+    const res = await check(await apiFetch(path, { headers: { Accept: 'application/json' }, signal: ctl.signal }))
+    const body = await readBody(res)
+    // readBody turns a cut-off body into null; that must not pass for an answer.
+    if (ctl.signal.aborted) throw new TypeError('no answer in time')
+    return body
+  } catch (err) {
+    if (ctl.signal.aborted) throw new TypeError('no answer in time')
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** GET a file as a Blob, with the filename the server suggested (card #287). */
