@@ -186,6 +186,9 @@ function cannotReach() {
 
 api.setSignedOutHandler(() => signedOut(''))
 
+// A page that loads (or reloads mid-call) starts with normal sleep (ADO #214).
+api.keepAwake(false)
+
 $('signin-retry').addEventListener('click', () => {
   show($('signin'), false)
   show($('boot'))
@@ -2278,7 +2281,7 @@ async function beginDictation() {
   } catch (err) {
     session.cancel()
     endDictation()
-    note($('composer-note'), micProblem(err))
+    note($('composer-note'), micProblem(err, { app: api.isAppMode() }))
     return
   }
   if (dictate.session !== session) return
@@ -2296,7 +2299,7 @@ async function finishDictation(message = '') {
   try {
     words = await session.stop()
   } catch (err) {
-    problem = micProblem(err)
+    problem = micProblem(err, { app: api.isAppMode() })
     // The box said it cannot transcribe after all: use the browser next time, if it can.
     if (err && err.status === 503) {
       dictate.mode = dictationMode({ transcribe: false })
@@ -2368,6 +2371,9 @@ function paintCall() {
   btn.classList.toggle('working', busy)
   btn.classList.toggle('unavailable', !phase && Boolean(vc.block))
   btn.setAttribute('aria-pressed', String(Boolean(phase)))
+  // Inside the app the screen stays on while a call is on, and sleeps again as
+  // soon as it is over, however it ended (ADO #214).
+  api.keepAwake(Boolean(phase))
   const label = on ? 'End the voice chat' : phase === 'connecting' ? 'Connecting the voice chat. Tap to cancel' : phase === 'ending' ? 'Ending the voice chat' : 'Start a voice chat'
   btn.setAttribute('aria-label', label)
   btn.title = label
@@ -2455,7 +2461,7 @@ async function startCall() {
   } catch (err) {
     if (vc.call !== call) return
     clearCall()
-    if (!(err && err.stopped)) note($('composer-note'), callProblem(err))
+    if (!(err && err.stopped)) note($('composer-note'), callProblem(err, { app: api.isAppMode() }))
     else if (vc.restart) restartCall()
     return
   }
@@ -2559,6 +2565,7 @@ $('call-mute').addEventListener('click', () => {
   paintCall()
 })
 window.addEventListener('pagehide', leaveCall)
+window.addEventListener('pagehide', () => api.keepAwake(false))
 
 // ---------- command suggestions ----------
 
