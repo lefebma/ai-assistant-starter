@@ -85,11 +85,17 @@ interface AppPage {
   seen: Seen[]
   /** What the page told the app through its message handler. */
   told(): Promise<unknown[]>
+  /** Let the paths in hangPaths answer again (ADO #220). */
+  release(): void
   close(): Promise<void>
 }
 
-async function openApp(token: string, opts: { box?: string; failPaths?: string[] } = {}): Promise<AppPage> {
+async function openApp(token: string, opts: { box?: string; failPaths?: string[]; hangPaths?: string[] } = {}): Promise<AppPage> {
   const box = opts.box ?? srv.base
+  // Paths that take the connection and never answer, as a frozen box does, until release().
+  const hanging = new Set(opts.hangPaths ?? [])
+  let release = () => {}
+  const released = new Promise<void>((r) => (release = r))
   const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 } })
   const seen: Seen[] = []
   const client = '10.40.1.' + nextClient++
@@ -112,6 +118,11 @@ async function openApp(token: string, opts: { box?: string; failPaths?: string[]
     const req = route.request()
     // A request that never reaches the box, as on a dropped connection.
     if (opts.failPaths?.includes(new URL(req.url()).pathname)) return route.abort('failed')
+    if (hanging.has(new URL(req.url()).pathname)) {
+      await released
+      // The page has given up on it by now; there is nothing left to answer.
+      return route.abort('failed').catch(() => {})
+    }
     const headers = { ...req.headers(), origin: APP_ORIGIN, 'x-forwarded-for': client }
     const res = await route.fetch({ headers })
     const out = res.headers()
@@ -144,6 +155,10 @@ async function openApp(token: string, opts: { box?: string; failPaths?: string[]
     page,
     seen,
     told: () => page.evaluate(() => (window as unknown as { __told: unknown[] }).__told),
+    release() {
+      hanging.clear()
+      release()
+    },
     async close() {
       await ctx.unrouteAll({ behavior: 'ignoreErrors' })
       await ctx.close()
@@ -285,4 +300,28 @@ describe('web app inside the iPhone app (ADO #217)', () => {
     expect(await bearerWorks(token)).toBe(200)
     await app.close()
   })
+
+  it('a box that takes the connection but never answers shows Try again within 15 seconds (ADO #220)', async () => {
+    const token = await appToken()
+    const started = Date.now()
+    const app = await openApp(token, { hangPaths: ['/api/web/me'] })
+    const { page, told } = app
+    await page.locator('#signin-retry').waitFor({ state: 'visible', timeout: 15_000 })
+    const took = Date.now() - started
+    expect(took).toBeLessThan(15_000)
+    // The logo stays up while the box might still answer.
+    expect(took).toBeGreaterThan(8_000)
+    await expectLoc(page.locator('#signin-note')).toContainText('Cannot reach your assistant')
+    await expectLoc(page.locator('#signin-app-connect')).toBeHidden()
+    // A box that does not answer is not a sign-out: the app keeps its token.
+    expect(await told()).toEqual([])
+    await shot(page, '06-no-answer')
+    // Once the box answers, Try again opens the app with the same token.
+    app.release()
+    await page.locator('#signin-retry').click()
+    await page.locator('#app').waitFor({ state: 'visible', timeout: 10_000 })
+    expect(await told()).toEqual([])
+    expect(await bearerWorks(token)).toBe(200)
+    await app.close()
+  }, 40_000)
 })

@@ -109,6 +109,52 @@ describe('web app smoke', () => {
     await ctx2.close()
   })
 
+  it('a box that never answers the first call shows Cannot reach and Try again within 15 seconds (ADO #220)', async () => {
+    const { ctx, page: first } = await signedIn()
+    await first.close()
+    let release = () => {}
+    const released = new Promise<void>((r) => (release = r))
+    await ctx.route(srv.base + '/api/web/me', async (route) => {
+      await released
+      await route.abort('failed').catch(() => {})
+    })
+    const page = await ctx.newPage()
+    const started = Date.now()
+    await page.goto(srv.base + '/app')
+    await page.locator('#signin-retry').waitFor({ state: 'visible', timeout: 15_000 })
+    expect(Date.now() - started).toBeLessThan(15_000)
+    await expectLoc(page.locator('#signin-note')).toContainText('Cannot reach your assistant')
+    await shot(page, 'no-answer')
+    // The box answers again: Try again opens the app on the same session.
+    release()
+    await ctx.unroute(srv.base + '/api/web/me')
+    await page.locator('#signin-retry').click()
+    await page.locator('#app').waitFor({ state: 'visible', timeout: 10_000 })
+    await ctx.close()
+  }, 40_000)
+
+  it('a new link pasted while the first call hangs signs in, and the old call giving up does not undo it (ADO #220)', async () => {
+    const ctx = await newBrowser()
+    let hang = true
+    await ctx.route(srv.base + '/api/web/me', async (route) => {
+      if (!hang) return route.continue()
+      await new Promise((r) => setTimeout(r, 20_000))
+      await route.abort('failed').catch(() => {})
+    })
+    const page = await ctx.newPage()
+    await page.goto(srv.base + '/app')
+    await page.waitForTimeout(1_000)
+    // The box answers again and a fresh link arrives in the address while the first call still hangs.
+    hang = false
+    await page.goto(srv.signInLink())
+    await page.locator('#app').waitFor({ state: 'visible', timeout: 10_000 })
+    // Past the first call's limit: the app is still open, no Cannot reach on top of it.
+    await page.waitForTimeout(13_000)
+    await expectLoc(page.locator('#app')).toBeVisible()
+    await expectLoc(page.locator('#signin')).toBeHidden()
+    await ctx.close()
+  }, 45_000)
+
   it('shows Sign in with no session', async () => {
     const ctx = await newBrowser()
     const page = await ctx.newPage()

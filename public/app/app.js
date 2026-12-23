@@ -175,14 +175,13 @@ function signedOut(message) {
   showSignedOut(message)
 }
 
-// The box could not be reached. Inside the app the page comes from the app
-// itself, so it says so and offers to try again; the app keeps its token.
+// The box could not be reached, or took the connection and never answered
+// (ADO #220). It says so and offers to try again; inside the app the page comes
+// from the app itself, which keeps its token.
 function cannotReach() {
   showSignedOut('Cannot reach your assistant right now.')
-  if (api.isAppMode()) {
-    show($('signin-app-connect'), false)
-    show($('signin-retry'))
-  }
+  show($('signin-retry'))
+  if (api.isAppMode()) show($('signin-app-connect'), false)
 }
 
 api.setSignedOutHandler(() => signedOut(''))
@@ -197,7 +196,19 @@ $('signin-app-connect').addEventListener('click', () => {
   location.href = 'capacitor://localhost/?connect=1'
 })
 
+// How long the page's first calls (the link exchange, then /api/web/me) may take
+// before it shows Cannot reach (ADO #220). Nothing else has a limit: replies,
+// voice and uploads can be slow.
+const FIRST_CALL_MS = 12_000
+
+// Each boot() run has a number; one that a newer run (Try again, a new link in
+// the address) has replaced stops at its next step, so a late timeout can never
+// take a working chat back to Cannot reach.
+let bootRun = 0
+
 async function boot() {
+  const run = ++bootRun
+  const stale = () => run !== bootRun
   const hash = location.hash || ''
   // The iPhone app arrives signed in: a link in the address never applies there.
   const m = api.isAppMode() ? null : hash.match(/(?:^#|&)token=([^&]+)/)
@@ -207,26 +218,35 @@ async function boot() {
     state.me = null
     let ok = false
     try {
-      ok = await api.exchange(decodeURIComponent(m[1]))
-    } catch {
+      ok = await api.exchange(decodeURIComponent(m[1]), { timeout: FIRST_CALL_MS })
+    } catch (err) {
+      if (stale()) return
+      if (err instanceof TypeError) return cannotReach()
       ok = false
     }
+    if (stale()) return
     if (!ok) {
       // A link that already worked once may still have left a valid session.
       try {
-        state.me = await api.get('/api/web/me')
-      } catch {
+        state.me = await api.get('/api/web/me', { timeout: FIRST_CALL_MS })
+      } catch (err) {
+        if (stale()) return
+        if (err instanceof TypeError) return cannotReach()
         showSignedOut('That link has expired or was already used. Ask for a new one.')
         return
       }
     }
   }
   try {
-    state.me = state.me || (await api.get('/api/web/me'))
+    state.me = state.me || (await api.get('/api/web/me', { timeout: FIRST_CALL_MS }))
   } catch (err) {
+    if (stale()) return
     if (err.status !== 401) cannotReach()
     return
   }
+  if (stale()) return
+  // Anything but an account (an empty or garbled answer) is not the box answering.
+  if (!state.me || typeof state.me !== 'object') return cannotReach()
   start()
 }
 
