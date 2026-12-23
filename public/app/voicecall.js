@@ -36,7 +36,7 @@ export function callProblem(err, { app = false } = {}) {
   const name = (err && err.name) || ''
   if (name === 'NotAllowedError' || name === 'SecurityError') {
     // Inside the Havn app the switch is in the device's Settings (ADO #215).
-    if (app) return 'Havn is not allowed to use the microphone. Turn it on in Settings > Havn > Microphone, then tap the voice chat button again.'
+    if (app) return 'Havn is not allowed to use the microphone. Open the Settings app, find Havn and turn on Microphone, then tap the voice chat button again.'
     return "The microphone is blocked for this page. Allow it in your browser's settings for this site, then tap the voice chat button again."
   }
   if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'No microphone found. Connect one, then try again.'

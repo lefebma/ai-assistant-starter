@@ -4,7 +4,8 @@
  * #214: while a voice call is on (connecting, live or ending) the app keeps the
  * screen on; as soon as it is over, however it ends, normal sleep comes back.
  * #215: a microphone the app is not allowed to use says where to turn it on
- * (the device's Settings, not a browser's site settings).
+ * (the device's Settings, not a browser's site settings). The wording avoids a
+ * Settings path, which moved under Apps in iOS 18 (the app supports iOS 16).
  */
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -90,8 +91,10 @@ describe('api.keepAwake (ADO #214)', () => {
 describe('the page keeps the screen on only while a call is on (ADO #214)', () => {
   const paint = js.slice(js.indexOf('function paintCall()'), js.indexOf('/** The live captions'))
 
-  it('paintCall, which runs on every call change and when a call is cleared, sets it from the call phase', () => {
-    expect(paint).toContain('api.keepAwake(Boolean(phase))')
+  it('paintCall, which runs on every call change and when a call is cleared, keeps it on only while connecting or live', () => {
+    // Not while ending: the microphone is already let go, and the hang-up
+    // request can wait a minute on a half-open network.
+    expect(paint).toContain("api.keepAwake(phase === 'connecting' || phase === 'live')")
   })
 
   it('every way a call ends goes through clearCall, which repaints', () => {
@@ -119,18 +122,26 @@ describe('the page keeps the screen on only while a call is on (ADO #214)', () =
 describe('a blocked microphone says where to turn it on (ADO #215)', () => {
   const denied = Object.assign(new Error('denied'), { name: 'NotAllowedError' })
 
-  it('in the app: dictation points to Settings > Havn > Microphone', () => {
+  it('in the app: dictation points to the Settings app, Havn, Microphone', () => {
     const msg = micProblem(denied, { app: true })
-    expect(msg).toContain('Settings > Havn > Microphone')
+    expect(msg).toContain('Open the Settings app, find Havn and turn on Microphone')
     expect(msg).not.toMatch(/browser/i)
     expect(msg).toContain('tap the microphone again')
   })
 
   it('in the app: a voice call points there too', () => {
     const msg = callProblem(denied, { app: true })
-    expect(msg).toContain('Settings > Havn > Microphone')
+    expect(msg).toContain('Open the Settings app, find Havn and turn on Microphone')
     expect(msg).not.toMatch(/browser/i)
     expect(msg).toContain('voice chat button again')
+  })
+
+  it('in the app: speech recognition refused (dictation on a box without transcription) names both switches', () => {
+    for (const code of ['not-allowed', 'service-not-allowed']) {
+      const msg = micProblem({ error: code }, { app: true })
+      expect(msg).toContain('turn on Microphone and Speech Recognition')
+      expect(msg).not.toMatch(/browser/i)
+    }
   })
 
   it("in a browser nothing changes: it points to the browser's site settings", () => {
@@ -157,5 +168,16 @@ describe('the app opens without the keyboard (ADO #213)', () => {
   it('start() leaves the chat box unfocused inside the app on a touch screen, so no keyboard pops up and hides the header', () => {
     expect(start).toContain("if (!(api.isAppMode() && matchMedia('(pointer: coarse)').matches)) $('input').focus()")
     expect(start).not.toMatch(/\n  \$\('input'\)\.focus\(\)/)
+  })
+})
+
+describe('a voice call shows Connecting while it connects (found with ADO #214)', () => {
+  const sc = js.slice(js.indexOf('async function startCall()'), js.indexOf('function clearCall()'))
+
+  it('startCall paints after start() has set the phase, not before', () => {
+    // start() sets phase "connecting" before its first await; painting before
+    // calling it left the button and the screen as if no call had begun.
+    expect(sc).toMatch(/const starting = call\.start\(\)\n  paintCall\(\)\n  try \{\n    await starting/)
+    expect(sc).not.toMatch(/vc\.call = call\n  paintCall\(\)/)
   })
 })

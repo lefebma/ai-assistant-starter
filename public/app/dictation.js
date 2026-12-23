@@ -73,8 +73,13 @@ export function micProblem(err, { app = false } = {}) {
   const name = (err && (err.name || err.error || err.code)) || ''
   const status = err && err.status
   if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'not-allowed' || name === 'service-not-allowed') {
-    // Inside the Havn app the switch is in the device's Settings (ADO #215).
-    if (app) return 'Havn is not allowed to use the microphone. Turn it on in Settings > Havn > Microphone, then tap the microphone again.'
+    // Inside the Havn app the switches are in the device's Settings (ADO #215). No
+    // Settings path: it moved under Apps in iOS 18. The browser's own speech
+    // recognition (no transcription on the box) needs Speech Recognition too.
+    if (app && (name === 'not-allowed' || name === 'service-not-allowed')) {
+      return 'Havn is not allowed to use the microphone or speech recognition. Open the Settings app, find Havn and turn on Microphone and Speech Recognition, then tap the microphone again.'
+    }
+    if (app) return 'Havn is not allowed to use the microphone. Open the Settings app, find Havn and turn on Microphone, then tap the microphone again.'
     return 'The microphone is blocked for this page. Allow it in your browser\'s settings for this site, then tap the microphone again.'
   }
   if (name === 'NotFoundError' || name === 'OverconstrainedError' || name === 'audio-capture') {

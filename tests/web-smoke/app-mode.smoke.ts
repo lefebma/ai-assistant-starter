@@ -342,6 +342,7 @@ describe('web app inside the iPhone app (ADO #217)', () => {
     try {
       const token = await appToken()
       let sessions = 0
+      let answerAfterMs = 0
       const app = await openApp(token, {
         browser: callBrowser,
         before: async (ctx) => {
@@ -362,6 +363,7 @@ describe('web app inside the iPhone app (ADO #217)', () => {
           await ctx.route(/\/api\/web\/conversations\/[^/]+\/voice$/, async (route) => {
             if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': PAGE_SITE, 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST' } })
             const { sdp } = route.request().postDataJSON() as { sdp: string }
+            if (answerAfterMs) await new Promise((r) => setTimeout(r, answerAfterMs))
             const answer = await service!.evaluate(async (offer: string) => {
               const w = window as unknown as { pc?: RTCPeerConnection; dc?: RTCDataChannel }
               w.pc?.close()
@@ -415,10 +417,13 @@ describe('web app inside the iPhone app (ADO #217)', () => {
       await expectLoc(page.locator('#composer-note')).toContainText('dropped')
 
       // Call 3: cancelled while connecting.
+      const before = (await awake()).length
+      answerAfterMs = 2000 // the voice service is slow to answer this one
       await page.locator('#call').click()
+      await page.locator('#call.working').waitFor({ timeout: 5_000 })
       await page.locator('#call').click()
       await page.locator('#call-bar').waitFor({ state: 'hidden', timeout: 15_000 })
-      expect((await awake()).at(-1)).toBe('off')
+      expect((await awake()).slice(before)).toEqual(['on', 'off'])
       // Never told twice in a row: only changes reach the plugin.
       const log = await awake()
       for (let i = 1; i < log.length; i++) expect(log[i]).not.toBe(log[i - 1])

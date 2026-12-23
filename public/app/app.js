@@ -2373,9 +2373,11 @@ function paintCall() {
   btn.classList.toggle('working', busy)
   btn.classList.toggle('unavailable', !phase && Boolean(vc.block))
   btn.setAttribute('aria-pressed', String(Boolean(phase)))
-  // Inside the app the screen stays on while a call is on, and sleeps again as
-  // soon as it is over, however it ended (ADO #214).
-  api.keepAwake(Boolean(phase))
+  // Inside the app the screen stays on while a call connects and runs, and
+  // sleeps again as soon as it is over, however it ended (ADO #214). Not while
+  // ending: the microphone is already let go, and the hang-up can wait a minute
+  // on a half-open network.
+  api.keepAwake(phase === 'connecting' || phase === 'live')
   const label = on ? 'End the voice chat' : phase === 'connecting' ? 'Connecting the voice chat. Tap to cancel' : phase === 'ending' ? 'Ending the voice chat' : 'Start a voice chat'
   btn.setAttribute('aria-label', label)
   btn.title = label
@@ -2457,9 +2459,13 @@ async function startCall() {
     }
   )
   vc.call = call
+  // start() sets the phase to connecting before its first await, so paint
+  // after calling it: painting first left Connecting... (and Tap to cancel)
+  // unshown until the call was live.
+  const starting = call.start()
   paintCall()
   try {
-    await call.start()
+    await starting
   } catch (err) {
     if (vc.call !== call) return
     clearCall()

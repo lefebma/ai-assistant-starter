@@ -2,8 +2,10 @@
 
 ## 1.109.3 - 2026-12-23
 
-- **Improved: the Havn iPhone app keeps the screen on for the whole voice call.** The screen stays on from the moment you start a voice call until it is over, including while it connects and while it ends, so the phone does not lock and cut the call short. As soon as the call ends, however it ends (End, a dropped line, leaving the chat), the phone goes back to its normal sleep. The web app in a browser is unchanged.
-- **Fixed: the Havn app says where to turn the microphone on.** If the app is not allowed to use the microphone, dictation and voice chat now say to turn it on in Settings > Havn > Microphone, instead of pointing to a browser's settings the app does not have.
+- **Improved: the Havn iPhone app keeps the screen on for the whole voice call.** The screen stays on from the moment you start a voice call until it is over, including while it connects, so the phone does not lock and cut the call short. As soon as the call ends, however it ends (End, a dropped line, leaving the chat), the phone goes back to its normal sleep. The web app in a browser is unchanged.
+- **Fixed: the Havn app says where to turn the microphone on.** If the app is not allowed to use the microphone, dictation and voice chat now say to open the Settings app, find Havn and turn on Microphone (and Speech Recognition, for dictation on an assistant without its own transcription), instead of pointing to a browser's settings the app does not have.
+- **Fixed: a voice chat shows Connecting while it connects.** Since voice chat arrived, the button showed nothing until the call was live, so Connecting... and tap to cancel never appeared. It now shows straight away, in the browser and the app.
+- **Fixed: the Havn app opens without the keyboard.** On a phone the app brought the keyboard up on every launch, which covered half the screen and pushed the menu and model picker off the top. It now opens with the chat in view; tap the message box to type. Browsers are unchanged.
 
 ## 1.109.2 - 2026-12-22
 
