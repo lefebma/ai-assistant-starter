@@ -937,6 +937,8 @@ code { font-family: var(--mono); font-size: 0.9em; }
   #settings { height: calc(100vh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
   #settings[open] { flex-direction: column; }
   .settings-shell { flex-direction: column; }
+  /* Without this the column grows with a long page and the dialog cuts it off instead of the page scrolling. */
+  .settings-shell, .settings-main { min-height: 0; }
   .settings-side { width: auto; padding: 14px 12px 8px; border-right: 0; border-bottom: 1px solid var(--line); overflow: visible; }
   .settings-side h2 { margin: 0 4px 10px; font-size: 20px; }
   .settings-nav { flex-direction: row; overflow-x: auto; gap: 4px; padding-bottom: 4px; }

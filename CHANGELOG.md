@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.110.1 - 2026-12-23
+
+- **Fixed: Settings scrolls on a phone.** On a narrow screen, in a browser or the Havn iPhone app, a settings page longer than the screen was cut off and would not scroll, so with several signed-in devices the Sign out button was out of reach. It now scrolls to the end.
+
 ## 1.110.0 - 2026-12-23
 
 - **For the operator: a sign-in link for Apple's App Review.** A demo box can now have a web app sign-in link that works more than once until it expires or is cancelled, so Apple's reviewer can sign in to the Havn iPhone app. It is off unless `REVIEW_LINK=on` is set (on a hosted box only root can set it), its sessions end when the link does, and while it is on the web chat refuses every command that could hand out another way in, and Google Drive cannot be connected. Nothing changes on any other assistant. See docs/WEB-UI.md.
