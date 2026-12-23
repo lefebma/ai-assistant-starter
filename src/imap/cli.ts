@@ -22,6 +22,7 @@ import {
   loadPassword,
   passwordSecretName,
   removeAccount,
+  vaultNameClash,
   saveAccount,
   savePassword,
   type ImapAccount,
@@ -82,7 +83,17 @@ function usageOr(cmd: string, usage: string): string {
   throw new Error(`Unknown command "${cmd}".\n${usage}`)
 }
 
+/**
+ * The domain must be a plain host name (letters, digits and inner hyphens,
+ * dot-separated, ending in letters): no trailing dot or stray punctuation,
+ * which would otherwise read the same vault entries as the real address.
+ */
 function looksLikeAddress(s: string): boolean {
+  return /^[^\s@]+@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)$/i.test(s)
+}
+
+/** The looser check remove uses, so a mailbox saved before the stricter one can still be removed. */
+function roughlyAnAddress(s: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)
 }
 
@@ -103,6 +114,12 @@ Presets: ${PRESET_PROVIDERS.join(', ')}, and Gmail with --app-password. The app 
 function settingsFor(address: string, flags: Flags): ImapAccount {
   const preset = presetFor(address, { gmailAppPassword: flags['app-password'] === true })
   if (isRedirect(preset)) throw new Error(preset.message)
+  const clash = vaultNameClash(address)
+  if (clash) {
+    throw new Error(
+      `${address} shares its vault names with ${clash} mailboxes, so it cannot be connected. Nothing changed. Check the address for a typo.`
+    )
+  }
   const imapHost = str(flags, 'imap-host')
   const smtpHost = str(flags, 'smtp-host')
   // A known provider's servers are fixed. Otherwise a prompt-injected
@@ -230,9 +247,9 @@ export async function runImapAuth(argv: string[], deps: ImapCliDeps): Promise<st
     check: 'boolean',
   })
   const address = str(flags, 'account')
-  const needAddress = (): string => {
+  const needAddress = (check = looksLikeAddress): string => {
     if (!address) throw new Error(`${cmd} needs --account with the email address.\n${AUTH_USAGE}`)
-    if (!looksLikeAddress(address)) throw new Error(`"${address}" does not look like an email address.`)
+    if (!check(address)) throw new Error(`"${address}" does not look like an email address.`)
     return address
   }
   switch (cmd) {
@@ -241,7 +258,7 @@ export async function runImapAuth(argv: string[], deps: ImapCliDeps): Promise<st
     case 'status':
       return status(address, flags['check'] === true, deps)
     case 'remove': {
-      const a = needAddress()
+      const a = needAddress(roughlyAnAddress)
       return removeAccount(a, deps.vault)
         ? `Removed ${a} and its app password. Revoke the app password at the provider too, if it is no longer needed.`
         : `${a} was not connected.`

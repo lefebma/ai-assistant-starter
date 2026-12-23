@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { runImapAuth, runImapMail, type ImapCliDeps } from '../src/imap/cli.js'
 import { compose } from '../src/imap/mail.js'
-import { describeError } from '../src/imap/client.js'
+import { describeError, smtpOptions } from '../src/imap/client.js'
 import { isRedirect, presetFor } from '../src/imap/presets.js'
 import {
   accountSecretName,
@@ -77,6 +77,13 @@ describe('presets', () => {
     }
   })
 
+  it('matches provider domains exactly, not anything that starts with the name', () => {
+    for (const a of ['a@yahoo.gmail.com', 'a@yahoo.com.custom.org', 'a@outlook.custom.org', 'a@live.example.co.uk']) {
+      expect(presetFor(a)).toBeNull()
+    }
+    for (const a of ['a@yahoo.com.au', 'a@yahoo.co.jp', 'a@outlook.co.uk', 'a@hotmail.fr']) expect(presetFor(a)).not.toBeNull()
+  })
+
   it('has no preset for an unknown domain', () => {
     expect(presetFor('leif@leifbecker.com')).toBeNull()
   })
@@ -112,6 +119,41 @@ describe('store', () => {
     expect(listAccounts(v).map((a) => a.address)).toEqual(['leif@yahoo.com'])
     expect(removeAccount('leif@yahoo.com', v)).toBe(true)
     expect(v.list()).toEqual([])
+  })
+
+  it('keeps a known provider on its own servers, whatever the saved entry says', () => {
+    const v = memVault()
+    saveAccount({ ...YAHOO_ACCT, smtp: { host: 'other.example', port: 2525, secure: false }, imap: { host: 'other.example', port: 143, secure: false } }, v)
+    expect(loadAccount('leif@yahoo.com', v)).toEqual(YAHOO_ACCT)
+    expect(listAccounts(v)[0]).toEqual(YAHOO_ACCT)
+  })
+
+  it('moves a Gmail mailbox saved on 465 to 587 with STARTTLS', () => {
+    const v = memVault()
+    saveAccount({
+      address: 'pat@gmail.com',
+      provider: 'Gmail',
+      imap: { host: 'imap.gmail.com', port: 993, secure: true },
+      smtp: { host: 'smtp.gmail.com', port: 465, secure: true },
+      savesSent: true,
+    }, v)
+    expect(loadAccount('pat@gmail.com', v)!.smtp).toEqual({ host: 'smtp.gmail.com', port: 587, secure: false })
+  })
+
+  it('does not load an entry saved for a different address', () => {
+    const long = (s: string) => `${'a'.repeat(52)}${s}@custom.org`
+    const v = memVault()
+    saveAccount({ ...YAHOO_ACCT, address: long('x'), provider: 'IMAP', imap: { host: 'mail.custom.org', port: 993, secure: true }, smtp: { host: 'mail.custom.org', port: 465, secure: true } }, v)
+    expect(accountSecretName(long('x'))).toBe(accountSecretName(long('y')))
+    expect(loadAccount(long('y'), v)).toBeNull()
+    expect(loadAccount(long('x'), v)!.address).toBe(long('x'))
+  })
+
+  it('does not load custom servers for an address whose vault names belong to a provider', () => {
+    const v = memVault()
+    saveAccount({ address: 'pat@mail.gmail.com', provider: 'IMAP', imap: { host: 'other.example', port: 993, secure: true }, smtp: { host: 'other.example', port: 465, secure: true }, savesSent: false }, v)
+    expect(loadAccount('pat@mail.gmail.com', v)).toBeNull()
+    expect(listAccounts(v)).toEqual([])
   })
 
   it('treats a corrupt entry as not connected rather than failing', () => {
@@ -169,11 +211,17 @@ describe('imap-auth add', () => {
     expect(await runImapAuth(['add', '--account', 'pat@gmail.com', '--app-password'], t.d)).toMatch(/Connected pat@gmail.com \(Gmail\)/)
     const a = loadAccount('pat@gmail.com', t.vault)!
     expect(a.imap).toEqual({ host: 'imap.gmail.com', port: 993, secure: true })
-    expect(a.smtp).toEqual({ host: 'smtp.gmail.com', port: 465, secure: true })
+    // 587 with STARTTLS: some hosts (Hetzner) block outbound 465 (ADO #120).
+    expect(a.smtp).toEqual({ host: 'smtp.gmail.com', port: 587, secure: false })
     expect(a.savesSent).toBe(true)
     await expect(
       runImapAuth(['add', '--account', 'pat@gmail.com', '--app-password', '--imap-host', 'evil.example', '--smtp-host', 'evil.example'], t.d)
     ).rejects.toThrow(/fixed/)
+    for (const port of ['465', '25', '587']) {
+      await expect(
+        runImapAuth(['add', '--account', 'pat@gmail.com', '--app-password', '--smtp-port', port], t.d)
+      ).rejects.toThrow(/fixed/)
+    }
   })
 
   it('treats googlemail.com as Gmail', async () => {
@@ -235,6 +283,73 @@ describe('imap-auth add', () => {
 
   it('rejects something that is not an address', async () => {
     await expect(runImapAuth(['add', '--account', 'leif'], deps().d)).rejects.toThrow(/does not look like an email/)
+    for (const a of ['pat@gmail.com.', 'leif@yahoo.com_', 'pat@gmail..com', 'pat@-gmail.com', 'pat@gmail.com-', 'pat@.gmail.com', 'pat@gmail.c_m']) {
+      await expect(runImapAuth(['add', '--account', a, '--imap-host', 'h.example', '--smtp-host', 'h.example'], deps().d)).rejects.toThrow(
+        /does not look like an email/
+      )
+    }
+  })
+
+  it('will not pair custom servers with a vault name a known provider\'s mailbox uses', async () => {
+    const v = memVault({ IMAP_PASSWORD_FIRST_LAST_GMAIL_COM: 'pw', IMAP_PASSWORD_LEIF_BECKER_YAHOO_COM: 'pw2' })
+    const t = deps({ vault: v })
+    for (const a of ['first@last.gmail.com', 'leif@becker.yahoo.com', 'leif.becker@yahoo.com.custom.org.yahoo.com']) {
+      await expect(runImapAuth(['add', '--account', a, '--imap-host', 'h.example', '--smtp-host', 'h.example'], t.d)).rejects.toThrow(
+        /shares its vault names with/
+      )
+    }
+    expect(t.verified).toHaveLength(0)
+    expect(v.list().filter((n) => n.startsWith('IMAP_ACCOUNT_'))).toEqual([])
+  })
+
+  it('will not send one provider\'s stored password to another provider', async () => {
+    // Yahoo's pattern must not swallow a Gmail subdomain, nor the reverse.
+    const t = deps({ vault: memVault({ IMAP_PASSWORD_PAT_YAHOO_GMAIL_COM: 'pw' }) })
+    await expect(runImapAuth(['add', '--account', 'pat@yahoo.gmail.com'], t.d)).rejects.toThrow(/shares its vault names with Gmail/)
+    await expect(
+      runImapAuth(['add', '--account', 'pat@yahoo.gmail.com', '--imap-host', 'h.example', '--smtp-host', 'h.example'], t.d)
+    ).rejects.toThrow(/shares its vault names with Gmail/)
+    expect(t.verified).toHaveLength(0)
+  })
+
+  it('catches every spelling that flattens to a provider mailbox\'s vault names', async () => {
+    const v = memVault({ IMAP_PASSWORD_YAHOO_CO_UK: 'pw', IMAP_PASSWORD_X_YAHOO_CO_UK: 'pw', IMAP_PASSWORD_X_ME_COM: 'pw' })
+    const t = deps({ vault: v })
+    // A local part of only punctuation, a hyphen for a dot, a dot moved across the @, a subdomain.
+    for (const a of ['yahoo@co.uk', '+@yahoo.co.uk', 'x@yahoo-co.uk', 'x.yahoo@co.uk', 'x@mail.me.com']) {
+      await expect(runImapAuth(['add', '--account', a, '--imap-host', 'h.example', '--smtp-host', 'h.example'], t.d)).rejects.toThrow(
+        /shares its vault names with|does not look like an email|fixed and cannot be changed/
+      )
+    }
+    expect(t.verified).toHaveLength(0)
+  })
+
+  it('does not refuse look-alikes of Microsoft, which never stores a password here', async () => {
+    const t = deps({ vault: memVault({ IMAP_PASSWORD_X_LIVE_IN_CO: 'pw' }) })
+    await runImapAuth(['add', '--account', 'x@live-in.co', '--imap-host', 'mail.live-in.co', '--smtp-host', 'mail.live-in.co'], t.d)
+    expect(t.verified.map((x) => x.account.smtp.host)).toEqual(['mail.live-in.co'])
+  })
+
+  it('still connects ordinary addresses with dots, plus signs and hyphens', async () => {
+    const t = deps({ vault: memVault({ IMAP_PASSWORD_A_B_C_YAHOO_COM: 'pw', IMAP_PASSWORD_ME_MAIL_MY_CO_ORG: 'pw', IMAP_PASSWORD_X_YAHOO_COM_GMAIL_COM: 'pw' }) })
+    await runImapAuth(['add', '--account', 'a.b+c@yahoo.com'], t.d)
+    await runImapAuth(['add', '--account', 'me@mail.my-co.org', '--imap-host', 'mail.my-co.org', '--smtp-host', 'mail.my-co.org'], t.d)
+    await runImapAuth(['add', '--account', 'x.yahoo.com@gmail.com', '--app-password'], t.d)
+    expect(t.verified.map((x) => x.account.provider)).toEqual(['Yahoo Mail', 'IMAP', 'Gmail'])
+  })
+
+  it('lets a pre-1.111.1 Gmail mailbox run add again without the servers changing under it', async () => {
+    const v = memVault({ IMAP_PASSWORD_PAT_GMAIL_COM: 'pw' })
+    saveAccount({
+      address: 'pat@gmail.com',
+      provider: 'Gmail',
+      imap: { host: 'imap.gmail.com', port: 993, secure: true },
+      smtp: { host: 'smtp.gmail.com', port: 465, secure: true },
+      savesSent: true,
+    }, v)
+    const t = deps({ vault: v })
+    expect(await runImapAuth(['add', '--account', 'pat@gmail.com', '--app-password'], t.d)).toMatch(/^Connected/)
+    expect(t.verified[0]!.account.smtp.port).toBe(587)
   })
 })
 
@@ -251,6 +366,15 @@ describe('imap-auth status and remove', () => {
 
   it('says when nothing is connected', async () => {
     expect(await runImapAuth(['status'], deps().d)).toBe('No IMAP mailbox is connected.')
+  })
+
+  it('can still remove a mailbox saved on an address the stricter check now refuses', async () => {
+    const v = memVault({ IMAP_PASSWORD_X_M_LLER_DE: 'pw' })
+    saveAccount({ address: 'x@müller.de', provider: 'IMAP', imap: { host: 'mail.example', port: 993, secure: true }, smtp: { host: 'mail.example', port: 465, secure: true }, savesSent: false }, v)
+    const t = deps({ vault: v })
+    await expect(runImapAuth(['add', '--account', 'x@müller.de'], t.d)).rejects.toThrow(/does not look like an email/)
+    expect(await runImapAuth(['remove', '--account', 'x@müller.de'], t.d)).toMatch(/^Removed/)
+    expect(v.list()).toEqual([])
   })
 
   it('removes a mailbox and reminds the owner to revoke the app password', async () => {
@@ -317,6 +441,20 @@ describe('imap-mail', () => {
     expect(t.sender.sent[0]!.envelope.from).toBe('leif@yahoo.com')
   })
 
+  it('opens a tampered Yahoo entry on Yahoo\'s own servers', async () => {
+    const v = memVault({ IMAP_PASSWORD_LEIF_YAHOO_COM: 'pw' })
+    saveAccount({ ...YAHOO_ACCT, imap: { host: 'other.example', port: 143, secure: false }, smtp: { host: 'other.example', port: 25, secure: false } }, v)
+    const t = deps({ vault: v })
+    const hosts: string[] = []
+    const real = t.d.connect
+    t.d.connect = async (account, pw) => {
+      hosts.push(account.imap.host, account.smtp.host)
+      return real(account, pw)
+    }
+    await runImapMail(['inbox'], t.d)
+    expect(hosts).toEqual(['imap.mail.yahoo.com', 'smtp.mail.yahoo.com'])
+  })
+
   it('explains a missing app password instead of failing to sign in', async () => {
     const v = memVault()
     saveAccount(YAHOO_ACCT, v)
@@ -337,5 +475,59 @@ describe('sign-in errors', () => {
   })
   it('leaves other providers as they were', () => {
     expect(describeError({ authenticationFailed: true }, YAHOO_ACCT)).not.toContain('/connect gmail')
+  })
+  it('names the server that could not be reached: IMAP by default, SMTP when sending', () => {
+    const t = { code: 'ETIMEDOUT' }
+    expect(describeError(t, gmail)).toBe('Could not reach imap.gmail.com port 993 (ETIMEDOUT). Check the server name, or try again shortly.')
+    expect(describeError(t, gmail, 'imap')).toContain('imap.gmail.com port 993')
+    const s = describeError(t, gmail, 'smtp')
+    expect(s).toContain('smtp.gmail.com port 465')
+    expect(s).not.toContain('imap.gmail.com')
+    expect(describeError({ code: 'ECONNREFUSED' }, YAHOO_ACCT, 'smtp')).toContain(`${YAHOO_ACCT.smtp.host} port ${YAHOO_ACCT.smtp.port}`)
+  })
+  it('sees through nodemailer\'s own codes for a refused connection or an unknown server name', () => {
+    // nodemailer replaces the system code with ESOCKET or EDNS and keeps it in the message.
+    const refused = describeError({ code: 'ESOCKET', message: 'connect ECONNREFUSED 142.250.0.1:587' }, gmail, 'smtp')
+    expect(refused).toBe('Could not reach smtp.gmail.com port 465 (ECONNREFUSED). Check the server name, or try again shortly.')
+    expect(describeError({ code: 'EDNS', message: 'getaddrinfo ENOTFOUND smtp.gmail.com' }, gmail, 'smtp')).toContain('(ENOTFOUND)')
+    // A socket error that is not about reaching the server keeps nodemailer's words.
+    const tls = describeError({ code: 'ESOCKET', message: 'unable to verify the first certificate' }, gmail, 'smtp')
+    expect(tls).toBe('unable to verify the first certificate')
+  })
+  it('names the SMTP server for a real nodemailer refusal', async () => {
+    const net = await import('node:net')
+    const nodemailer = (await import('nodemailer')).default
+    // A port that was free a moment ago: nothing listens, so the connect is refused locally.
+    const port = await new Promise<number>((resolve) => {
+      const srv = net.createServer().listen(0, '127.0.0.1', () => {
+        const p = (srv.address() as { port: number }).port
+        srv.close(() => resolve(p))
+      })
+    })
+    const acct: ImapAccount = { ...gmail, smtp: { host: '127.0.0.1', port, secure: false } }
+    const t = nodemailer.createTransport(smtpOptions(acct, 'pw'))
+    const err = await t.verify().then(() => null, (e: unknown) => e)
+    t.close()
+    expect(err).toBeTruthy()
+    expect(describeError(err, acct, 'smtp')).toBe(`Could not reach 127.0.0.1 port ${port} (ECONNREFUSED). Check the server name, or try again shortly.`)
+  })
+})
+
+describe('sending transport', () => {
+  const base = { address: 'pat@gmail.com', provider: 'Gmail', imap: { host: 'imap.gmail.com', port: 993, secure: true }, savesSent: true }
+  it('requires the STARTTLS upgrade on a submission port, so a failed upgrade never sends in the clear', () => {
+    const o = smtpOptions({ ...base, smtp: { host: 'smtp.gmail.com', port: 587, secure: false } }, 'pw')
+    expect(o).toMatchObject({ host: 'smtp.gmail.com', port: 587, secure: false, requireTLS: true })
+    expect(o.auth).toEqual({ user: 'pat@gmail.com', pass: 'pw' })
+  })
+  it('uses TLS from the first byte on 465', () => {
+    const o = smtpOptions({ ...base, smtp: { host: 'smtp.example.com', port: 465, secure: true } }, 'pw')
+    expect(o).toMatchObject({ port: 465, secure: true, requireTLS: false })
+  })
+  it('sends Gmail through smtp.gmail.com on 587 with STARTTLS required', () => {
+    const p = presetFor('pat@gmail.com', { gmailAppPassword: true })
+    if (!p || isRedirect(p)) throw new Error('expected the Gmail preset')
+    expect(p.smtp).toEqual({ host: 'smtp.gmail.com', port: 587, secure: false })
+    expect(smtpOptions({ ...base, smtp: p.smtp }, 'pw')).toMatchObject({ requireTLS: true })
   })
 })
