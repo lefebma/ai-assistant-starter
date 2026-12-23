@@ -543,7 +543,7 @@ registerWebRoutes([
         return sendJson(ctx.res, 200, { ok: true, revoked: revokeOtherWebSessions(ctx.chatId, ctx.sessionIdHash) })
       }
       if (typeof b.idHash === 'string' && /^[0-9a-f]{64}$/.test(b.idHash)) {
-        const ok = revokeWebSession(ctx.chatId, b.idHash)
+        const ok = revokeWebSession(ctx.chatId, b.idHash, ctx.sessionIdHash)
         const headers: Record<string, string> =
           b.idHash === ctx.sessionIdHash && !ctx.app ? { 'Set-Cookie': clearWebCookie(ctx.secure) } : {}
         return sendJson(ctx.res, 200, { ok: true, revoked: ok ? 1 : 0 }, headers)

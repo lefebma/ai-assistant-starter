@@ -93,6 +93,31 @@ describe('review link', () => {
     expect(s.resolveWebSession(review, 3)).toBeNull()
     expect(s.resolveWebSession(owner, 3)?.chatId).toBe('4242')
   })
+  it('ends a session at the link date even if an older version pushed its expiry past it', () => {
+    const { token } = r.createReviewLink('4242', 2, 0)
+    const { sessionId } = s.exchangeWebLink(token, '', 1)!
+    db.getDb().prepare('UPDATE web_sessions SET expires_at = ? WHERE review_until IS NOT NULL').run(31 * DAY)
+    expect(s.resolveWebSession(sessionId, 2 * DAY)).toBeNull()
+  })
+  it('signing out other devices from an owner session cancels the link as well', () => {
+    const { token } = r.createReviewLink('4242', 30, 0)
+    const owner = s.exchangeWebLink(s.mintWebLink('4242', 1).token, '', 2)!.sessionId
+    s.revokeOtherWebSessions('4242', s.resolveWebSession(owner, 3)!.idHash)
+    expect(s.exchangeWebLink(token, '', 4)).toBeNull()
+  })
+  it('a review session can sign out itself and other reviewers, never the owner or the link', () => {
+    const { token } = r.createReviewLink('4242', 30, 0)
+    const id = (x: string) => s.resolveWebSession(x, 5)?.idHash
+    const owner = s.exchangeWebLink(s.mintWebLink('4242', 1).token, '', 2)!.sessionId
+    const a = s.exchangeWebLink(token, '', 2)!.sessionId
+    const b = s.exchangeWebLink(token, '', 2)!.sessionId
+    expect(s.revokeWebSession('4242', id(owner)!, id(a)!)).toBe(false)
+    expect(s.revokeOtherWebSessions('4242', id(a)!)).toBe(1)
+    expect(id(b)).toBeUndefined()
+    expect(id(owner)).toBeDefined()
+    expect(s.exchangeWebLink(token, '', 6)).not.toBeNull()
+    expect(s.revokeWebSession('4242', id(a)!, id(a)!)).toBe(true)
+  })
   it('stores no raw token', () => {
     const { token } = r.createReviewLink('4242', 30, 0)
     expect(JSON.stringify(db.getDb().prepare('SELECT * FROM web_review_links').all())).not.toContain(token)
@@ -131,6 +156,17 @@ describe('review-link command', () => {
     const st = cli.run(['status'], T)
     expect(st).toContain('2027-02-21')
     expect(st).not.toContain(token)
+  })
+  it('revoke also ends Shortcut keys, voice links and voice sessions', async () => {
+    const keys = await import('../src/shortcut-tokens.js')
+    const links = await import('../src/voice-links.js')
+    const voice = await import('../src/voice-sessions.js')
+    keys.mintShortcutToken('4242')
+    links.mintVoiceLink('4242')
+    voice.createVoiceSession('4242', Date.now() + DAY)
+    cli.run(['revoke'], T)
+    for (const t of ['shortcut_tokens', 'voice_links', 'voice_sessions'])
+      expect((db.getDb().prepare(`SELECT COUNT(*) n FROM ${t} WHERE chat_id = '4242'`).get() as { n: number }).n, t).toBe(0)
   })
   it('revoke ends the link and signs out everyone, so nothing a reviewer opened survives', () => {
     const token = cli.run(['create', 'dryrun.gethavn.ai'], T).match(/token=(\S+)/)![1]!

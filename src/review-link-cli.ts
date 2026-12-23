@@ -29,7 +29,7 @@ export function run(args: string[], now: number = Date.now()): string {
     return `${until ? `A review link is set until ${day(until)} (UTC).` : 'No review link.'} ${setting}\n`
   }
   if (cmd === 'revoke') {
-    return `Review link cancelled, ${revokeReviewLink(PRIMARY_CHAT_ID)} signed out. Now remove REVIEW_LINK=on and restart the assistant.\n`
+    return `Review link cancelled, ${revokeReviewLink(PRIMARY_CHAT_ID)} signed out; Shortcut key and voice links ended too. Now set REVIEW_LINK=off and restart the assistant, which also ends any voice call.\n`
   }
   throw new Error(USAGE)
 }

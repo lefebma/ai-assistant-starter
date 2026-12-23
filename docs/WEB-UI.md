@@ -45,10 +45,17 @@ The same command takes `status` and `revoke`. On your own computer it is
   devices** as "App Review".
 - While it is on, the web chat runs only `/help`, `/newchat`, `/model`,
   `/effort`, `/cancel`, `/steer` and `/tips`, so a reviewer cannot get another
-  sign-in or key. Your own chat app keeps every command.
-- `revoke` cancels the link and signs every browser and phone out, yours
-  included. `/app signout` in your chat app does the same. When the review is
-  over, also remove `REVIEW_LINK=on` and restart.
+  sign-in or key, and Google Drive cannot be connected. Your own chat app keeps
+  every command.
+- `revoke` cancels the link, signs every browser and phone out, yours included,
+  and ends the Shortcut key and voice links. `/app signout` in your chat app, or
+  signing out other devices in Settings, cancels the link too.
+- When the review is over, run `revoke`, set `REVIEW_LINK=off` and restart. The
+  restart also ends a voice call still running. Do this before going back to a
+  version older than 1.110.0, which does not know about the link's end date.
+- The assistant can run commands on its own box, so a determined visitor could
+  still talk it into something. Treat the box as public: reset or delete it
+  after the review.
 
 ## What is in it
 

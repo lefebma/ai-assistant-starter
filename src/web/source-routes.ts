@@ -8,6 +8,7 @@ import { createReadStream, statSync } from 'node:fs'
 import type { ServerResponse } from 'node:http'
 import { pipeline } from 'node:stream'
 import { logger } from '../logger.js'
+import { REVIEW_LINK } from '../config.js'
 import { registerWebRoutes, type WebRoute } from './http.js'
 import { sendJson, sendError, readJsonCapped, BodyError } from './respond.js'
 import { isMainChat } from './file-access.js'
@@ -128,7 +129,8 @@ registerWebRoutes([
     async handler(ctx) {
       const sources: unknown[] = [{ id: 'local', name: 'Havn files' }]
       if (!OWNER_ONLY(ctx)) return sendJson(ctx.res, 200, { sources, canConnectDrive: false, connect: null })
-      const connect = driveConnectMode(testDeps)
+      // A reviewer must not leave a Google sign-in behind on the demo box (ADO #223).
+      const connect = REVIEW_LINK ? null : driveConnectMode(testDeps)
       let accounts: Awaited<ReturnType<typeof driveAccounts>> = []
       try {
         accounts = await driveAccounts(testDeps)
@@ -229,7 +231,7 @@ registerWebRoutes([
     pattern: /^\/api\/web\/sources\/drive\/connect$/,
     auth: true,
     handler(ctx) {
-      const mode = OWNER_ONLY(ctx) ? driveConnectMode(testDeps) : null
+      const mode = OWNER_ONLY(ctx) && !REVIEW_LINK ? driveConnectMode(testDeps) : null
       if (!mode) return sendError(ctx.res, 404, 'not_found')
       if (mode === 'gog') {
         // The next sources check asks gog again, so Refresh after the sign-in shows Drive.

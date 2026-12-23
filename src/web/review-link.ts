@@ -15,6 +15,8 @@
  */
 import { getDb } from '../db.js'
 import { REVIEW_LINK } from '../config.js'
+import { revokeShortcutToken } from '../shortcut-tokens.js'
+import { revokeVoiceLinks } from '../voice-links.js'
 import { commandWord } from '../infra/command-text.js'
 import { hashSecret, newSecret, revokeAllWebSessions } from './sessions.js'
 
@@ -48,8 +50,14 @@ export function reviewLinkExpiry(chatId: string, now: number = Date.now()): numb
   return row?.expires_at ?? null
 }
 
-/** Cancels the link and signs everyone out, in case a reviewer opened another way in. */
+/**
+ * Cancels the link and every other way into the chat over the web, in case a
+ * reviewer got one through the assistant itself: web sessions, the Shortcut
+ * key, voice links and voice sessions.
+ */
 export function revokeReviewLink(chatId: string): number {
+  revokeShortcutToken(chatId)
+  revokeVoiceLinks(chatId)
   return revokeAllWebSessions(chatId)
 }
 

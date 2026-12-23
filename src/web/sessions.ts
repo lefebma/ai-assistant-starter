@@ -113,7 +113,8 @@ export function resolveWebSession(
     | { chat_id: string; expires_at: number; last_seen_at: number; kind: string; review_until: number | null }
     | undefined
   if (!row) return null
-  if (row.review_until !== null && !REVIEW_LINK) return null
+  // Checked on its own: a version from before the column slides expires_at past it.
+  if (row.review_until !== null && (!REVIEW_LINK || row.review_until <= now)) return null
   if (row.expires_at <= now) {
     d.prepare('DELETE FROM web_sessions WHERE id_hash = ?').run(idHash)
     return null
@@ -143,12 +144,24 @@ export function listWebSessions(
   }))
 }
 
-export function revokeWebSession(chatId: string, idHash: string): boolean {
+/** Opened by the App Review link, not by the owner. */
+function isReviewSession(chatId: string, idHash: string): boolean {
+  return !!getDb().prepare('SELECT 1 FROM web_sessions WHERE chat_id = ? AND id_hash = ? AND review_until IS NOT NULL').get(chatId, idHash)
+}
+
+/** `by` is the session asking. A reviewer's can only sign out reviewers. */
+export function revokeWebSession(chatId: string, idHash: string, by: string = idHash): boolean {
+  if (isReviewSession(chatId, by) && !isReviewSession(chatId, idHash)) return false
   return getDb().prepare('DELETE FROM web_sessions WHERE chat_id = ? AND id_hash = ?').run(chatId, idHash).changes > 0
 }
 
 export function revokeOtherWebSessions(chatId: string, keepIdHash: string): number {
-  return getDb().prepare('DELETE FROM web_sessions WHERE chat_id = ? AND id_hash != ?').run(chatId, keepIdHash).changes
+  const d = getDb()
+  if (isReviewSession(chatId, keepIdHash))
+    return d.prepare('DELETE FROM web_sessions WHERE chat_id = ? AND id_hash != ? AND review_until IS NOT NULL').run(chatId, keepIdHash).changes
+  // The owner means everyone else, so a live App Review link goes too.
+  d.prepare('DELETE FROM web_review_links WHERE chat_id = ?').run(chatId)
+  return d.prepare('DELETE FROM web_sessions WHERE chat_id = ? AND id_hash != ?').run(chatId, keepIdHash).changes
 }
 
 const revokeListeners = new Set<(chatId: string) => void>()
