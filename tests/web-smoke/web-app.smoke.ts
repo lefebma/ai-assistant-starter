@@ -527,6 +527,28 @@ describe('web app smoke', () => {
     await ctx.close()
   })
 
+  it('on a phone, a long settings page scrolls to its last button (ADO #225)', async () => {
+    const { ctx, page } = await signedIn()
+    await page.setViewportSize({ width: 393, height: 852 })
+    await page.evaluate(() => document.getElementById('open-settings')!.click())
+    await page.locator('#settings-nav [data-page="devices"]').click()
+    await page.locator('#devices li').first().waitFor()
+    // Many devices, as on an assistant used for a while.
+    await page.evaluate(() => {
+      const ul = document.getElementById('devices')!
+      for (let i = 0; i < 30; i++) ul.append(ul.firstElementChild!.cloneNode(true))
+    })
+    const at = await page.evaluate(() => {
+      const body = document.getElementById('settings-body')!
+      body.scrollTop = body.scrollHeight
+      const bottom = (id: string) => document.getElementById(id)!.getBoundingClientRect().bottom
+      return { scrolled: body.scrollTop, button: bottom('dev-signout'), dialog: bottom('settings') }
+    })
+    expect(at.scrolled).toBeGreaterThan(0)
+    expect(at.button).toBeLessThanOrEqual(at.dialog)
+    await ctx.close()
+  })
+
   it('General settings: first page, switches persist across reload, time zone list is real, equal times are refused', async () => {
     const { ctx, page } = await signedIn()
     await page.locator('#open-settings').click()
