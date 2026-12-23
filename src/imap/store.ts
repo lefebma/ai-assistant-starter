@@ -112,7 +112,7 @@ function validEndpoint(e: unknown): e is ServerEndpoint {
  * a crash. A known provider's mailbox always gets that provider's servers,
  * whatever the entry says: the entry is only a record, and the password must
  * not follow it anywhere else. That also moves a mailbox saved before a
- * provider's servers changed (Gmail's 465 to 587 in 1.109.4) without a reconnect.
+ * provider's servers changed (Gmail's 465 to 587 in 1.111.1) without a reconnect.
  */
 export function loadAccount(address: string, vault: ImapVault = defaultVault()): ImapAccount | null {
   const raw = vault.get(accountSecretName(address))

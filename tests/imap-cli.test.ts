@@ -338,7 +338,7 @@ describe('imap-auth add', () => {
     expect(t.verified.map((x) => x.account.provider)).toEqual(['Yahoo Mail', 'IMAP', 'Gmail'])
   })
 
-  it('lets a pre-1.109.4 Gmail mailbox run add again without the servers changing under it', async () => {
+  it('lets a pre-1.111.1 Gmail mailbox run add again without the servers changing under it', async () => {
     const v = memVault({ IMAP_PASSWORD_PAT_GMAIL_COM: 'pw' })
     saveAccount({
       address: 'pat@gmail.com',
