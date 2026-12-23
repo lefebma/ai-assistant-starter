@@ -57,11 +57,11 @@ export function apiFetch(path, init = {}) {
   })
 }
 
-/** Tell the iPhone app something (app mode only); a no-op in a browser. */
-export function tellApp(action) {
+/** Tell the iPhone app something (app mode only); a no-op in a browser. `detail` rides along (ADO #218). */
+export function tellApp(action, detail = {}) {
   if (!isAppMode()) return
   try {
-    window.webkit.messageHandlers.havn.postMessage({ action })
+    window.webkit.messageHandlers.havn.postMessage({ ...detail, action })
   } catch {
     // not inside the app after all
   }
@@ -152,6 +152,31 @@ export async function get(path, { timeout = 0 } = {}) {
     return readBody(res)
   }
   return timeout ? timeLimit(timeout, run) : run(null)
+}
+
+/**
+ * Ask the box to end this session (ADO #218): 'told' when the box answered (a
+ * 200, or its own JSON 401, meaning already signed out), 'notTold' for anything
+ * else: no connection, no answer within `timeout`, a server error, or a page
+ * from something in front of the box. Never runs the 401 handler: the caller
+ * signs out either way.
+ */
+export async function signOutBox({ timeout = 10_000 } = {}) {
+  try {
+    return await timeLimit(timeout, async (signal) => {
+      const res = await apiFetch('/api/web/signout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: '{}',
+        signal,
+      })
+      if (res.ok) return 'told'
+      const own = res.status === 401 && (res.headers.get('content-type') || '').includes('application/json')
+      return own ? 'told' : 'notTold'
+    })
+  } catch {
+    return 'notTold'
+  }
 }
 
 /** GET a file as a Blob, with the filename the server suggested (card #287). */

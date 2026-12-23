@@ -233,37 +233,60 @@ describe('web app inside the iPhone app (ADO #217)', () => {
     await app.close()
   })
 
-  it('Settings > Sign out ends the token and tells the app', async () => {
-    const token = await appToken()
-    const app = await openApp(token)
-    const { page, told } = app
+  async function openDevices(page: Page): Promise<void> {
     await page.locator('#app').waitFor({ state: 'visible', timeout: 10_000 })
     await page.locator('#open-settings').click()
     await page.locator('#settings').getByText('Signed-in devices', { exact: true }).first().click()
     await expectLoc(page.locator('#devices')).toContainText('Havn app (iPhone)')
+  }
+
+  it('Settings > Sign out asks first, ends the token on the box and tells the app (ADO #218)', async () => {
+    const token = await appToken()
+    const app = await openApp(token)
+    const { page, told } = app
+    await openDevices(page)
     await shot(page, '03-devices')
+    const asked: string[] = []
+    page.once('dialog', (d) => {
+      asked.push(d.type() + ': ' + d.message())
+      void d.accept()
+    })
     await page.locator('#dev-signout').click()
     await page.locator('#signin').waitFor({ state: 'visible' })
-    expect(await told()).toEqual([{ action: 'signedOut' }])
+    expect(asked).toEqual([expect.stringMatching(/^confirm: Sign out of 127\.0\.0\.1:\d+\?/)])
+    expect(await told()).toEqual([{ action: 'signOut', told: true }])
     expect(await bearerWorks(token)).toBe(401)
     await app.close()
   })
 
-  it('a Sign out that never reaches the box keeps the app signed in and says so', async () => {
+  it('Cancel on the Sign out question changes nothing (ADO #218)', async () => {
+    const token = await appToken()
+    const app = await openApp(token)
+    const { page, told, seen } = app
+    await openDevices(page)
+    page.once('dialog', (d) => void d.dismiss())
+    await page.locator('#dev-signout').click()
+    await page.waitForTimeout(300)
+    expect(await page.locator('#signin').isVisible()).toBe(false)
+    expect(await told()).toEqual([])
+    expect(seen.some((s) => s.path === '/api/web/signout')).toBe(false)
+    expect(await bearerWorks(token)).toBe(200)
+    await app.close()
+  })
+
+  it('a Sign out the box never hears still signs the phone out, and says the box was not told (ADO #218)', async () => {
     const token = await appToken()
     const app = await openApp(token, { failPaths: ['/api/web/signout'] })
     const { page, told } = app
-    await page.locator('#app').waitFor({ state: 'visible', timeout: 10_000 })
-    await page.locator('#open-settings').click()
-    await page.locator('#settings').getByText('Signed-in devices', { exact: true }).first().click()
-    await expectLoc(page.locator('#devices')).toContainText('Havn app (iPhone)')
+    await openDevices(page)
+    page.once('dialog', (d) => void d.accept())
     await page.locator('#dev-signout').click()
-    await expectLoc(page.locator('#dev-note')).toContainText('Could not sign out')
-    expect(await page.locator('#signin').isVisible()).toBe(false)
-    expect(await told()).toEqual([])
-    // The box never heard it, so the token still works: the app must keep it.
+    await page.locator('#signin').waitFor({ state: 'visible' })
+    await expectLoc(page.locator('#signin-note')).toContainText('Signed out on this phone.')
+    expect(await told()).toEqual([{ action: 'signOut', told: false }])
+    // The box never heard it: the token still works there until it expires.
     expect(await bearerWorks(token)).toBe(200)
-    await shot(page, '06-signout-failed')
+    await shot(page, '06-signout-not-told')
     await app.close()
   })
 
@@ -303,6 +326,13 @@ describe('web app inside the iPhone app (ADO #217)', () => {
     expect(await told()).toEqual([])
     await shot(page, '05-unreachable')
     expect(await bearerWorks(token)).toBe(200)
+    // Sign out works from here too: the phone forgets the box, which is not told (ADO #218).
+    await expectLoc(page.locator('#signin-app-signout')).toBeVisible()
+    page.once('dialog', (d) => void d.accept())
+    await page.locator('#signin-app-signout').click()
+    await expectLoc(page.locator('#signin-note')).toContainText('Signed out on this phone.')
+    await expectLoc(page.locator('#signin-app-signout')).toBeHidden()
+    expect(await told()).toEqual([{ action: 'signOut', told: false }])
     await app.close()
   })
 

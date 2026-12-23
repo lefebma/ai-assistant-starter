@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.111.0 - 2026-12-23
+
+- **New: sign out of one assistant and sign in to another in the Havn iPhone app.** Settings > Signed-in devices > Sign out now asks first, then signs this phone out and goes back to the connect screen, where you can paste a sign-in link for a different assistant. The app forgets everything it kept for the old one on the phone (its sign-in, settings like the theme and voice, which chats you have seen, files waiting to be saved), so nothing from it shows on the next. Connecting to a different assistant clears the phone the same way, and a sign-in the app still held for the old one is ended there.
+- **Changed: signing out works when your assistant cannot be reached.** The app used to refuse. It now signs the phone out anyway and says the assistant could not be told, so that sign-in stays valid there until it expires; send /app signout to your assistant to end it sooner. The Cannot reach screen in the app has a Sign out button for this. Browsers are unchanged.
+
 ## 1.110.1 - 2026-12-23
 
 - **Fixed: Settings scrolls on a phone.** On a narrow screen, in a browser or the Havn iPhone app, a settings page longer than the screen was cut off and would not scroll, so with several signed-in devices the Sign out button was out of reach. It now scrolls to the end.
