@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import worker, { BoxMaps, CACHE_TTL_MS, type Env } from '../deploy/maps-proxy/worker.js'
+import worker, { BoxMaps, CACHE_TTL_MS, losAngelesDay, type Env } from '../deploy/maps-proxy/worker.js'
 import { sha256Hex } from '../src/assurance/witness-protocol.js'
 import { createMapsClient, MAPS_TIMEOUT_MS, TRAVEL_TIME_UNAVAILABLE } from '../src/maps/client.js'
 import { GOOGLE_ATTRIBUTION } from '../src/maps/google.js'
@@ -37,6 +37,7 @@ function fakeGoogle(g: Google): typeof fetch {
     if (g.mode === 'hang') {
       return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'TimeoutError' }))))
     }
+
     if (g.mode === 'down') return new Response('{"error":{"message":"backend"}}', { status: 503 })
     if (url.includes('geocode')) {
       return Response.json(g.mode === 'empty' ? { status: 'ZERO_RESULTS', results: [] } : { status: 'OK', results: [{ formatted_address: OFFICE, geometry: { location: { lat: 43.65, lng: -79.38 } } }] })
@@ -46,14 +47,19 @@ function fakeGoogle(g: Google): typeof fetch {
   }) as typeof fetch
 }
 
-function makeEnv(g: Google): Env & { clock: { now: number } } {
+function makeEnv(g: Google): Env & { clock: { now: number }; dailyFaults: { get: boolean; put: boolean } } {
   const instances = new Map<string, BoxMaps>()
   const clock = { now: Date.parse('2026-11-10T15:00:00Z') }
+  const dailyFaults = { get: false, put: false }
   const env = {
     clock,
+    dailyFaults,
     ADMIN_TOKEN_SHA256: '',
     GOOGLE_MAPS_API_KEY: 'google-key-on-the-worker',
     DEFAULT_MONTHLY_REQUESTS: '1000',
+    BOX_GEOCODING_DAILY_LIMIT: '1000',
+    BOX_ROUTES_DAILY_LIMIT: '1000',
+    BOX_PLACES_DAILY_LIMIT: '1000',
     GOOGLE_FETCH: fakeGoogle(g),
     MAPS: {
       idFromName: (name: string) => name,
@@ -62,14 +68,25 @@ function makeEnv(g: Google): Env & { clock: { now: number } } {
         let inst = instances.get(name)
         if (!inst) {
           const store = new Map<string, unknown>()
+          let gate: Promise<void> = Promise.resolve()
           inst = new BoxMaps({
             storage: {
-              get: async (k: string) => structuredClone(store.get(k)) as never,
-              put: async (k: string, v: unknown) => void store.set(k, structuredClone(v)),
+              get: async (k: string) => {
+                if (name === '__daily' && dailyFaults.get && k.startsWith('daily:')) throw new Error('daily read failed')
+                return structuredClone(store.get(k)) as never
+              },
+              put: async (k: string, v: unknown) => {
+                if (name === '__daily' && dailyFaults.put && k.startsWith('daily:')) throw new Error('daily write failed')
+                store.set(k, structuredClone(v))
+              },
               delete: async (k: string) => store.delete(k),
               list: async ({ prefix }: { prefix: string }) => new Map([...store].filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k, structuredClone(v)])) as never,
             },
-            blockConcurrencyWhile: (fn) => fn(),
+            blockConcurrencyWhile: (fn) => {
+              const result = gate.then(fn, fn)
+              gate = result.then(() => undefined, () => undefined)
+              return result
+            },
           }, env as unknown as Env)
           inst.now = () => clock.now
           instances.set(name, inst)
@@ -78,7 +95,7 @@ function makeEnv(g: Google): Env & { clock: { now: number } } {
       },
     },
   }
-  return env as unknown as Env & { clock: { now: number } }
+  return env as unknown as Env & { clock: { now: number }; dailyFaults: { get: boolean; put: boolean } }
 }
 
 const call = (env: Env, path: string, token: string | null, init: RequestInit = {}) =>
@@ -92,9 +109,17 @@ async function issue(env: Env, box: string): Promise<string> {
   return ((await r.json()) as { token: string }).token
 }
 
+const dailyUsage = async (env: Env, day?: string) => {
+  const path = `/v1/admin/daily-usage${day ? `?day=${day}` : ''}`
+  return (await (await call(env, path, ADMIN)).json()) as {
+    day: string
+    calls: Record<string, { requests: number; limit: number; boxLimit: number; boxes: Record<string, number>; events: Array<{ id: string; threshold: number }> }>
+  }
+}
+
 const viaWorker = (env: Env) => ((u: string, init: RequestInit) => worker.fetch(new Request(u, init), env)) as typeof fetch
 
-let g: Google, env: Env & { clock: { now: number } }, logs: string[], spend: number[]
+let g: Google, env: Env & { clock: { now: number }; dailyFaults: { get: boolean; put: boolean } }, logs: string[], spend: number[]
 beforeEach(async () => {
   g = { calls: [], bodies: [], mode: 'ok' }
   env = makeEnv(g)
@@ -199,6 +224,185 @@ describe('maps proxy Worker: calls, quota, cost', () => {
     expect(r.status).toBe(502)
     expect(await r.json()).toEqual({ error: 'upstream', usd: 0 })
     expect(await (await call(env, '/v1/usage', a)).json()).toMatchObject({ requests: 1, usd: 0 })
+  })
+})
+
+describe('maps proxy Worker: shared daily safeguards', () => {
+  it('uses the three local defaults and protects the admin report', async () => {
+    const a = await issue(env, 'box-a')
+    expect((await call(env, '/v1/admin/daily-usage', a)).status).toBe(401)
+    const report = await dailyUsage(env)
+    expect(report.day).toBe(losAngelesDay(env.clock.now))
+    expect(report.calls.geocode.limit).toBe(100)
+    expect(report.calls.route.limit).toBe(200)
+    expect(report.calls.places.limit).toBe(100)
+    expect(report.calls.geocode.boxLimit).toBe(1000)
+    expect(report.calls.route.boxLimit).toBe(1000)
+    expect(report.calls.places.boxLimit).toBe(1000)
+  })
+
+  it('atomically reserves the shared cap across boxes and attributes only forwarded calls', async () => {
+    env.PLACES_DAILY_LIMIT = '3'
+    const a = await issue(env, 'box-a')
+    const b = await issue(env, 'box-b')
+    const responses = await Promise.all(Array.from({ length: 10 }, (_, i) =>
+      post(env, '/v1/places', i % 2 ? b : a, { text: CAFE + i })))
+
+    expect(responses.filter((r) => r.status === 200)).toHaveLength(3)
+    expect(responses.filter((r) => r.status === 429)).toHaveLength(7)
+    expect(g.calls).toHaveLength(3)
+    const daily = await dailyUsage(env)
+    expect(daily.day).toBe(losAngelesDay(env.clock.now))
+    expect(daily.calls.places).toMatchObject({ requests: 3, limit: 3 })
+    expect(Object.values(daily.calls.places.boxes).reduce((sum, n) => sum + n, 0)).toBe(3)
+    const usageA = (await (await call(env, '/v1/usage', a)).json()) as { requests: number }
+    const usageB = (await (await call(env, '/v1/usage', b)).json()) as { requests: number }
+    expect(usageA.requests + usageB.requests).toBe(3)
+  })
+
+  it('isolates per-box limits and atomically enforces concurrent requests from one box', async () => {
+    env.PLACES_DAILY_LIMIT = '10'
+    env.BOX_PLACES_DAILY_LIMIT = '2'
+    const a = await issue(env, 'box-a')
+    const b = await issue(env, 'box-b')
+    const responses = await Promise.all([
+      ...Array.from({ length: 8 }, (_, i) => post(env, '/v1/places', a, { text: `${CAFE} a${i}` })),
+      ...Array.from({ length: 3 }, (_, i) => post(env, '/v1/places', b, { text: `${CAFE} b${i}` })),
+    ])
+
+    expect(responses.filter((r) => r.status === 200)).toHaveLength(4)
+    expect(responses.filter((r) => r.status === 429)).toHaveLength(7)
+    expect(g.calls).toHaveLength(4)
+    const daily = await dailyUsage(env)
+    expect(daily.calls.places).toMatchObject({
+      requests: 4,
+      limit: 10,
+      boxLimit: 2,
+      boxes: { 'box-a': 2, 'box-b': 2 },
+    })
+    const usageA = (await (await call(env, '/v1/usage', a)).json()) as { requests: number }
+    const usageB = (await (await call(env, '/v1/usage', b)).json()) as { requests: number }
+    expect(usageA.requests).toBe(2)
+    expect(usageB.requests).toBe(2)
+  })
+
+  it('a monthly refusal does not consume a daily reservation', async () => {
+    env.ROUTES_DAILY_LIMIT = '1'
+    const a = await issue(env, 'box-a')
+    await post(env, '/v1/admin/boxes/box-a/quota', ADMIN, { monthlyRequests: 0 })
+    expect((await post(env, '/v1/route', a, { origin: HOME, destination: OFFICE })).status).toBe(429)
+    expect((await dailyUsage(env)).calls.route.requests).toBe(0)
+  })
+
+  it('fails closed when daily configuration or durable counter storage fails', async () => {
+    env.PLACES_DAILY_LIMIT = 'not-a-number'
+    const a = await issue(env, 'box-a')
+    expect((await post(env, '/v1/places', a, { text: CAFE })).status).toBe(503)
+    expect(g.calls).toHaveLength(0)
+    expect(await (await call(env, '/v1/usage', a)).json()).toMatchObject({ requests: 0 })
+
+    env.PLACES_DAILY_LIMIT = '2'
+    env.dailyFaults.get = true
+    expect((await post(env, '/v1/places', a, { text: CAFE })).status).toBe(503)
+    expect(g.calls).toHaveLength(0)
+    expect(await (await call(env, '/v1/usage', a)).json()).toMatchObject({ requests: 0 })
+
+    env.dailyFaults.get = false
+    env.dailyFaults.put = true
+    expect((await post(env, '/v1/places', a, { text: CAFE })).status).toBe(503)
+    expect(g.calls).toHaveLength(0)
+    env.dailyFaults.put = false
+  })
+
+  it('fails closed when any call type has missing or invalid per-box configuration', async () => {
+    const a = await issue(env, 'box-a')
+    const cases = [
+      { path: '/v1/geocode', body: { text: OFFICE }, field: 'BOX_GEOCODING_DAILY_LIMIT' },
+      { path: '/v1/route', body: { origin: HOME, destination: OFFICE }, field: 'BOX_ROUTES_DAILY_LIMIT' },
+      { path: '/v1/places', body: { text: CAFE }, field: 'BOX_PLACES_DAILY_LIMIT' },
+    ] as const
+
+    for (const test of cases) {
+      const valid = env[test.field]
+      env[test.field] = undefined
+      expect((await post(env, test.path, a, test.body)).status).toBe(503)
+      env[test.field] = '-1'
+      expect((await post(env, test.path, a, test.body)).status).toBe(503)
+      env[test.field] = valid
+    }
+    expect(g.calls).toHaveLength(0)
+    expect(await (await call(env, '/v1/usage', a)).json()).toMatchObject({ requests: 0 })
+  })
+
+  it('authenticates and validates before reserving, while cache hits reserve nothing', async () => {
+    env.GEOCODING_DAILY_LIMIT = '1'
+    const a = await issue(env, 'box-a')
+    expect((await post(env, '/v1/geocode', 'box-a.wrong', { text: OFFICE })).status).toBe(401)
+    expect((await post(env, '/v1/geocode', a, { text: '' })).status).toBe(400)
+    expect((await dailyUsage(env)).calls.geocode.requests).toBe(0)
+
+    expect((await post(env, '/v1/geocode', a, { text: OFFICE })).status).toBe(200)
+    const cached = await post(env, '/v1/geocode', a, { text: OFFICE.toUpperCase() })
+    expect(await cached.json()).toMatchObject({ cached: true })
+    const day = losAngelesDay(env.clock.now)
+    expect((await dailyUsage(env)).calls.geocode.requests).toBe(1)
+    const explicit = await dailyUsage(env, day)
+    expect(explicit.day).toBe(day)
+    expect(explicit.calls.geocode.requests).toBe(1)
+    expect((await dailyUsage(env, '2026-11-09')).calls.geocode.requests).toBe(0)
+    expect(g.calls).toHaveLength(1)
+  })
+
+  it('rolls over on the Los Angeles calendar day through spring and fall DST', async () => {
+    env.PLACES_DAILY_LIMIT = '10'
+    env.BOX_PLACES_DAILY_LIMIT = '1'
+    const a = await issue(env, 'box-a')
+    env.clock.now = Date.parse('2026-03-08T07:59:00Z')
+    expect(losAngelesDay(env.clock.now)).toBe('2026-03-07')
+    expect((await post(env, '/v1/places', a, { text: `${CAFE} spring 1` })).status).toBe(200)
+    env.clock.now = Date.parse('2026-03-08T08:00:00Z')
+    expect(losAngelesDay(env.clock.now)).toBe('2026-03-08')
+    expect((await post(env, '/v1/places', a, { text: `${CAFE} spring 2` })).status).toBe(200)
+    expect((await dailyUsage(env, '2026-03-07')).calls.places.requests).toBe(1)
+    expect((await dailyUsage(env)).calls.places.requests).toBe(1)
+
+    env.clock.now = Date.parse('2026-11-01T08:30:00Z')
+    expect(losAngelesDay(env.clock.now)).toBe('2026-11-01')
+    expect((await post(env, '/v1/places', a, { text: `${CAFE} fall 1` })).status).toBe(200)
+    env.clock.now = Date.parse('2026-11-01T09:30:00Z')
+    expect(losAngelesDay(env.clock.now)).toBe('2026-11-01')
+    expect((await post(env, '/v1/places', a, { text: `${CAFE} fall 2` })).status).toBe(429)
+    env.clock.now = Date.parse('2026-11-02T08:00:00Z')
+    expect((await post(env, '/v1/places', a, { text: `${CAFE} fall 3` })).status).toBe(200)
+  })
+
+  it('stores each 75, 90 and 100 percent threshold event once per call and day', async () => {
+    env.GEOCODING_DAILY_LIMIT = '4'
+    const a = await issue(env, 'box-a')
+    for (let i = 0; i < 4; i++) {
+      expect((await post(env, '/v1/geocode', a, { text: `${OFFICE} ${i}` })).status).toBe(200)
+    }
+    expect((await post(env, '/v1/geocode', a, { text: `${OFFICE} over` })).status).toBe(429)
+    const report = await dailyUsage(env)
+    expect(report.day).toBe(losAngelesDay(env.clock.now))
+    expect(report.calls.geocode.events.map((event) => event.threshold)).toEqual([75, 90, 100])
+    expect(new Set(report.calls.geocode.events.map((event) => event.id)).size).toBe(3)
+    const thresholdLogs = logs.filter((line) => line.includes('"event":"maps_daily_threshold"'))
+    expect(thresholdLogs).toHaveLength(3)
+    const path = `/v1/alerts/daily?day=${report.day}`
+    expect((await call(env, path, 'alerts-secret')).status).toBe(401)
+    env.ALERTS_TOKEN_SHA256 = await sha256Hex('alerts-secret')
+    expect((await call(env, path, ADMIN)).status).toBe(401)
+    expect((await call(env, '/v1/admin/daily-usage', 'alerts-secret')).status).toBe(401)
+    expect((await call(env, '/v1/alerts/daily?day=2026-02-30', 'alerts-secret')).status).toBe(400)
+    expect((await call(env, '/v1/alerts/daily', 'alerts-secret')).status).toBe(400)
+    expect((await call(env, path, 'alerts-secret', { method: 'POST' })).status).toBe(404)
+    const alerts = await (await call(env, path, 'alerts-secret')).json() as { day: string; events: Array<Record<string, unknown>> }
+    expect(alerts.day).toBe(report.day)
+    expect(alerts.events.map(e => e.threshold)).toEqual([75, 90, 100])
+    expect(alerts.events.every(e => !('box' in e))).toBe(true)
+    env.dailyFaults.get = true
+    expect((await call(env, path, 'alerts-secret')).status).toBe(503)
   })
 })
 
