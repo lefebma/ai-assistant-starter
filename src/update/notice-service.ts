@@ -7,6 +7,7 @@
  * is a string comparison. No tokens are spent to find out that nothing has
  * changed.
  */
+import { holidayMutes } from '../holiday/state.js'
 import { logger } from '../logger.js'
 import { installTimezone } from '../env.js'
 import { getQuietHours, quietUntil, type QuietHours } from '../proactive/settings.js'
@@ -72,7 +73,8 @@ export async function runUpdateNoticeOnce(deps: UpdateNoticeDeps): Promise<boole
     currentVersion: status.currentVersion,
     latestVersion: status.latestVersion,
     updateAvailable: status.updateAvailable,
-    inQuietHours: quietUntil(now.getTime(), (deps.timeZone ?? installTimezone)(), (deps.quiet ?? getQuietHours)()) !== null,
+    // Holiday mode (ADO #227) waits like quiet hours: the one notice goes out when it ends.
+    inQuietHours: holidayMutes('updates') || quietUntil(now.getTime(), (deps.timeZone ?? installTimezone)(), (deps.quiet ?? getQuietHours)()) !== null,
     restartPending: deps.restartPending(),
     state,
     autoWillInstall: auto,

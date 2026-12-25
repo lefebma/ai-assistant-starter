@@ -549,6 +549,33 @@ describe('web app smoke', () => {
     await ctx.close()
   })
 
+  it('Holiday mode (ADO #227): the switch, an end date and a keep box persist; turning off shows the welcome back', async () => {
+    const { ctx, page } = await signedIn()
+    await page.locator('#open-settings').click()
+    const dlg = page.locator('#settings')
+    await expectLoc(dlg.locator('#general-holiday-label')).toHaveText('Holiday mode')
+    await expectLoc(dlg.locator('#general-holiday')).not.toBeChecked()
+    await expectLoc(dlg.locator('#general-holiday-keep label')).toHaveCount(6)
+    const rows = await dlg.locator('#general-holiday-keep label').evaluateAll((ls) => ls.map((l) => Math.round(l.getBoundingClientRect().top)))
+    expect(new Set(rows).size).toBe(6) // one per line
+    await dlg.locator('#holiday-keep-vip').check()
+    await dlg.locator('#general-holiday-until').fill('2099-01-05')
+    await dlg.locator('#general-holiday').check()
+    await expectLoc(dlg.locator('#general-note')).toBeHidden()
+    await dlg.locator('#general-holiday-label').scrollIntoViewIfNeeded()
+    await shot(page, '08h-settings-holiday')
+    await page.reload()
+    await page.locator('#app').waitFor({ state: 'visible' })
+    await page.locator('#open-settings').click()
+    await expectLoc(dlg.locator('#general-holiday')).toBeChecked()
+    await expectLoc(dlg.locator('#general-holiday-until')).toHaveValue('2099-01-05')
+    await expectLoc(dlg.locator('#holiday-keep-vip')).toBeChecked()
+    await expectLoc(dlg.locator('#holiday-keep-email')).not.toBeChecked()
+    await dlg.locator('#general-holiday').uncheck()
+    await expectLoc(dlg.locator('#general-note')).toContainText('Holiday mode is off. Welcome back.')
+    await ctx.close()
+  })
+
   it('General settings: first page, switches persist across reload, time zone list is real, equal times are refused', async () => {
     const { ctx, page } = await signedIn()
     await page.locator('#open-settings').click()

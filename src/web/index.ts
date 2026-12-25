@@ -19,5 +19,6 @@ import './proactive-routes.js'
 import './general-routes.js'
 import './ai-signature-routes.js'
 import './tips-routes.js'
+import './holiday-routes.js'
 
 export { handleWebRequest, webPathFor } from './http.js'

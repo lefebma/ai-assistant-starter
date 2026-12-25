@@ -9,6 +9,7 @@
  *  - locked layout: root's status file says failed or rolled_back for that target.
  * Anything else, including a manual /update apply (no attempt), says nothing.
  */
+import { holidayMutes } from '../holiday/state.js'
 import { logger } from '../logger.js'
 import { installTimezone } from '../env.js'
 import { getQuietHours, quietUntil } from '../proactive/settings.js'
@@ -158,6 +159,8 @@ export async function runMorningOnce(deps: MorningDeps): Promise<boolean> {
     if (!pending) return false
     // Computed fresh: the owner may have changed quiet hours or time zone since the install.
     if (quietUntil(now, (deps.timeZone ?? installTimezone)(), (deps.quiet ?? getQuietHours)()) !== null) return false
+    // Holiday mode (ADO #227): the morning message waits until it ends.
+    if (holidayMutes('updates')) return false
 
     let text: string
     if (pending.failed !== undefined) {

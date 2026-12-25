@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.112.0 - 2026-12-25
+
+- **New: Holiday mode.** One switch silences what your assistant sends on its own while you are away: scheduled task results, email alerts, meeting briefings, travel messages and timing warnings, tips and update notices. Turn it on with `/holiday on`, or `/holiday on until Jan 5` to have it end by itself at 8 in the morning that day, or use the Holiday mode switch in Settings, General.
+- **You choose what keeps going.** `/holiday keep vip` keeps alerts from your VIP senders; `/holiday keep` with a scheduled task's name keeps that one task running (bills, for example). The same choices are checkboxes in Settings. They are remembered for your next holiday.
+- **Nothing piles up for your return.** Skipped scheduled tasks are not run and not saved for later, and new email is not checked for alerts while you are away. One-off reminders you set wait and run when holiday mode ends. An update notice waits too.
+- **When it ends,** everything goes back to exactly how it was, and you get one short message saying how many task runs were skipped and how many emails were not checked. Replies when you message your assistant are never silenced. `/holiday` shows what is on; `/holiday off` ends it early.
+
 ## 1.111.1 - 2026-12-23
 
 - **Fixed: Gmail by app password now sends on port 587.** Sending went out on port 465, which some hosting providers block (Hetzner does on new accounts), so connecting a Gmail mailbox by app password failed on those boxes with a timeout even though reading mail worked. Sending now uses smtp.gmail.com on port 587 and insists on the encrypted upgrade (STARTTLS): if the upgrade fails, nothing is sent. The servers are still fixed and cannot be changed from the command line. A Gmail mailbox connected by app password before this version moves to port 587 by itself, with nothing to reconnect.

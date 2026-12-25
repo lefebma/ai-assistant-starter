@@ -4,6 +4,7 @@
  * handles commands, streaming, memory, and inline buttons.
  */
 
+import { holidayCommand, type HolidayCtx } from './holiday/command.js'
 import { join, resolve } from 'node:path'
 import { writeFileSync, existsSync, readFileSync, copyFileSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -764,6 +765,18 @@ async function resolveDecisionClick(adapter: PlatformAdapter, chatId: string, ca
   if (!outcome) return false
   await adapter.sendMessage(chatId, outcomeText(outcome))
   return true
+}
+
+// --- Holiday mode (ADO #227) ---
+
+/** The owner's scheduled tasks (all chats), for /holiday keep <task>. */
+export function holidayContext(chatId: string): HolidayCtx {
+  return {
+    primary: isPrimaryChat(chatId),
+    nowMs: Date.now(),
+    tz: installTimezone(),
+    tasks: getAllTasks().map((t) => ({ id: t.id, name: t.name ?? t.prompt.slice(0, 60) })),
+  }
 }
 
 // --- Tips (card #273) ---
@@ -2474,6 +2487,10 @@ async function routeText(adapter: PlatformAdapter, msg: IncomingMessage, opts: {
     await handleTipsCommand(adapter, chatId, trimmed.slice(cmd.length).trim())
     return true
   }
+  if (cmd === '/holiday') {
+    await adapter.sendMessage(chatId, holidayCommand(trimmed.slice(cmd.length).trim(), holidayContext(chatId)))
+    return true
+  }
   if (cmd === '/egress') {
     await adapter.sendMessage(chatId, await egressCommand(isPrimaryChat(chatId), EGRESS === 'enforce', trimmed.slice(cmd.length).trim(), `chat:${chatId}`, siteApprovalDeps))
     return true
@@ -2684,6 +2701,7 @@ export const COMMAND_MENU: Array<{ command: string; description: string }> = [
   { command: 'cancel', description: 'Stop what is running in this chat' },
   { command: 'steer', description: 'Inject mid-run steering message' },
   { command: 'tips', description: 'See what you have not tried yet' },
+  { command: 'holiday', description: 'Holiday mode: silence what I send on my own (on/off/keep)' },
   { command: 'egress', description: 'Sites your assistant can open (list/allow/remove)' },
   { command: 'guard', description: 'Safety guard report; resume a paused chat' },
   { command: 'skill', description: 'Manage skills (list/enable/disable/reload)' },

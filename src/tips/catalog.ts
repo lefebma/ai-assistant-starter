@@ -355,4 +355,11 @@ export const TIPS: Tip[] = [
     tryIt: 'Send /authorize list to see each chat and what it can do.',
     commands: ['/authorize'],
   },
+  {
+    id: 'holiday-mode',
+    since: '1.112.0',
+    text: 'Going away? Holiday mode silences what I send on my own: alerts, briefings, scheduled tasks. You keep what you choose. It is off until you turn it on.',
+    tryIt: 'Send /holiday on until Jan 5 to turn on holiday mode.',
+    commands: ['/holiday'],
+  },
 ]

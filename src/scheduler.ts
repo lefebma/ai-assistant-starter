@@ -15,6 +15,7 @@ import { collectAudit, defaultAuditIO } from './audit/index.js'
 import { buildAuditPrompt } from './audit/report.js'
 import { logger } from './logger.js'
 import { aiPausedForBackground, readAiLimit, recoveryDueAt } from './ai-limit.js'
+import { noteSkipped, taskMuted } from './holiday/state.js'
 import { ledgerBlock } from './memory/decisions.js'
 import { projectBlock, scopeFor } from './projects/store.js'
 import { dashboardDataFile } from './cockpit/paths.js'
@@ -400,6 +401,17 @@ export async function runDueTasks(): Promise<void> {
       logger.error({ err, taskId: task.id, schedule: task.schedule }, 'Invalid cron, skipping task (parking 24h)')
       // Park for 24h so the broken task doesn't block the queue or re-fire every poll
       updateTaskAfterRun(task.id, `ERROR: invalid schedule "${task.schedule}"`, Math.floor(Date.now() / 1000) + 86400)
+      continue
+    }
+    // Holiday mode (ADO #227): a recurring task is skipped, not queued, and moves
+    // to its next time without running. A one-shot (a reminder the owner set) is
+    // left as it is and runs once holiday mode ends.
+    if (taskMuted(task.id)) {
+      if (!task.run_once) {
+        updateTaskAfterRun(task.id, 'SKIPPED: holiday mode', nextRun)
+        noteSkipped('tasks')
+        logger.info({ taskId: task.id }, 'Holiday mode, skipping scheduled task')
+      }
       continue
     }
     // AI allowance used up (a marker exists, even with recovery due: the

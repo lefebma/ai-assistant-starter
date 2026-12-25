@@ -3847,6 +3847,7 @@ async function loadGeneral() {
   try {
     renderGeneral(await api.get('/api/web/general'))
     loadAiSig()
+    loadHoliday()
     show($('general-section'), true)
   } catch (err) {
     // A transient failure keeps the last good state; only a refusal (403) hides the page.
@@ -3902,6 +3903,57 @@ async function saveAiSig(change) {
   }
 }
 $('general-aisig').addEventListener('change', (e) => saveAiSig({ enabled: e.target.checked }))
+
+// Holiday mode (ADO #227). Same state as /holiday in chat.
+function holidayDate(ms, tz) {
+  if (!ms) return ''
+  return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms))
+}
+function renderHoliday(v) {
+  state.holiday = v
+  $('general-holiday').checked = Boolean(v.on)
+  $('general-holiday-until').value = holidayDate(v.until, v.timeZone)
+  const keep = $('general-holiday-keep')
+  keep.replaceChildren(
+    ...v.kinds.map((k) => {
+      const box = h('input', { type: 'checkbox', id: 'holiday-keep-' + k.id })
+      box.checked = Boolean(k.kept)
+      box.addEventListener('change', () => saveHoliday({ keep: v.kinds.filter((x) => (x.id === k.id ? box.checked : x.kept)).map((x) => x.id) }))
+      return h('div', { class: 'pro-row' }, h('label', { class: 'pro-check' }, box, ' ' + k.label.charAt(0).toUpperCase() + k.label.slice(1)))
+    })
+  )
+  const tasks = $('general-holiday-tasks')
+  tasks.replaceChildren()
+  if (v.tasks.length > 0) {
+    tasks.append(h('p', { class: 'pro-hint', text: 'Or only these scheduled tasks:' }))
+    for (const t of v.tasks) {
+      const box = h('input', { type: 'checkbox', id: 'holiday-task-' + t.id })
+      box.checked = Boolean(t.kept)
+      box.addEventListener('change', () => saveHoliday({ keepTasks: v.tasks.filter((x) => (x.id === t.id ? box.checked : x.kept)).map((x) => x.id) }))
+      tasks.append(h('div', { class: 'pro-row' }, h('label', { class: 'pro-check' }, box, ' ' + t.name)))
+    }
+  }
+}
+async function loadHoliday() {
+  try {
+    renderHoliday(await api.get('/api/web/holiday'))
+  } catch {
+    // Primary chat only; the General page hides itself for anyone else.
+  }
+}
+async function saveHoliday(change) {
+  generalNote('')
+  try {
+    const r = await api.post('/api/web/holiday', change)
+    renderHoliday(r)
+    if (r.message) generalNote(r.message)
+  } catch (err) {
+    generalNote((err && err.body && err.body.message) || friendly(err, 'Could not save.'), true)
+    loadHoliday()
+  }
+}
+$('general-holiday').addEventListener('change', (e) => saveHoliday({ on: e.target.checked, until: $('general-holiday-until').value || null }))
+$('general-holiday-until').addEventListener('change', (e) => saveHoliday({ until: e.target.value || null }))
 $('general-autoupdate').addEventListener('change', (e) => saveGeneral({ autoUpdate: e.target.checked }))
 $('general-24h').addEventListener('change', (e) => saveGeneral({ timeFormat24h: e.target.checked }))
 $('general-tz').addEventListener('change', (e) => saveGeneral({ timeZone: e.target.value }))

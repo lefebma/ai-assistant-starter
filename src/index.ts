@@ -40,6 +40,7 @@ import { outlookClient } from './email-alerts/sources.js'
 import { listAuthedAccounts } from './ms/store.js'
 import { startProactive } from './proactive/service.js'
 import { startTips } from './tips/service.js'
+import { startHolidayTimer, stopHolidayTimer } from './holiday/service.js'
 import { startNameFinder } from './privacy/finder/service.js'
 import { createModelTagger, loadBertNer } from './privacy/finder/model.js'
 import { isChatBusy } from './agent.js'
@@ -526,12 +527,18 @@ async function main(): Promise<void> {
       })
     : () => {}
 
+  // Holiday mode (ADO #227): ends itself on its end date with a welcome-back message.
+  if (PRIMARY_CHAT_ID) {
+    startHolidayTimer({ send: (text) => adapter.sendMessage(PRIMARY_CHAT_ID, adapter.formatText(text)) })
+  }
+
   // Graceful shutdown
   let shuttingDown = false
   const shutdown = async (): Promise<void> => {
     if (shuttingDown) return
     shuttingDown = true
     markShuttingDown()
+    stopHolidayTimer()
     logger.info('Shutting down...')
 
     const hardExit = setTimeout(() => {
