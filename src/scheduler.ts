@@ -285,7 +285,8 @@ export async function sweepInterruptedRuns(send: Sender | null = sender): Promis
       if (runKey) markRunUnknown(runKey, `cut off ${cause}`)
     }
     // A silent job with nothing recorded is housekeeping: log it, don't page the owner.
-    const quiet = task.delivery_mode === 'silent' && !journal.length
+    // Holiday mode (ADO #227) keeps the notice off the owner's phone; the resume state is kept as usual.
+    const quiet = (task.delivery_mode === 'silent' && !journal.length) || taskMuted(task.id)
     let alerted = false
     if (send && !quiet) {
       const nextAt = action === 'next-run' ? new Date(task.next_run * 1000).toLocaleString('en-CA', { timeZone: task.timezone, dateStyle: 'medium', timeStyle: 'short' }) : undefined
@@ -491,6 +492,17 @@ export async function runDueTasks(): Promise<void> {
               if (now) updateTaskAfterRun(task.id, 'SKIPPED: retry dropped, the task was paused', nextRun)
               return
             }
+            // Holiday mode began after the first attempt (ADO #227): a recurring task is
+            // skipped; a one-shot is left due and runs when holiday mode ends.
+            if (taskMuted(task.id)) {
+              if (now.run_once) setTaskNextRun(task.id, Math.floor(Date.now() / 1000))
+              else {
+                updateTaskAfterRun(task.id, 'SKIPPED: holiday mode', nextRun)
+                noteSkipped('tasks')
+              }
+              logger.info({ taskId: task.id }, 'Deferred retry dropped: holiday mode')
+              return
+            }
             logger.info({ taskId: task.id, resume: Boolean(newSessionId), role: now.role }, 'Running deferred retry')
             markTaskRunning(task.id, runKey, nextRun, 'RUNNING... (retry)')
             const retry = registerRun(now, label)
@@ -532,6 +544,9 @@ export async function runDueTasks(): Promise<void> {
               // Only a run the checker calls complete may stay quiet.
               if (isSilent && rv.complete && shouldSuppressResult(retryResult)) {
                 logger.info({ taskId: task.id }, 'Deferred retry suppressed (silent)')
+              } else if (taskMuted(task.id)) {
+                noteSkipped('tasks')
+                logger.info({ taskId: task.id }, 'Deferred retry result not sent: holiday mode')
               } else {
                 try {
                   await sender(task.chat_id, `${label}:\n\n${withNote(rv.note, retryResult)}`, retryStopped)
@@ -576,6 +591,10 @@ export async function runDueTasks(): Promise<void> {
         // Only a complete run may stay quiet: an unfinished silent job always speaks up.
         if (isSilent && verdict.complete && shouldSuppressResult(result)) {
           logger.info({ taskId: task.id, name: task.name }, 'Silent task suppressed')
+        } else if (taskMuted(task.id)) {
+          // Holiday mode began while this run was going (ADO #227): the result is not sent.
+          noteSkipped('tasks')
+          logger.info({ taskId: task.id, name: task.name }, 'Task result not sent: holiday mode')
         } else {
           try {
             await sender(task.chat_id, `${label}:\n\n${withNote(verdict.note, hideRememberMarkers(result))}`, stopped)
@@ -597,7 +616,7 @@ export async function runDueTasks(): Promise<void> {
     } catch (err) {
       logger.error({ err, taskId: task.id }, 'Scheduled task failed')
       try { tracked?.authority.fail(String(err)) } catch { /* already closed */ }
-      if (sender && !stopped()) {
+      if (sender && !stopped() && !taskMuted(task.id)) {
         await sender(task.chat_id, `Scheduled task "${label}" failed: ${String(err)}`)
       }
       // Still advance next_run so a broken task doesn't block the queue

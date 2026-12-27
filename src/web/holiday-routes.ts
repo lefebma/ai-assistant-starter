@@ -14,8 +14,9 @@ export interface HolidayChange {
   on?: boolean
   /** YYYY-MM-DD, or null for no end date. */
   until?: string | null
-  keep?: HolidayKind[]
-  keepTasks?: string[]
+  /** One kind at a time, applied to the stored state, so two quick clicks cannot undo each other. */
+  keep?: { kind: HolidayKind; kept: boolean }
+  keepTask?: { id: string; kept: boolean }
 }
 
 export function parseHolidayChange(b: unknown): HolidayChange | null {
@@ -31,14 +32,16 @@ export function parseHolidayChange(b: unknown): HolidayChange | null {
     c.until = r['until'] as string | null
   }
   if (r['keep'] !== undefined) {
-    if (!Array.isArray(r['keep']) || r['keep'].length > HOLIDAY_KINDS.length) return null
-    if (!r['keep'].every((k) => typeof k === 'string' && (HOLIDAY_KINDS as readonly string[]).includes(k))) return null
-    c.keep = r['keep'] as HolidayKind[]
+    const k = r['keep'] as Record<string, unknown> | null
+    if (!k || typeof k !== 'object' || typeof k['kept'] !== 'boolean' || typeof k['kind'] !== 'string') return null
+    if (!(HOLIDAY_KINDS as readonly string[]).includes(k['kind'])) return null
+    c.keep = { kind: k['kind'] as HolidayKind, kept: k['kept'] }
   }
-  if (r['keepTasks'] !== undefined) {
-    if (!Array.isArray(r['keepTasks']) || r['keepTasks'].length > 200) return null
-    if (!r['keepTasks'].every((t) => typeof t === 'string' && t.length > 0 && t.length <= 64)) return null
-    c.keepTasks = r['keepTasks'] as string[]
+  if (r['keepTask'] !== undefined) {
+    const t = r['keepTask'] as Record<string, unknown> | null
+    if (!t || typeof t !== 'object' || typeof t['kept'] !== 'boolean' || typeof t['id'] !== 'string') return null
+    if (t['id'].length === 0 || t['id'].length > 64) return null
+    c.keepTask = { id: t['id'], kept: t['kept'] }
   }
   return c
 }
@@ -90,14 +93,25 @@ registerWebRoutes([
         if (change.until === null) until = null
         else {
           const [y, m, d] = change.until.split('-').map(Number)
+          // A real calendar date only: 2099-02-31 must not roll over to March.
+          const check = new Date(Date.UTC(y!, m! - 1, d!))
+          if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m! - 1 || check.getUTCDate() !== d) {
+            return sendJson(ctx.res, 400, { ok: false, error: 'bad_until', message: 'That is not a real date.' })
+          }
           until = localDateAt(y!, m!, d!, END_HOUR, installTimezone())
           if (!Number.isFinite(until) || until <= nowMs) return sendJson(ctx.res, 400, { ok: false, error: 'bad_until', message: 'The end date has to be in the future.' })
         }
       }
-      if (change.keep !== undefined || change.keepTasks !== undefined) {
+      if (change.keep !== undefined || change.keepTask !== undefined) {
         const s = getHoliday()
-        if (change.keep !== undefined) s.keep = [...new Set(change.keep)]
-        if (change.keepTasks !== undefined) s.keepTasks = [...new Set(change.keepTasks)]
+        if (change.keep) {
+          const { kind, kept } = change.keep
+          s.keep = kept ? [...new Set([...s.keep, kind])] : s.keep.filter((k) => k !== kind)
+        }
+        if (change.keepTask) {
+          const { id, kept } = change.keepTask
+          s.keepTasks = kept ? [...new Set([...s.keepTasks, id])] : s.keepTasks.filter((t) => t !== id)
+        }
         saveHoliday(s)
       }
       let message: string | null = null

@@ -13,19 +13,30 @@ export interface HolidayTimerDeps {
   now?: () => number
 }
 
+let ticking = false
+
 export async function holidayTick(deps: HolidayTimerDeps): Promise<boolean> {
-  const nowMs = (deps.now ?? Date.now)()
-  const s = getHoliday()
-  if (!s.on || s.until === null || nowMs < s.until) return false
+  // One at a time: an overlapping tick must not send a second welcome back.
+  if (ticking) return false
+  ticking = true
   try {
-    await deps.send(welcomeBack(s, 'ended'))
-  } catch (err) {
-    logger.warn({ err: err instanceof Error ? err.name : 'unknown' }, 'Holiday mode: could not send the welcome-back message')
-    return false
+    const nowMs = (deps.now ?? Date.now)()
+    const s = getHoliday()
+    if (!s.on || s.until === null || nowMs < s.until) return false
+    try {
+      await deps.send(welcomeBack(s, 'ended'))
+    } catch (err) {
+      logger.warn({ err: err instanceof Error ? err.name : 'unknown' }, 'Holiday mode: could not send the welcome-back message')
+      return false
+    }
+    // Only the holiday this summary was for: one extended or restarted meanwhile stays on.
+    const cur = getHoliday()
+    if (cur.on && cur.startedAt === s.startedAt && cur.until === s.until) endHoliday()
+    logger.info('Holiday mode ended on its end date')
+    return true
+  } finally {
+    ticking = false
   }
-  endHoliday()
-  logger.info('Holiday mode ended on its end date')
-  return true
 }
 
 let timer: ReturnType<typeof setInterval> | null = null

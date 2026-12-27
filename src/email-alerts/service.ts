@@ -303,8 +303,8 @@ async function runTick(ctx: Ctx, result: TickResult): Promise<void> {
   if (!settings.enabled) return
   // Holiday mode (ADO #227): new mail is marked seen without being checked, so
   // nothing piles up for the return. VIP senders still alert if the owner kept them.
+  // Read again per message and before recording, since it can change mid-tick.
   const holiday = holidayMutes('email')
-  const holidayVip = holiday && !holidayMutes('vip')
 
   const now = deps.now()
   const nowMs = now.getTime()
@@ -401,20 +401,24 @@ async function runTick(ctx: Ctx, result: TickResult): Promise<void> {
           pausedMidTick = true
           break
         }
+        // Holiday state is read before this mail is marked seen, so a holiday that
+        // ended a moment ago never discards it.
+        const holNow = holidayMutes('email')
+        const vipMuted = holidayMutes('vip')
         if (!markSeen(box.id, m.msgId, m.rfcMessageId)) continue
         // The owner's own mail (a reply in a thread, a note to self) never alerts.
         if (senderAddress(m.headers.from) === own) continue
         const decision = preDecide(m.headers, vip, mute)
         if (decision === 'mute' || decision === 'automated') continue
         if (decision === 'vip') {
-          if (holiday && !holidayVip) {
+          if (vipMuted) {
             noteSkipped('vip')
             continue
           }
           criticals.push({ mail: m, reason: VIP_REASON, vip: true })
           continue
         }
-        if (holiday) {
+        if (holNow) {
           noteSkipped('email')
           continue
         }
@@ -454,6 +458,11 @@ async function runTick(ctx: Ctx, result: TickResult): Promise<void> {
   criticals.sort((a, b) => a.mail.receivedAt - b.mail.receivedAt)
   const live: AlertRow[] = []
   for (const c of criticals) {
+    // Holiday mode turned on while this tick was triaging: not sent, not kept.
+    if (holidayMutes(c.vip ? 'vip' : 'email')) {
+      noteSkipped(c.vip ? 'vip' : 'email')
+      continue
+    }
     const status: AlertStatus = paused ? 'paused' : quiet && !c.vip ? 'held' : stopped ? 'due' : 'sent'
     const row = {
       mailbox: c.mail.mailbox,

@@ -3918,7 +3918,7 @@ function renderHoliday(v) {
     ...v.kinds.map((k) => {
       const box = h('input', { type: 'checkbox', id: 'holiday-keep-' + k.id })
       box.checked = Boolean(k.kept)
-      box.addEventListener('change', () => saveHoliday({ keep: v.kinds.filter((x) => (x.id === k.id ? box.checked : x.kept)).map((x) => x.id) }))
+      box.addEventListener('change', () => saveHoliday({ keep: { kind: k.id, kept: box.checked } }))
       return h('div', { class: 'pro-row' }, h('label', { class: 'pro-check' }, box, ' ' + k.label.charAt(0).toUpperCase() + k.label.slice(1)))
     })
   )
@@ -3929,7 +3929,7 @@ function renderHoliday(v) {
     for (const t of v.tasks) {
       const box = h('input', { type: 'checkbox', id: 'holiday-task-' + t.id })
       box.checked = Boolean(t.kept)
-      box.addEventListener('change', () => saveHoliday({ keepTasks: v.tasks.filter((x) => (x.id === t.id ? box.checked : x.kept)).map((x) => x.id) }))
+      box.addEventListener('change', () => saveHoliday({ keepTask: { id: t.id, kept: box.checked } }))
       tasks.append(h('div', { class: 'pro-row' }, h('label', { class: 'pro-check' }, box, ' ' + t.name)))
     }
   }
@@ -3941,10 +3941,13 @@ async function loadHoliday() {
     // Primary chat only; the General page hides itself for anyone else.
   }
 }
+let holidaySeq = 0
 async function saveHoliday(change) {
   generalNote('')
+  const mine = ++holidaySeq
   try {
     const r = await api.post('/api/web/holiday', change)
+    if (mine !== holidaySeq) return // a newer change is on its way; it repaints
     renderHoliday(r)
     if (r.message) generalNote(r.message)
   } catch (err) {

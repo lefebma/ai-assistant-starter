@@ -80,6 +80,20 @@ describe('scheduled tasks', () => {
   })
 })
 
+describe('scheduled tasks, holiday starting mid-run', () => {
+  it('a run already going when holiday mode starts does not send its result', async () => {
+    createTask('hol-4', 'chat-h', 'Long research', '0 9 * * *', nowS() - 60, 'Research', 'announce', 'America/Toronto')
+    h.runAgent.mockImplementation(async () => {
+      startHoliday(Date.now(), null)
+      return { text: 'Here is the research.', newSessionId: null }
+    })
+    await runDueTasks()
+    expect(h.runAgent).toHaveBeenCalledTimes(1)
+    expect(h.sent.filter(([, t]) => !t.startsWith('Running:'))).toEqual([])
+    expect(getHoliday().skipped).toEqual({ tasks: 1 })
+  })
+})
+
 describe('email alerts', () => {
   const NOW = new Date()
   let seq = 0
@@ -133,6 +147,19 @@ describe('email alerts', () => {
     expect(d.triage).not.toHaveBeenCalled()
     expect(d.sends.length).toBe(1)
     expect(d.sends[0]).toContain('boss@client.com')
+  })
+
+  it('holiday mode starting during triage: the alert is not sent and not kept', async () => {
+    const d = deps([mail('Client <c@client.com>')])
+    d.triage.mockImplementation(async () => {
+      startHoliday(Date.now(), null)
+      return { kind: 'verdict' as const, verdict: { critical: true, reason: 'urgent' } }
+    })
+    await alerts.tick(d as never)
+    expect(d.triage).toHaveBeenCalledTimes(1)
+    expect(d.sends).toEqual([])
+    expect(store.alertsByStatus('sent')).toEqual([])
+    expect(getHoliday().skipped).toEqual({ email: 1 })
   })
 
   it('off: alerts work as before', async () => {

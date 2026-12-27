@@ -67,7 +67,9 @@ describe('/api/web/holiday', () => {
   })
 
   it('turns on with an end date, keeps choices, and off returns the summary', async () => {
-    const r = await (await post({ on: true, until: '2099-01-05', keep: ['vip'], keepTasks: ['t-bills'] })).json()
+    await post({ keep: { kind: 'vip', kept: true } })
+    await post({ keepTask: { id: 't-bills', kept: true } })
+    const r = await (await post({ on: true, until: '2099-01-05' })).json()
     expect(r).toMatchObject({ ok: true, on: true, message: null })
     expect(r.until).toBeGreaterThan(Date.now())
     expect(st.holidayMutes('vip')).toBe(false)
@@ -83,7 +85,11 @@ describe('/api/web/holiday', () => {
     const past = await post({ on: true, until: '2001-01-01' })
     expect(past.status).toBe(400)
     expect((await past.json()).error).toBe('bad_until')
-    expect((await post({ keep: ['everything'] })).status).toBe(400)
+    expect((await post({ keep: { kind: 'everything', kept: true } })).status).toBe(400)
+    expect((await post({ keep: ['vip'] })).status).toBe(400)
+    const feb = await post({ until: '2099-02-31' })
+    expect(feb.status).toBe(400)
+    expect((await feb.json()).message).toBe('That is not a real date.')
     expect((await post({ on: 'yes' })).status).toBe(400)
     expect((await post({ until: 'Jan 5' })).status).toBe(400)
     expect(st.getHoliday().on).toBe(false)
@@ -97,5 +103,14 @@ describe('/api/web/holiday date before switch', () => {
     expect(r1.until).toBeGreaterThan(Date.now())
     const r2 = await (await post({ on: true })).json()
     expect(r2).toMatchObject({ on: true, until: r1.until })
+  })
+})
+
+describe('/api/web/holiday keep, one item at a time', () => {
+  it('two keep changes in a row both stick, and unkeep removes only that one', async () => {
+    await Promise.all([post({ keep: { kind: 'vip', kept: true } }), post({ keep: { kind: 'tips', kept: true } })])
+    expect([...st.getHoliday().keep].sort()).toEqual(['tips', 'vip'])
+    await post({ keep: { kind: 'tips', kept: false } })
+    expect(st.getHoliday().keep).toEqual(['vip'])
   })
 })

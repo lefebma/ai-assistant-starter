@@ -199,6 +199,19 @@ describe('end-date timer', () => {
     expect(st.getHoliday().on).toBe(false)
   })
 
+  it('a holiday extended while the summary was going out stays on; overlapping ticks send once', async () => {
+    st.startHoliday(NOW, NOW + 60_000)
+    let release!: () => void
+    const slow = vi.fn(() => new Promise<void>((r) => (release = r)))
+    const first = svc.holidayTick({ send: slow, now: () => NOW + 61_000 })
+    expect(await svc.holidayTick({ send: slow, now: () => NOW + 61_000 })).toBe(false)
+    st.startHoliday(NOW, NOW + 86_400_000) // the owner extends it meanwhile
+    release()
+    await first
+    expect(slow).toHaveBeenCalledTimes(1)
+    expect(st.getHoliday()).toMatchObject({ on: true, until: NOW + 86_400_000 })
+  })
+
   it('if the message cannot be sent it stays on and tries again', async () => {
     st.startHoliday(NOW, NOW + 60_000)
     const failing = vi.fn(async () => {
