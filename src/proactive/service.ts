@@ -37,6 +37,7 @@
  *
  * Log lines carry counts only, never a title, an attendee or a subject.
  */
+import { holidayMutes } from '../holiday/state.js'
 import { logger } from '../logger.js'
 import { aiPausedForBackground } from '../ai-limit.js'
 import { upcomingEvents, type CalendarSource, type UpcomingEvent } from './calendar.js'
@@ -163,6 +164,8 @@ export async function tick(deps: TickDeps): Promise<TickResult> {
   const result: TickResult = { sent: 0, quiet: 0, decided: 0, failures: 0 }
   const settings = getSettings()
   if (!anyOn(settings)) return result
+  // Holiday mode (ADO #227): no briefings, travel messages or timing warnings; nothing is kept for later.
+  if (holidayMutes('briefings')) return result
   const nowMs = deps.now().getTime()
   const stop = deps.abandoned ?? (() => false)
   // Set while in quiet hours: when they end.

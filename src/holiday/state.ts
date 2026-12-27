@@ -1,0 +1,154 @@
+/**
+ * Holiday mode (ADO #227): one switch that silences what the assistant sends
+ * on its own while the owner is away. Replies to the owner's own messages are
+ * never touched.
+ *
+ * Nothing here changes another feature's settings. Each sender asks
+ * `holidayMutes(kind)` (or `taskMuted(id)`) before it sends, so turning holiday
+ * mode off puts everything back exactly as it was, by construction.
+ *
+ * Stored in app_state under `holiday.state`. What the owner chose to keep on is
+ * remembered between holidays.
+ */
+import { getAppState, setAppState } from '../db.js'
+
+/** What holiday mode can silence. Order is the order shown to the owner. */
+export const HOLIDAY_KINDS = ['tasks', 'email', 'vip', 'briefings', 'tips', 'updates'] as const
+export type HolidayKind = (typeof HOLIDAY_KINDS)[number]
+
+export const KIND_LABELS: Record<HolidayKind, string> = {
+  tasks: 'scheduled tasks',
+  email: 'email alerts',
+  vip: 'email alerts from VIP senders',
+  briefings: 'meeting briefings, travel messages and timing warnings',
+  tips: 'tips and name suggestions',
+  updates: 'update notices',
+}
+
+/** Short words the owner can type after /holiday keep. */
+export const KIND_ALIASES: Record<string, HolidayKind> = {
+  tasks: 'tasks',
+  task: 'tasks',
+  scheduled: 'tasks',
+  email: 'email',
+  emails: 'email',
+  alerts: 'email',
+  vip: 'vip',
+  vips: 'vip',
+  urgent: 'vip',
+  briefings: 'briefings',
+  briefing: 'briefings',
+  meetings: 'briefings',
+  proactive: 'briefings',
+  travel: 'briefings',
+  tips: 'tips',
+  tip: 'tips',
+  suggestions: 'tips',
+  updates: 'updates',
+  update: 'updates',
+}
+
+export interface HolidayState {
+  on: boolean
+  /** When holiday mode was turned on, epoch ms. 0 when off. */
+  startedAt: number
+  /** When it ends by itself, epoch ms; null means until the owner turns it off. */
+  until: number | null
+  /** Kinds that keep going while on. Remembered between holidays. */
+  keep: HolidayKind[]
+  /** Scheduled task ids that keep running while on. Remembered between holidays. */
+  keepTasks: string[]
+  /** What was silenced during the current holiday, by kind. Reset when it starts. */
+  skipped: Partial<Record<HolidayKind, number>>
+}
+
+const KEY = 'holiday.state'
+
+export function defaultState(): HolidayState {
+  return { on: false, startedAt: 0, until: null, keep: [], keepTasks: [], skipped: {} }
+}
+
+function normalize(raw: unknown): HolidayState {
+  const d = defaultState()
+  if (!raw || typeof raw !== 'object') return d
+  const r = raw as Record<string, unknown>
+  const keep = Array.isArray(r.keep) ? r.keep.filter((k): k is HolidayKind => (HOLIDAY_KINDS as readonly string[]).includes(String(k))) : []
+  const keepTasks = Array.isArray(r.keepTasks) ? r.keepTasks.filter((t): t is string => typeof t === 'string' && t.length > 0 && t.length <= 64) : []
+  const skipped: Partial<Record<HolidayKind, number>> = {}
+  if (r.skipped && typeof r.skipped === 'object') {
+    for (const k of HOLIDAY_KINDS) {
+      const n = (r.skipped as Record<string, unknown>)[k]
+      if (typeof n === 'number' && Number.isFinite(n) && n > 0) skipped[k] = Math.floor(n)
+    }
+  }
+  return {
+    on: r.on === true,
+    startedAt: typeof r.startedAt === 'number' && Number.isFinite(r.startedAt) ? r.startedAt : 0,
+    until: typeof r.until === 'number' && Number.isFinite(r.until) ? r.until : null,
+    keep: [...new Set(keep)],
+    keepTasks: [...new Set(keepTasks)],
+    skipped,
+  }
+}
+
+export function getHoliday(): HolidayState {
+  const raw = getAppState(KEY)
+  if (!raw) return defaultState()
+  try {
+    return normalize(JSON.parse(raw))
+  } catch {
+    return defaultState()
+  }
+}
+
+export function saveHoliday(s: HolidayState): void {
+  setAppState(KEY, JSON.stringify(normalize(s)))
+}
+
+/** On, and its end time (if any) has not passed. An end time that passed waits for the timer to close it. */
+export function holidayActive(nowMs: number = Date.now(), s: HolidayState = getHoliday()): boolean {
+  return s.on && (s.until === null || nowMs < s.until)
+}
+
+/**
+ * True when holiday mode silences this kind now. VIP email alerts go out when
+ * either `vip` or `email` is kept.
+ */
+export function holidayMutes(kind: HolidayKind, nowMs: number = Date.now()): boolean {
+  const s = getHoliday()
+  if (!holidayActive(nowMs, s)) return false
+  if (s.keep.includes(kind)) return false
+  if (kind === 'vip' && s.keep.includes('email')) return false
+  return true
+}
+
+/** True when holiday mode skips this scheduled task's run now. */
+export function taskMuted(taskId: string, nowMs: number = Date.now()): boolean {
+  const s = getHoliday()
+  if (!holidayActive(nowMs, s)) return false
+  if (s.keep.includes('tasks')) return false
+  return !s.keepTasks.includes(taskId)
+}
+
+/** Count something holiday mode silenced, for the welcome-back message. */
+export function noteSkipped(kind: HolidayKind, n = 1): void {
+  if (n <= 0) return
+  const s = getHoliday()
+  if (!s.on) return
+  s.skipped[kind] = (s.skipped[kind] ?? 0) + n
+  saveHoliday(s)
+}
+
+export function startHoliday(nowMs: number, until: number | null): HolidayState {
+  const s = getHoliday()
+  const next: HolidayState = { ...s, on: true, startedAt: s.on ? s.startedAt : nowMs, until, skipped: s.on ? s.skipped : {} }
+  saveHoliday(next)
+  return next
+}
+
+/** Turns holiday mode off. Returns what it was, for the summary. Keep choices stay for next time. */
+export function endHoliday(): HolidayState {
+  const s = getHoliday()
+  saveHoliday({ ...s, on: false, startedAt: 0, until: null, skipped: {} })
+  return s
+}

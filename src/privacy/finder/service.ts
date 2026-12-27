@@ -9,6 +9,7 @@
  * at most three a day, never in quiet hours, never while a reply is running.
  * It only runs while the privacy filter is on somewhere.
  */
+import { holidayMutes } from '../../holiday/state.js'
 import { logger } from '../../logger.js'
 import { getQuietHours, quietUntil } from '../../proactive/settings.js'
 import { privacyOnFor } from '../index.js'
@@ -93,6 +94,7 @@ export async function offerTick(deps: FinderDeps): Promise<OfferOutcome> {
   deps.tagger.unloadIfIdle()
   const nowMs = deps.now().getTime()
   if (!privacyOnFor(undefined)) return 'held'
+  if (holidayMutes('tips')) return 'held'
   if (quietUntil(nowMs, deps.tz, getQuietHours()) !== null) return 'held'
   if (deps.busy()) return 'held'
   if (offeredToday(nowMs, deps.tz) >= DAILY_CAP) return 'held'

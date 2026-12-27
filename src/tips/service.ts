@@ -5,6 +5,7 @@
  *
  * Tips go to the owner's main chat only, and never turn anything on.
  */
+import { holidayMutes } from '../holiday/state.js'
 import { logger } from '../logger.js'
 import { localHour } from '../update/notice.js'
 import { getQuietHours, quietUntil } from '../proactive/settings.js'
@@ -46,6 +47,8 @@ export async function tipTick(deps: TipDeps): Promise<TickOutcome> {
     saveState(first)
     return 'first-run'
   }
+  // Holiday mode (ADO #227) holds tips like quiet hours do.
+  if (holidayMutes('tips')) return 'held'
   if (first.pace === 'off') {
     if (first.version !== version) {
       first.version = version

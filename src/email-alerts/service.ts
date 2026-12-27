@@ -40,6 +40,7 @@ import {
 } from './store.js'
 import { inQuietHours, preDecide, senderAddress } from './rules.js'
 import type { Mailbox, NewMail } from './sources.js'
+import { holidayMutes, noteSkipped } from '../holiday/state.js'
 import type { TriageInput, TriageOutcome } from './triage.js'
 import {
   ALERT_BUTTONS,
@@ -300,6 +301,10 @@ async function runTick(ctx: Ctx, result: TickResult): Promise<void> {
   const { deps, control } = ctx
   let settings = getSettings()
   if (!settings.enabled) return
+  // Holiday mode (ADO #227): new mail is marked seen without being checked, so
+  // nothing piles up for the return. VIP senders still alert if the owner kept them.
+  // Read again per message and before recording, since it can change mid-tick.
+  const holiday = holidayMutes('email')
 
   const now = deps.now()
   const nowMs = now.getTime()
@@ -311,7 +316,9 @@ async function runTick(ctx: Ctx, result: TickResult): Promise<void> {
   // 1. A timed pause that has run out ends here. During quiet hours its
   // VIPs go out at once and the summary waits for quiet hours to end.
   const expired = pauseExpired(settings, nowMs)
-  if (pauseEndDue(settings, nowMs)) {
+  // During holiday mode, rows waiting from before it (held, due, retry, a pause
+  // summary) wait too, and go out when it ends.
+  if (!holiday && pauseEndDue(settings, nowMs)) {
     if (inQuietHours(now, deps.tz, settings.quietStart, settings.quietEnd)) {
       if (expired) {
         saveSettings({
@@ -336,19 +343,19 @@ async function runTick(ctx: Ctx, result: TickResult): Promise<void> {
 
   // 2. Quiet hours are over and something is waiting. While a pause summary
   // is still owed, held rows belong to it, not to a second header.
-  if (!paused && !quiet && !pauseEndDue(settings, nowMs) && alertsByStatus('held').length > 0) {
+  if (!holiday && !paused && !quiet && !pauseEndDue(settings, nowMs) && alertsByStatus('held').length > 0) {
     result.sent += await flush(ctx, 'quiet_end')
   }
 
   // 2a. Rows whose header already went out, left by a tick that stopped
   // partway. VIPs go through quiet hours; the rest wait for them to end.
-  if (!paused) {
+  if (!holiday && !paused) {
     const due = alertsByStatus('due').filter((r) => !quiet || r.vip)
     if (due.length > 0) result.sent += await deliver(ctx, due, ['due'])
   }
 
   // 2b. Failed sends, no header. VIPs go through quiet hours; a pause holds all.
-  if (!paused) {
+  if (!holiday && !paused) {
     const due = retrying.filter((r) => !quiet || r.vip)
     if (due.length > 0) result.sent += await sendEach(ctx, due.slice(0, MAX_ALERTS_PER_SEND), ['retry'])
   }
@@ -394,13 +401,25 @@ async function runTick(ctx: Ctx, result: TickResult): Promise<void> {
           pausedMidTick = true
           break
         }
+        // Holiday state is read before this mail is marked seen, so a holiday that
+        // ended a moment ago never discards it.
+        const holNow = holidayMutes('email')
+        const vipMuted = holidayMutes('vip')
         if (!markSeen(box.id, m.msgId, m.rfcMessageId)) continue
         // The owner's own mail (a reply in a thread, a note to self) never alerts.
         if (senderAddress(m.headers.from) === own) continue
         const decision = preDecide(m.headers, vip, mute)
         if (decision === 'mute' || decision === 'automated') continue
         if (decision === 'vip') {
+          if (vipMuted) {
+            noteSkipped('vip')
+            continue
+          }
           criticals.push({ mail: m, reason: VIP_REASON, vip: true })
+          continue
+        }
+        if (holNow) {
+          noteSkipped('email')
           continue
         }
         let body: string
@@ -439,6 +458,11 @@ async function runTick(ctx: Ctx, result: TickResult): Promise<void> {
   criticals.sort((a, b) => a.mail.receivedAt - b.mail.receivedAt)
   const live: AlertRow[] = []
   for (const c of criticals) {
+    // Holiday mode turned on while this tick was triaging: not sent, not kept.
+    if (holidayMutes(c.vip ? 'vip' : 'email')) {
+      noteSkipped(c.vip ? 'vip' : 'email')
+      continue
+    }
     const status: AlertStatus = paused ? 'paused' : quiet && !c.vip ? 'held' : stopped ? 'due' : 'sent'
     const row = {
       mailbox: c.mail.mailbox,

@@ -266,6 +266,19 @@
         </div>
         <p class="pro-hint">Quiet hours also hold proactive messages and email alerts. Quiet hours need different start and end times.</p>
       </div>
+      <div class="general-group" role="group" aria-labelledby="general-holiday-label">
+        <h4 id="general-holiday-label">Holiday mode</h4>
+        <label class="pro-check pro-row"><input type="checkbox" role="switch" id="general-holiday"> Silence what I send on my own</label>
+        <div class="pro-row">
+          <label for="general-holiday-until">Ends</label>
+          <input type="date" id="general-holiday-until" aria-describedby="general-holiday-until-help">
+        </div>
+        <p id="general-holiday-until-help" class="pro-hint">Leave the date empty to keep it on until you turn it off. It ends at 8 in the morning on that day, with a short welcome-back message.</p>
+        <p class="pro-hint">Keep these going while it is on:</p>
+        <div id="general-holiday-keep"></div>
+        <div id="general-holiday-tasks"></div>
+        <p class="pro-hint">Skipped tasks and alerts are not saved up for later. Replies when you message me are never silenced. Also /holiday in chat.</p>
+      </div>
       <div class="general-group" role="group" aria-labelledby="general-aisig-label">
         <h4 id="general-aisig-label">Outgoing messages</h4>
         <label class="pro-check pro-row"><input type="checkbox" role="switch" id="general-aisig"> Add an AI assistant line</label>
