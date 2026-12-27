@@ -544,7 +544,7 @@ export async function runDueTasks(): Promise<void> {
               // Only a run the checker calls complete may stay quiet.
               if (isSilent && rv.complete && shouldSuppressResult(retryResult)) {
                 logger.info({ taskId: task.id }, 'Deferred retry suppressed (silent)')
-              } else if (taskMuted(task.id)) {
+              } else if (!task.run_once && taskMuted(task.id)) {
                 noteSkipped('tasks')
                 logger.info({ taskId: task.id }, 'Deferred retry result not sent: holiday mode')
               } else {
@@ -591,8 +591,9 @@ export async function runDueTasks(): Promise<void> {
         // Only a complete run may stay quiet: an unfinished silent job always speaks up.
         if (isSilent && verdict.complete && shouldSuppressResult(result)) {
           logger.info({ taskId: task.id, name: task.name }, 'Silent task suppressed')
-        } else if (taskMuted(task.id)) {
+        } else if (!task.run_once && taskMuted(task.id)) {
           // Holiday mode began while this run was going (ADO #227): the result is not sent.
+          // A one-shot's result still goes out: the owner set it, and it is deleted after this.
           noteSkipped('tasks')
           logger.info({ taskId: task.id, name: task.name }, 'Task result not sent: holiday mode')
         } else {

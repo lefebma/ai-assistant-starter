@@ -94,6 +94,19 @@ describe('scheduled tasks, holiday starting mid-run', () => {
   })
 })
 
+describe('one-shot running when holiday mode starts', () => {
+  it('its result still goes out, then it is deleted as usual', async () => {
+    createTask('hol-5', 'chat-h', 'Remind me about the dentist', '0 9 * * *', nowS() - 60, 'Dentist', 'announce', 'America/Toronto', true)
+    h.runAgent.mockImplementation(async () => {
+      startHoliday(Date.now(), null)
+      return { text: 'Dentist at 3pm.', newSessionId: null }
+    })
+    await runDueTasks()
+    expect(h.sent.some(([, t]) => t.startsWith('Dentist:'))).toBe(true)
+    expect(getTask('hol-5')).toBeFalsy()
+  })
+})
+
 describe('email alerts', () => {
   const NOW = new Date()
   let seq = 0

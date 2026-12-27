@@ -3947,9 +3947,9 @@ async function saveHoliday(change) {
   const mine = ++holidaySeq
   try {
     const r = await api.post('/api/web/holiday', change)
+    if (r.message) generalNote(r.message) // the welcome back, even if a newer change repaints
     if (mine !== holidaySeq) return // a newer change is on its way; it repaints
     renderHoliday(r)
-    if (r.message) generalNote(r.message)
   } catch (err) {
     generalNote((err && err.body && err.body.message) || friendly(err, 'Could not save.'), true)
     loadHoliday()
