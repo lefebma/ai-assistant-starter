@@ -242,6 +242,19 @@ describe('sendDraft', () => {
     expect(box.folders.get('[Gmail]/Sent Mail')).toHaveLength(1)
   })
 
+  it('keeps reply threading when a reply is sent', async () => {
+    const box = fakeMailbox()
+    const uid = box.put('INBOX', await incoming(), {})
+    const original = (await simpleParser(box.folders.get('INBOX')![0]!.raw)).messageId!
+    const d = await replyDraft(box, OWNER, `INBOX:${uid}`, 'Thanks')
+    const s = fakeSender()
+    await sendDraft(box, s, OWNER, d.id!, true, true)
+    const sent = await simpleParser(s.sent[0]!.raw)
+    expect(sent.inReplyTo).toBe(original)
+    expect([sent.references].flat()).toContain(original)
+    expect(sent.messageId).not.toBe(original)
+  })
+
   it('replaces a folded Message-ID and adds one when the draft has none', async () => {
     const box = fakeMailbox()
     const body = 'Hello\r\nMessage-ID: <in-the-body@x.com>\r\n'
