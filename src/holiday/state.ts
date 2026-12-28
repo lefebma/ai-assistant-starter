@@ -60,12 +60,14 @@ export interface HolidayState {
   keepTasks: string[]
   /** What was silenced during the current holiday, by kind. Reset when it starts. */
   skipped: Partial<Record<HolidayKind, number>>
+  /** When the last holiday ended, epoch ms (0 if never). Proactive drops anything decided before it. */
+  endedAt: number
 }
 
 const KEY = 'holiday.state'
 
 export function defaultState(): HolidayState {
-  return { on: false, startedAt: 0, until: null, keep: [], keepTasks: [], skipped: {} }
+  return { on: false, startedAt: 0, until: null, keep: [], keepTasks: [], skipped: {}, endedAt: 0 }
 }
 
 function normalize(raw: unknown): HolidayState {
@@ -88,6 +90,7 @@ function normalize(raw: unknown): HolidayState {
     keep: [...new Set(keep)],
     keepTasks: [...new Set(keepTasks)],
     skipped,
+    endedAt: typeof r.endedAt === 'number' && Number.isFinite(r.endedAt) ? r.endedAt : 0,
   }
 }
 
@@ -122,11 +125,17 @@ export function holidayMutes(kind: HolidayKind, nowMs: number = Date.now()): boo
   return true
 }
 
-/** True when holiday mode skips this scheduled task's run now. */
-export function taskMuted(taskId: string, nowMs: number = Date.now()): boolean {
+/**
+ * True when holiday mode skips this scheduled task's run now. A task created
+ * after the holiday started (`createdAtSec`, the row's created_at in seconds)
+ * is something the owner asked for while away, so it runs. Compared in whole
+ * seconds: one made in the second holiday mode came on still counts as before.
+ */
+export function taskMuted(taskId: string, nowMs: number = Date.now(), createdAtSec?: number): boolean {
   const s = getHoliday()
   if (!holidayActive(nowMs, s)) return false
   if (s.keep.includes('tasks')) return false
+  if (typeof createdAtSec === 'number' && s.startedAt > 0 && createdAtSec > Math.floor(s.startedAt / 1000)) return false
   return !s.keepTasks.includes(taskId)
 }
 
@@ -149,6 +158,6 @@ export function startHoliday(nowMs: number, until: number | null): HolidayState 
 /** Turns holiday mode off. Returns what it was, for the summary. Keep choices stay for next time. */
 export function endHoliday(): HolidayState {
   const s = getHoliday()
-  saveHoliday({ ...s, on: false, startedAt: 0, until: null, skipped: {} })
+  saveHoliday({ ...s, on: false, startedAt: 0, until: null, skipped: {}, endedAt: s.on ? Date.now() : s.endedAt })
   return s
 }

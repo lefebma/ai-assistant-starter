@@ -576,6 +576,36 @@ describe('web app smoke', () => {
     await ctx.close()
   })
 
+  it('Holiday mode: quick changes are saved one at a time, in order, so the last one made wins', async () => {
+    const { ctx, page } = await signedIn()
+    const reached: string[] = []
+    let first = true
+    // Turning it on is slow to reach the box; turning it off meanwhile must wait for it.
+    await page.route('**/api/web/holiday', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue()
+      const body = route.request().postData() ?? ''
+      if (first && JSON.parse(body).on === true) {
+        first = false
+        await new Promise((r) => setTimeout(r, 800))
+      }
+      reached.push(body)
+      await route.continue()
+    })
+    await page.locator('#open-settings').click()
+    const dlg = page.locator('#settings')
+    await dlg.locator('#general-holiday-until').fill('2099-01-05')
+    await dlg.locator('#general-holiday').check()
+    await dlg.locator('#general-holiday').uncheck()
+    await expectLoc(dlg.locator('#general-note')).toContainText('Holiday mode is off. Welcome back.')
+    expect(reached.map((b) => JSON.parse(b).on).filter((v) => v !== undefined)).toEqual([true, false])
+    await page.unroute('**/api/web/holiday')
+    await page.reload()
+    await page.locator('#app').waitFor({ state: 'visible' })
+    await page.locator('#open-settings').click()
+    await expectLoc(dlg.locator('#general-holiday')).not.toBeChecked()
+    await ctx.close()
+  })
+
   it('General settings: first page, switches persist across reload, time zone list is real, equal times are refused', async () => {
     const { ctx, page } = await signedIn()
     await page.locator('#open-settings').click()

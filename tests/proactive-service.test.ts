@@ -226,6 +226,50 @@ describe('tick', () => {
     })
   })
 
+  it('holiday mode (ADO #227): a send already on its way is dropped, and so is anything waiting', async () => {
+    const hol = await import('../src/holiday/state.js')
+    try {
+      // Turned on while the model was deciding: checked again at the send.
+      const mid = deps({ decide: vi.fn(async (_e: UpcomingEvent, t: RelatedThread[]) => { hol.startHoliday(NOW, null); return brief(t) }) })
+      await svc.tick(mid.d)
+      expect(mid.sent).toHaveLength(0)
+      expect(s.recentDecisions(1)[0]).toMatchObject({ status: 'quiet', reason: svc.HOLIDAY })
+      hol.endHoliday()
+
+      // A briefing waiting on a failed send is dropped, not sent after the holiday.
+      dbm.getDb().exec('DELETE FROM proactive_decisions')
+      await svc.tick(deps({ send: vi.fn(async () => null) }).d)
+      expect(s.recentDecisions(1)[0]!.status).toBe('pending')
+      hol.startHoliday(NOW, null)
+      const held = deps({ now: NOW + 5 * MIN })
+      await svc.tick(held.d)
+      expect(held.sent).toHaveLength(0)
+      expect(s.recentDecisions(1)[0]).toMatchObject({ status: 'quiet', reason: svc.HOLIDAY })
+      hol.endHoliday()
+      const after = deps({ now: NOW + 10 * MIN })
+      await svc.tick(after.d)
+      expect(after.sent).toHaveLength(0)
+    } finally {
+      dbm.getDb().exec("DELETE FROM app_state WHERE key = 'holiday.state'")
+    }
+  })
+
+  it('holiday mode: a row decided before the last holiday ended is dropped, even with every kind off or the assistant down all along', async () => {
+    const hol = await import('../src/holiday/state.js')
+    try {
+      await svc.tick(deps({ send: vi.fn(async () => null) }).d)
+      expect(s.recentDecisions(1)[0]!.status).toBe('pending')
+      // The assistant was down for the whole holiday: it started and ended without a tick.
+      hol.startHoliday(Date.now(), null)
+      hol.endHoliday()
+      briefings(false)
+      await svc.tick(deps({ now: NOW + 5 * MIN }).d)
+      expect(s.recentDecisions(1)[0]).toMatchObject({ status: 'quiet', reason: svc.HOLIDAY })
+    } finally {
+      dbm.getDb().exec("DELETE FROM app_state WHERE key = 'holiday.state'")
+    }
+  })
+
   it('retries a failed send next tick, and gives up once the meeting is close', async () => {
     const failing = deps({ send: vi.fn(async () => null) })
     await svc.tick(failing.d)

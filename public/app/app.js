@@ -3942,9 +3942,15 @@ async function loadHoliday() {
   }
 }
 let holidaySeq = 0
-async function saveHoliday(change) {
-  generalNote('')
+let holidayChain = Promise.resolve()
+// One save at a time, in the order they were made, so the last change made is the last one written.
+function saveHoliday(change) {
   const mine = ++holidaySeq
+  holidayChain = holidayChain.then(() => postHoliday(change, mine))
+  return holidayChain
+}
+async function postHoliday(change, mine) {
+  generalNote('')
   try {
     const r = await api.post('/api/web/holiday', change)
     if (r.message) generalNote(r.message) // the welcome back, even if a newer change repaints
@@ -3952,7 +3958,7 @@ async function saveHoliday(change) {
     renderHoliday(r)
   } catch (err) {
     generalNote((err && err.body && err.body.message) || friendly(err, 'Could not save.'), true)
-    loadHoliday()
+    if (mine === holidaySeq) await loadHoliday() // a newer change repaints with fresher state
   }
 }
 $('general-holiday').addEventListener('change', (e) => saveHoliday({ on: e.target.checked, until: $('general-holiday-until').value || null }))

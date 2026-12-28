@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.112.1 - 2026-12-28
+
+- **Fixed: a reminder you ask for while away now arrives.** With holiday mode on, a reminder or scheduled task you set up after turning it on waited until the holiday ended. Anything created after holiday mode came on now runs and reaches you as usual; what was set up before is still silenced.
+- **Fixed: no briefing slips through as holiday mode comes on.** A meeting briefing, travel message or timing warning already being written when you turned holiday mode on could still be sent. Each one is now checked again just before it goes out, and one waiting on a failed send is dropped rather than sent after you return.
+- **Fixed: quick taps on the Holiday mode settings save in order.** Turning the switch on and straight back off, or ticking several boxes quickly, could save out of order and leave the wrong setting. Changes now save one at a time, in the order you made them.
+
 ## 1.112.0 - 2026-12-25
 
 - **New: Holiday mode.** One switch silences what your assistant sends on its own while you are away: scheduled task results, email alerts, meeting briefings, travel messages and timing warnings, tips and update notices. Turn it on with `/holiday on`, or `/holiday on until Jan 5` to have it end by itself at 8 in the morning that day, or use the Holiday mode switch in Settings, General.

@@ -87,6 +87,22 @@ describe('gates', () => {
     expect(st.getHoliday().skipped).toEqual({})
   })
 
+  it('a task created after the holiday started is not muted; ending records when', () => {
+    st.startHoliday(NOW, null)
+    const startS = Math.floor(NOW / 1000)
+    expect(st.taskMuted('x', NOW, startS - 60)).toBe(true)
+    expect(st.taskMuted('x', NOW, startS)).toBe(true) // the same second counts as before
+    expect(st.taskMuted('x', NOW, startS + 1)).toBe(false)
+    expect(st.taskMuted('x', NOW)).toBe(true)
+    expect(st.getHoliday().endedAt).toBe(0)
+    const before = Date.now()
+    st.endHoliday()
+    expect(st.getHoliday().endedAt).toBeGreaterThanOrEqual(before)
+    const ended = st.getHoliday().endedAt
+    st.endHoliday() // already off: the time it really ended is kept
+    expect(st.getHoliday().endedAt).toBe(ended)
+  })
+
   it('a corrupt row reads as off', () => {
     db.setAppState('holiday.state', '{not json')
     expect(st.getHoliday().on).toBe(false)
