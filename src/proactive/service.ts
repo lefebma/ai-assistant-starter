@@ -146,9 +146,17 @@ export function briefingDue(e: UpcomingEvent, nowMs: number, leadMinutes: number
   return nowMs >= e.startMs - leadMinutes * 60_000 && nowMs < e.startMs - MIN_BEFORE_MS
 }
 
+/**
+ * Holiday mode (ADO #227) holds this row back: briefings are silenced now, or it was decided
+ * before the last holiday that silenced them ended. Checked at the start of a tick and again
+ * at each send, since holiday mode can come on, or come and go, while a tick is deciding.
+ */
+function heldByHoliday(row: DecisionRow): boolean {
+  return holidayMutes('briefings') || row.createdAt < getHoliday().endedAt
+}
+
 async function sendRow(deps: TickDeps, row: DecisionRow, nowMs: number): Promise<boolean> {
-  // Holiday mode can come on while a tick is deciding: checked again at the send, and the row is dropped.
-  if (holidayMutes('briefings')) {
+  if (heldByHoliday(row)) {
     dropPending(row.id, HOLIDAY)
     return false
   }
@@ -171,13 +179,8 @@ export async function tick(deps: TickDeps): Promise<TickResult> {
   // Holiday mode (ADO #227): no briefings, travel messages or timing warnings; nothing is kept for
   // later. Checked before the settings, so waiting rows are dropped even with every kind off, and a
   // row decided before the last holiday ended (the assistant down for all of it) is never sent after.
-  const last = getHoliday()
-  const endedAt = last.keep.includes('briefings') ? 0 : last.endedAt
-  if (holidayMutes('briefings')) {
-    for (const row of pendingDecisions()) dropPending(row.id, HOLIDAY)
-    return result
-  }
-  for (const row of pendingDecisions()) if (row.createdAt < endedAt) dropPending(row.id, HOLIDAY)
+  for (const row of pendingDecisions()) if (heldByHoliday(row)) dropPending(row.id, HOLIDAY)
+  if (holidayMutes('briefings')) return result
   const settings = getSettings()
   if (!anyOn(settings)) return result
   const nowMs = deps.now().getTime()
@@ -501,13 +504,13 @@ async function timingPass(
 }
 
 /** Timing warnings go out as one message; each row is marked by how that send went. */
-async function sendTiming(deps: TickDeps, rows: DecisionRow[], attribution: string | null, nowMs: number): Promise<boolean> {
+async function sendTiming(deps: TickDeps, all: DecisionRow[], attribution: string | null, nowMs: number): Promise<boolean> {
+  // Holiday mode: the warnings it holds back are dropped; any left still go out together.
+  const rows = all.filter((r) => !heldByHoliday(r))
+  for (const row of all) if (!rows.includes(row)) dropPending(row.id, HOLIDAY)
+  if (rows.length === 0) return false
   // A travel time from the maps source is credited, as in travel messages.
   const credit = rows.some((r) => r.reason.endsWith(REASON_TIGHT)) ? attribution : null
-  if (holidayMutes('briefings')) {
-    for (const row of rows) dropPending(row.id, HOLIDAY)
-    return false
-  }
   let res: { chatId: string; messageId: string } | null = null
   try {
     res = await deps.send(formatTiming(rows.map((r) => r.text), credit))

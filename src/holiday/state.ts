@@ -60,7 +60,10 @@ export interface HolidayState {
   keepTasks: string[]
   /** What was silenced during the current holiday, by kind. Reset when it starts. */
   skipped: Partial<Record<HolidayKind, number>>
-  /** When the last holiday ended, epoch ms (0 if never). Proactive drops anything decided before it. */
+  /**
+   * When the last holiday with briefings silenced ended, epoch ms (0 if never): its end date if that
+   * passed first, else when it was turned off. Proactive drops anything decided before it.
+   */
   endedAt: number
 }
 
@@ -158,6 +161,10 @@ export function startHoliday(nowMs: number, until: number | null): HolidayState 
 /** Turns holiday mode off. Returns what it was, for the summary. Keep choices stay for next time. */
 export function endHoliday(): HolidayState {
   const s = getHoliday()
-  saveHoliday({ ...s, on: false, startedAt: 0, until: null, skipped: {}, endedAt: s.on ? Date.now() : s.endedAt })
+  // Only a holiday that silenced briefings moves the cutoff, and to the moment the gates opened:
+  // a briefing decided after its end date, while the welcome back waited, is not dropped.
+  const nowMs = Date.now()
+  const endedAt = s.on && !s.keep.includes('briefings') ? (s.until !== null && s.until < nowMs ? s.until : nowMs) : s.endedAt
+  saveHoliday({ ...s, on: false, startedAt: 0, until: null, skipped: {}, endedAt })
   return s
 }

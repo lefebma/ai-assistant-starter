@@ -103,6 +103,16 @@ describe('gates', () => {
     expect(st.getHoliday().endedAt).toBe(ended)
   })
 
+  it('endedAt is the end date when that passed first, and a holiday that kept briefings leaves it alone', () => {
+    st.startHoliday(NOW - 86_400_000, NOW - 3_600_000)
+    st.endHoliday() // the welcome back went out an hour late: the gates opened at the end date
+    expect(st.getHoliday().endedAt).toBe(NOW - 3_600_000)
+    st.saveHoliday({ ...st.getHoliday(), keep: ['briefings'] })
+    st.startHoliday(NOW, null)
+    st.endHoliday()
+    expect(st.getHoliday().endedAt).toBe(NOW - 3_600_000)
+  })
+
   it('a corrupt row reads as off', () => {
     db.setAppState('holiday.state', '{not json')
     expect(st.getHoliday().on).toBe(false)

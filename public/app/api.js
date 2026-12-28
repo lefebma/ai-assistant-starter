@@ -187,12 +187,13 @@ export async function getFile(path) {
   return { blob: await res.blob(), filename: res.headers.get('content-disposition') || '' }
 }
 
-export async function post(path, body = {}) {
+export async function post(path, body = {}, { signal } = {}) {
   const res = await check(
     await apiFetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(body),
+      signal,
     })
   )
   return readBody(res)

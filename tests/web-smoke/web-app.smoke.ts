@@ -556,8 +556,9 @@ describe('web app smoke', () => {
     await expectLoc(dlg.locator('#general-holiday-label')).toHaveText('Holiday mode')
     await expectLoc(dlg.locator('#general-holiday')).not.toBeChecked()
     await expectLoc(dlg.locator('#general-holiday-keep label')).toHaveCount(6)
-    const rows = await dlg.locator('#general-holiday-keep label').evaluateAll((ls) => ls.map((l) => Math.round(l.getBoundingClientRect().top)))
-    expect(new Set(rows).size).toBe(6) // one per line
+    // One per line. Asked again until the layout settles: read the instant the boxes appear, they can all share one top.
+    const lines = async () => new Set(await dlg.locator('#general-holiday-keep label').evaluateAll((ls) => ls.map((l) => Math.round(l.getBoundingClientRect().top)))).size
+    await expect.poll(lines, { timeout: 5000 }).toBe(6)
     await dlg.locator('#holiday-keep-vip').check()
     await dlg.locator('#general-holiday-until').fill('2099-01-05')
     await dlg.locator('#general-holiday').check()
@@ -603,6 +604,58 @@ describe('web app smoke', () => {
     await page.locator('#app').waitFor({ state: 'visible' })
     await page.locator('#open-settings').click()
     await expectLoc(dlg.locator('#general-holiday')).not.toBeChecked()
+    await ctx.close()
+  })
+
+  it('Holiday mode: the welcome back stays when a keep box is ticked straight after turning it off', async () => {
+    const { ctx, page } = await signedIn()
+    await page.locator('#open-settings').click()
+    const dlg = page.locator('#settings')
+    await dlg.locator('#general-holiday').check()
+    let held = true
+    await page.route('**/api/web/holiday', async (route) => {
+      const body = route.request().postData() ?? ''
+      if (route.request().method() === 'POST' && held && body.includes('"on":false')) {
+        held = false
+        await new Promise((r) => setTimeout(r, 600))
+      }
+      await route.continue()
+    })
+    await dlg.locator('#general-holiday').uncheck()
+    await dlg.locator('#holiday-keep-briefings').click() // flips it, whatever an earlier test left
+    await expectLoc(dlg.locator('#general-note')).toContainText('Holiday mode is off. Welcome back.')
+    await page.waitForTimeout(800) // the keep save has landed too
+    await expectLoc(dlg.locator('#general-note')).toContainText('Holiday mode is off. Welcome back.')
+    await page.unroute('**/api/web/holiday')
+    await ctx.close()
+  })
+
+  it('Holiday mode: a save the box never answers gives up, says so, and the next change still saves', async () => {
+    const { ctx, page } = await signedIn()
+    await page.clock.install()
+    await page.locator('#open-settings').click()
+    const dlg = page.locator('#settings')
+    let hang = true
+    await page.route('**/api/web/holiday', async (route) => {
+      if (route.request().method() === 'POST' && hang) {
+        hang = false
+        return // never answered
+      }
+      await route.continue()
+    })
+    await dlg.locator('#general-holiday').check()
+    await page.clock.runFor(16_000)
+    await expectLoc(dlg.locator('#general-note')).toHaveText('Your assistant did not answer, so this may not be saved.')
+    const box = dlg.locator('#holiday-keep-tips')
+    const was = await box.isChecked() // an earlier test may have left keep boxes ticked
+    await box.click()
+    await page.clock.runFor(1000) // the page's fake clock moves on, so it repaints
+    await expectLoc(dlg.locator('#general-note')).toBeHidden()
+    await page.unroute('**/api/web/holiday')
+    await page.reload()
+    await page.locator('#app').waitFor({ state: 'visible' })
+    await page.locator('#open-settings').click()
+    expect(await dlg.locator('#holiday-keep-tips').isChecked()).toBe(!was)
     await ctx.close()
   })
 

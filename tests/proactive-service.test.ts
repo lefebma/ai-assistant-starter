@@ -238,6 +238,7 @@ describe('tick', () => {
 
       // A briefing waiting on a failed send is dropped, not sent after the holiday.
       dbm.getDb().exec('DELETE FROM proactive_decisions')
+      hol.saveHoliday({ ...hol.getHoliday(), endedAt: 0 }) // the test clock is in the past; start clean
       await svc.tick(deps({ send: vi.fn(async () => null) }).d)
       expect(s.recentDecisions(1)[0]!.status).toBe('pending')
       hol.startHoliday(NOW, null)
@@ -254,16 +255,39 @@ describe('tick', () => {
     }
   })
 
-  it('holiday mode: a row decided before the last holiday ended is dropped, even with every kind off or the assistant down all along', async () => {
+  it('holiday mode: a row decided before the last holiday ended is dropped, even with every kind off; one decided after is sent', async () => {
     const hol = await import('../src/holiday/state.js')
     try {
       await svc.tick(deps({ send: vi.fn(async () => null) }).d)
-      expect(s.recentDecisions(1)[0]!.status).toBe('pending')
-      // The assistant was down for the whole holiday: it started and ended without a tick.
-      hol.startHoliday(Date.now(), null)
-      hol.endHoliday()
+      expect(s.recentDecisions(1)[0]!.status).toBe('pending') // decided at NOW, its send failed
+      // A holiday that ended after it (the assistant down all along, so no tick saw it on).
+      hol.saveHoliday({ ...hol.getHoliday(), on: false, endedAt: NOW + MIN })
       briefings(false)
       await svc.tick(deps({ now: NOW + 5 * MIN }).d)
+      expect(s.recentDecisions(1)[0]).toMatchObject({ status: 'quiet', reason: svc.HOLIDAY })
+
+      // One decided after the holiday ended is retried and sent as usual.
+      dbm.getDb().exec('DELETE FROM proactive_decisions')
+      briefings(true)
+      hol.saveHoliday({ ...hol.getHoliday(), endedAt: NOW - MIN })
+      await svc.tick(deps({ send: vi.fn(async () => null) }).d)
+      expect(s.recentDecisions(1)[0]!.status).toBe('pending')
+      const retry = deps({ now: NOW + 5 * MIN })
+      await svc.tick(retry.d)
+      expect(retry.sent).toHaveLength(1)
+      expect(s.recentDecisions(1)[0]!.status).toBe('sent')
+    } finally {
+      dbm.getDb().exec("DELETE FROM app_state WHERE key = 'holiday.state'")
+    }
+  })
+
+  it('holiday mode: on and off again while a tick is deciding, the row decided before is not sent', async () => {
+    const hol = await import('../src/holiday/state.js')
+    try {
+      // The row is decided at the test clock's NOW, which is in the past, so the real end time is after it.
+      const mid = deps({ decide: vi.fn(async (_e: UpcomingEvent, t: RelatedThread[]) => { hol.startHoliday(Date.now(), null); hol.endHoliday(); return brief(t) }) })
+      await svc.tick(mid.d)
+      expect(mid.sent).toHaveLength(0)
       expect(s.recentDecisions(1)[0]).toMatchObject({ status: 'quiet', reason: svc.HOLIDAY })
     } finally {
       dbm.getDb().exec("DELETE FROM app_state WHERE key = 'holiday.state'")
