@@ -630,6 +630,27 @@ describe('web app smoke', () => {
     await ctx.close()
   })
 
+  it('Holiday mode: a refused save made before a good one does not leave its error on screen', async () => {
+    const { ctx, page } = await signedIn()
+    await page.locator('#open-settings').click()
+    const dlg = page.locator('#settings')
+    let refuse = true
+    await page.route('**/api/web/holiday', async (route) => {
+      if (route.request().method() === 'POST' && refuse) {
+        refuse = false
+        await new Promise((r) => setTimeout(r, 600))
+        return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'bad_date', message: 'Pick a date that has not passed.' }) })
+      }
+      await route.continue()
+    })
+    await dlg.locator('#general-holiday-until').fill('2020-01-05')
+    await dlg.locator('#general-holiday-until').fill('2099-02-01') // corrected before the refusal comes back
+    await page.waitForTimeout(1200)
+    await expectLoc(dlg.locator('#general-note')).toBeHidden()
+    await page.unroute('**/api/web/holiday')
+    await ctx.close()
+  })
+
   it('Holiday mode: a save the box never answers gives up, says so, and the next change still saves', async () => {
     const { ctx, page } = await signedIn()
     await page.clock.install()

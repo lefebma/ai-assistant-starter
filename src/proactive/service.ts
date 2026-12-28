@@ -37,7 +37,7 @@
  *
  * Log lines carry counts only, never a title, an attendee or a subject.
  */
-import { getHoliday, holidayMutes } from '../holiday/state.js'
+import { briefingCutoff, holidayMutes } from '../holiday/state.js'
 import { logger } from '../logger.js'
 import { aiPausedForBackground } from '../ai-limit.js'
 import { upcomingEvents, type CalendarSource, type UpcomingEvent } from './calendar.js'
@@ -148,11 +148,11 @@ export function briefingDue(e: UpcomingEvent, nowMs: number, leadMinutes: number
 
 /**
  * Holiday mode (ADO #227) holds this row back: briefings are silenced now, or it was decided
- * before the last holiday that silenced them ended. Checked at the start of a tick and again
+ * at or before the end of the last holiday that silenced them (briefingCutoff). Checked at the start of a tick and again
  * at each send, since holiday mode can come on, or come and go, while a tick is deciding.
  */
 function heldByHoliday(row: DecisionRow): boolean {
-  return holidayMutes('briefings') || row.createdAt < getHoliday().endedAt
+  return holidayMutes('briefings') || row.createdAt <= briefingCutoff()
 }
 
 async function sendRow(deps: TickDeps, row: DecisionRow, nowMs: number): Promise<boolean> {

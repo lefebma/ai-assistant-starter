@@ -113,6 +113,25 @@ describe('gates', () => {
     expect(st.getHoliday().endedAt).toBe(NOW - 3_600_000)
   })
 
+  it('briefings silenced for part of a holiday still move endedAt, even if kept by the end', () => {
+    st.saveHoliday({ ...st.getHoliday(), keep: [], endedAt: 0 })
+    st.startHoliday(NOW - 86_400_000, null)
+    st.saveHoliday({ ...st.getHoliday(), keep: ['briefings'] }) // ticked near the end
+    const before = Date.now()
+    st.endHoliday()
+    expect(st.getHoliday().endedAt).toBeGreaterThanOrEqual(before)
+    expect(st.getHoliday().briefingsMuted).toBe(false) // reset for the next holiday
+  })
+
+  it('briefingCutoff: an end date that passed counts before the welcome back goes out', () => {
+    st.saveHoliday({ ...st.getHoliday(), keep: [], endedAt: 0 })
+    st.startHoliday(NOW - 86_400_000, NOW - 3_600_000)
+    expect(st.briefingCutoff(NOW - 7_200_000)).toBe(0) // still on
+    expect(st.briefingCutoff(NOW)).toBe(NOW - 3_600_000) // past its end, welcome back not out yet
+    st.endHoliday()
+    expect(st.briefingCutoff(NOW)).toBe(NOW - 3_600_000)
+  })
+
   it('a corrupt row reads as off', () => {
     db.setAppState('holiday.state', '{not json')
     expect(st.getHoliday().on).toBe(false)

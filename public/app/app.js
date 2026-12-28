@@ -3945,10 +3945,13 @@ let holidaySeq = 0
 let holidayChain = Promise.resolve()
 // A save the box does not answer in this time gives up, so it cannot hold back the ones after it.
 const HOLIDAY_SAVE_MS = 15_000
+// Set while the note shows a failed save: a later save that succeeds clears it.
+let holidayNoteFailed = false
 // One save at a time, in the order they were made, so the last change made is the last one written.
 // The note is cleared at the click, so a welcome back from the save before stays until then.
 function saveHoliday(change) {
   generalNote('')
+  holidayNoteFailed = false
   const mine = ++holidaySeq
   holidayChain = holidayChain.then(() => postHoliday(change, mine))
   return holidayChain
@@ -3959,9 +3962,12 @@ async function postHoliday(change, mine) {
   try {
     const r = await api.post('/api/web/holiday', change, { signal: ctl.signal })
     if (r.message) generalNote(r.message) // the welcome back, even if a newer change repaints
+    else if (holidayNoteFailed) generalNote('') // an earlier save failed; this one, made after it, saved
+    if (r.message || holidayNoteFailed) holidayNoteFailed = false
     if (mine !== holidaySeq) return // a newer change is on its way; it repaints
     renderHoliday(r)
   } catch (err) {
+    holidayNoteFailed = true
     const late = ctl.signal.aborted
     generalNote((err && err.body && err.body.message) || (late ? 'Your assistant did not answer, so this may not be saved.' : friendly(err, 'Could not save.')), true)
     // Not waited for, so a slow reload holds nothing back; it repaints only if no newer change came.

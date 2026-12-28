@@ -281,6 +281,32 @@ describe('tick', () => {
     }
   })
 
+  it('holiday mode: past its end date with the welcome back not out yet, a row from before is dropped; one decided at the end exactly too', async () => {
+    const hol = await import('../src/holiday/state.js')
+    try {
+      await svc.tick(deps({ send: vi.fn(async () => null) }).d)
+      expect(s.recentDecisions(1)[0]!.status).toBe('pending') // decided at NOW
+      // On, ending at NOW + 1 min; the welcome back has not gone out, so it is still on.
+      hol.saveHoliday({ ...hol.getHoliday(), on: true, startedAt: NOW - 60 * MIN, until: NOW + MIN, keep: [], endedAt: 0 })
+      const late = deps({ now: NOW + 5 * MIN })
+      await svc.tick(late.d)
+      expect(late.sent).toHaveLength(0)
+      expect(s.recentDecisions(1)[0]).toMatchObject({ status: 'quiet', reason: svc.HOLIDAY })
+
+      // Decided in the very millisecond the holiday ended: held back too.
+      dbm.getDb().exec('DELETE FROM proactive_decisions')
+      hol.saveHoliday({ ...hol.getHoliday(), on: false, until: null, endedAt: 0, briefingsMuted: false })
+      await svc.tick(deps({ send: vi.fn(async () => null) }).d)
+      hol.saveHoliday({ ...hol.getHoliday(), endedAt: NOW })
+      const same = deps({ now: NOW + 5 * MIN })
+      await svc.tick(same.d)
+      expect(same.sent).toHaveLength(0)
+      expect(s.recentDecisions(1)[0]).toMatchObject({ status: 'quiet', reason: svc.HOLIDAY })
+    } finally {
+      dbm.getDb().exec("DELETE FROM app_state WHERE key = 'holiday.state'")
+    }
+  })
+
   it('holiday mode: on and off again while a tick is deciding, the row decided before is not sent', async () => {
     const hol = await import('../src/holiday/state.js')
     try {
