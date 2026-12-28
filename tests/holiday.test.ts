@@ -123,6 +123,18 @@ describe('gates', () => {
     expect(st.getHoliday().briefingsMuted).toBe(false) // reset for the next holiday
   })
 
+  it('a holiday stored by v1.112.0 (no briefingsMuted) that silences briefings counts as silenced', async () => {
+    const db = await import('../src/db.js')
+    db.setAppState('holiday.state', JSON.stringify({ on: true, startedAt: NOW - 86_400_000, until: null, keep: [], keepTasks: [], skipped: {}, endedAt: 0 }))
+    expect(st.getHoliday().briefingsMuted).toBe(true)
+    st.saveHoliday({ ...st.getHoliday(), keep: ['briefings'] }) // kept just before the end
+    const before = Date.now()
+    st.endHoliday()
+    expect(st.getHoliday().endedAt).toBeGreaterThanOrEqual(before)
+    db.setAppState('holiday.state', JSON.stringify({ on: true, startedAt: NOW, until: null, keep: ['briefings'], keepTasks: [], skipped: {} }))
+    expect(st.getHoliday().briefingsMuted).toBe(false)
+  })
+
   it('briefingCutoff: an end date that passed counts before the welcome back goes out', () => {
     st.saveHoliday({ ...st.getHoliday(), keep: [], endedAt: 0 })
     st.startHoliday(NOW - 86_400_000, NOW - 3_600_000)

@@ -651,6 +651,36 @@ describe('web app smoke', () => {
     await ctx.close()
   })
 
+  it('Holiday mode: a good save does not clear a newer error from another General setting', async () => {
+    const { ctx, page } = await signedIn()
+    await page.locator('#open-settings').click()
+    const dlg = page.locator('#settings')
+    let holidayPosts = 0
+    await page.route('**/api/web/holiday', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue()
+      holidayPosts++
+      if (holidayPosts === 1) {
+        await new Promise((r) => setTimeout(r, 300))
+        return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'bad_date', message: 'Pick a date that has not passed.' }) })
+      }
+      await new Promise((r) => setTimeout(r, 1200)) // the second waits while the General save fails
+      await route.continue()
+    })
+    await page.route('**/api/web/general', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue()
+      await new Promise((r) => setTimeout(r, 600))
+      return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'boom', message: 'Time format could not be saved.' }) })
+    })
+    await dlg.locator('#general-holiday-until').fill('2020-01-05')
+    await dlg.locator('#general-holiday-until').fill('2099-03-01')
+    await dlg.locator('#general-24h').click()
+    await page.waitForTimeout(2200)
+    await expectLoc(dlg.locator('#general-note')).toHaveText('Time format could not be saved.')
+    await page.unroute('**/api/web/holiday')
+    await page.unroute('**/api/web/general')
+    await ctx.close()
+  })
+
   it('Holiday mode: a save the box never answers gives up, says so, and the next change still saves', async () => {
     const { ctx, page } = await signedIn()
     await page.clock.install()

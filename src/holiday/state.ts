@@ -96,7 +96,8 @@ function normalize(raw: unknown): HolidayState {
     keepTasks: [...new Set(keepTasks)],
     skipped,
     endedAt: typeof r.endedAt === 'number' && Number.isFinite(r.endedAt) ? r.endedAt : 0,
-    briefingsMuted: r.briefingsMuted === true,
+    // A holiday stored before this field existed (v1.112.0) and silencing briefings now did so all along.
+    briefingsMuted: r.briefingsMuted === true || (r.briefingsMuted === undefined && r.on === true && !keep.includes('briefings')),
   }
 }
 
