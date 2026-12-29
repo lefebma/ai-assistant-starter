@@ -6,13 +6,14 @@
  * the same whichever mailbox it is in: drafts land in the mailbox's own Drafts
  * folder where the owner can see them, and the one call that reaches another
  * person, sendDraft, refuses without an explicit approval. A send goes out
- * from the stored draft's bytes, so what leaves is exactly what the owner was
- * shown.
+ * from the stored draft's bytes under a new Message-ID, so what leaves is
+ * exactly what the owner was shown.
  *
  * Everything that touches the network is behind MailboxLike and SenderLike,
  * so this file is tested against fakes. Parsing and composing use the real
  * libraries, which do no I/O.
  */
+import { randomUUID } from 'node:crypto'
 import { withAiSignature } from '../ai-signature.js'
 import MailComposer from 'nodemailer/lib/mail-composer/index.js'
 import { simpleParser, type AddressObject, type ParsedMail } from 'mailparser'
@@ -237,10 +238,40 @@ export async function replyDraft(
 }
 
 /**
- * Sends a stored draft, exactly as stored. `approved` has to be said at the
- * call site: this is the one call here with no undo. The envelope sender is
- * always the owner's address, whatever the draft's From says, so a draft
- * that was tampered with cannot send as someone else through this account.
+ * The draft's bytes with its Message-ID replaced by a new one (or one added).
+ * Gmail keeps one message per Message-ID: a draft sent under its own id
+ * became the Sent copy, and removing the draft then deleted it, so nothing
+ * was left in Sent (ADO #120). Only the header block is touched; the body,
+ * and every other header, go out as the owner was shown them.
+ */
+export function withFreshMessageId(raw: Buffer, owner: string): Buffer {
+  const text = raw.toString('latin1')
+  const crlf = text.indexOf('\r\n\r\n')
+  const lf = text.indexOf('\n\n')
+  const end = crlf !== -1 && (lf === -1 || crlf < lf) ? crlf : lf
+  const eol = end === -1 ? (text.includes('\r\n') || !text.includes('\n') ? '\r\n' : '\n') : end === lf ? '\n' : '\r\n'
+  // A header has to be plain ASCII; an odd domain gets a neutral one.
+  const domain = (owner.split('@')[1] ?? '').trim().toLowerCase()
+  const line = `Message-ID: <${randomUUID()}@${/^[a-z0-9.-]+$/.test(domain) ? domain : 'localhost'}>`
+  // No blank line means the whole message is headers.
+  const head = end === -1 ? text.replace(/\r?\n$/, '') : text.slice(0, end)
+  const rest = end === -1 ? '' : text.slice(end + eol.length)
+  // A header line plus any folded continuation lines under it, including the
+  // obsolete space before the colon. The first one keeps its place, any extra
+  // ones go.
+  const re = /^message-id[ \t]*:[^\n]*\n(?:[ \t][^\n]*\n)*/gim
+  let seen = false
+  let rewritten = (head + eol).replace(re, () => (seen ? '' : ((seen = true), line + eol)))
+  if (!seen) rewritten = line + eol + rewritten
+  return Buffer.from(rewritten + rest, 'latin1')
+}
+
+/**
+ * Sends a stored draft, exactly as stored apart from a new Message-ID.
+ * `approved` has to be said at the call site: this is the one call here with
+ * no undo. The envelope sender is always the owner's address, whatever the
+ * draft's From says, so a draft that was tampered with cannot send as someone
+ * else through this account.
  */
 export async function sendDraft(
   box: MailboxLike,
@@ -262,7 +293,8 @@ export async function sendDraft(
   if (recipients.length === 0) throw new Error(`send refused: ${id} has no recipients.`)
   // Inside an agent run the send is held against the effect journal (card
   // #229): the same recipients and subject twice in one run is refused.
-  const send = () => sender.send(raw, { from: owner, to: recipients })
+  const out = withFreshMessageId(raw, owner)
+  const send = () => sender.send(out, { from: owner, to: recipients })
   const run = currentRun()
   if (run) await guardedEffect({ kind: 'email.send', target: emailTarget(recipients, parsed.subject ?? ''), recipients }, send, run)
   else await send()
@@ -271,7 +303,7 @@ export async function sendDraft(
   try {
     if (!savesSent) {
       const sent = await box.folderFor('sent')
-      if (sent) await box.append(sent, raw, ['\\Seen'])
+      if (sent) await box.append(sent, out, ['\\Seen'])
     }
     await box.remove(folder, uid)
   } catch {

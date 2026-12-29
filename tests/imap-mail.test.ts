@@ -10,6 +10,7 @@ import {
   replyDraft,
   searchMail,
   sendDraft,
+  withFreshMessageId,
 } from '../src/imap/mail.js'
 import { fakeMailbox, fakeSender } from './imap-fakes.js'
 
@@ -26,6 +27,20 @@ async function incoming(extra: Record<string, unknown> = {}): Promise<Buffer> {
     } as never,
     new Date('2026-10-09T14:00:00Z')
   )
+}
+
+/** The header block only, so a "Message-ID:" in the body does not count. */
+function headerOf(raw: Buffer): string {
+  const s = raw.toString('latin1')
+  return s.slice(0, s.indexOf('\r\n\r\n'))
+}
+
+function messageIdLines(raw: Buffer): number {
+  return (headerOf(raw).match(/^message-id:/gim) ?? []).length
+}
+
+function withoutMessageId(raw: Buffer): string {
+  return raw.toString('latin1').replace(/^message-id:.*\r\n(?:[ \t].*\r\n)*/im, '')
 }
 
 describe('message ids', () => {
@@ -183,10 +198,80 @@ describe('sendDraft', () => {
     const s = fakeSender()
     const r = await sendDraft(box, s, OWNER, id, true, false)
     expect(r.recipients).toEqual(['bob@x.com', 'cat@x.com'])
-    expect(s.sent[0]!.raw.equals(stored)).toBe(true)
+    // Byte for byte the draft, except the one Message-ID line.
+    expect(withoutMessageId(s.sent[0]!.raw)).toBe(withoutMessageId(stored))
     expect(s.sent[0]!.envelope).toEqual({ from: OWNER, to: ['bob@x.com', 'cat@x.com'] })
     expect(box.folders.get('Sent')).toHaveLength(1)
+    expect(box.folders.get('Sent')![0]!.raw.equals(s.sent[0]!.raw)).toBe(true)
     expect(box.folders.get('Draft')).toHaveLength(0)
+  })
+
+  // Gmail keeps one message per Message-ID. Sending the draft's own bytes made
+  // the sent message the draft, and removing the draft then took the only Sent
+  // copy with it (ADO #120, seen live on 1.111.1).
+  it('sends under a new Message-ID, so a provider that files its own Sent copy keeps it', async () => {
+    const { box, id } = await withDraft()
+    const draftId = (await simpleParser(box.folders.get('Draft')![0]!.raw)).messageId
+    const s = fakeSender()
+    await sendDraft(box, s, OWNER, id, true, true)
+    const sentId = (await simpleParser(s.sent[0]!.raw)).messageId
+    expect(draftId).toMatch(/^<.+@.+>$/)
+    expect(sentId).toMatch(/^<.+@yahoo\.com>$/)
+    expect(sentId).not.toBe(draftId)
+    expect(messageIdLines(s.sent[0]!.raw)).toBe(1)
+  })
+
+  it('a Gmail-style mailbox still has the Sent copy after the draft is removed', async () => {
+    const box = fakeMailbox({ sent: '[Gmail]/Sent Mail', drafts: '[Gmail]/Drafts' })
+    const d = await draftMail(box, { from: OWNER, to: ['bob@x.com'], subject: 'Hi', body: 'Hello' })
+    // Files a Sent copy itself unless a message with that Message-ID is already
+    // in the mailbox, and then the existing message is the sent one.
+    const gmail = {
+      sent: [] as Buffer[],
+      async send(raw: Buffer) {
+        const mid = (await simpleParser(raw)).messageId
+        const all = [...box.folders.values()].flat()
+        const known = await Promise.all(all.map(async (m) => (await simpleParser(m.raw)).messageId))
+        if (!known.includes(mid)) box.put('[Gmail]/Sent Mail', raw, { subject: 'Hi' })
+        gmail.sent.push(raw)
+      },
+    }
+    await sendDraft(box, gmail, OWNER, d.id!, true, true)
+    expect(gmail.sent).toHaveLength(1)
+    expect(box.folders.get('[Gmail]/Drafts')).toHaveLength(0)
+    expect(box.folders.get('[Gmail]/Sent Mail')).toHaveLength(1)
+  })
+
+  it('keeps reply threading when a reply is sent', async () => {
+    const box = fakeMailbox()
+    const uid = box.put('INBOX', await incoming(), {})
+    const original = (await simpleParser(box.folders.get('INBOX')![0]!.raw)).messageId!
+    const d = await replyDraft(box, OWNER, `INBOX:${uid}`, 'Thanks')
+    const s = fakeSender()
+    await sendDraft(box, s, OWNER, d.id!, true, true)
+    const sent = await simpleParser(s.sent[0]!.raw)
+    expect(sent.inReplyTo).toBe(original)
+    expect([sent.references].flat()).toContain(original)
+    expect(sent.messageId).not.toBe(original)
+  })
+
+  it('replaces a folded Message-ID and adds one when the draft has none', async () => {
+    const box = fakeMailbox()
+    const body = 'Hello\r\nMessage-ID: <in-the-body@x.com>\r\n'
+    const folded = Buffer.from(
+      `From: ${OWNER}\r\nTo: bob@x.com\r\nMessage-ID:\r\n <old-folded@x.com>\r\nSubject: Hi\r\n\r\n${body}`
+    )
+    const bare = Buffer.from(`From: ${OWNER}\r\nTo: bob@x.com\r\nSubject: Hi\r\n\r\n${body}`)
+    for (const raw of [folded, bare]) {
+      const uid = box.put('Draft', raw, {})
+      const s = fakeSender()
+      await sendDraft(box, s, OWNER, `Draft:${uid}`, true, true)
+      const out = s.sent[0]!.raw.toString()
+      expect(messageIdLines(s.sent[0]!.raw)).toBe(1)
+      expect(out).not.toContain('old-folded')
+      expect(out).toContain('\r\nSubject: Hi\r\n\r\n' + body)
+      expect((await simpleParser(s.sent[0]!.raw)).messageId).toMatch(/@yahoo\.com>$/)
+    }
   })
 
   it('uses the owner as envelope sender even when the draft claims someone else', async () => {
@@ -217,5 +302,43 @@ describe('sendDraft', () => {
     const s = fakeSender()
     await expect(sendDraft(box, s, OWNER, id, true, false)).resolves.toEqual({ recipients: ['bob@x.com', 'cat@x.com'] })
     expect(s.sent).toHaveLength(1)
+  })
+})
+
+describe('withFreshMessageId', () => {
+  const ids = (raw: Buffer) => headerOf(Buffer.from(raw.toString('latin1') + '\r\n\r\n')).match(/^message-id[ \t]*:.*$/gim) ?? []
+
+  it('leaves other headers that merely contain the name alone', () => {
+    const raw = Buffer.from('X-Message-ID: <x@a>\r\nResent-Message-ID: <r@a>\r\nMessage-ID: <old@a>\r\n\r\nbody\r\n')
+    const out = withFreshMessageId(raw, 'me@a.com').toString()
+    expect(out).toContain('X-Message-ID: <x@a>\r\nResent-Message-ID: <r@a>\r\nMessage-ID: <')
+    expect(out).not.toContain('<old@a>')
+  })
+
+  it('keeps LF-only messages LF-only and collapses duplicate ids into one', () => {
+    const raw = Buffer.from('From: a\nmessage-id: <one@a>\nSubject: x\nMessage-Id:\n\t<two@a>\n\nbody\n')
+    const out = withFreshMessageId(raw, 'me@a.com').toString()
+    expect(out).not.toContain('\r')
+    expect(out).toMatch(/^From: a\nMessage-ID: <[^>]+@a\.com>\nSubject: x\n\nbody\n$/)
+  })
+
+  it('replaces the id when there is no blank line, or a space before the colon', () => {
+    for (const raw of ['From: a\r\nMessage-ID: <old@a>\r\nSubject: x\r\n', 'From: a\r\nMessage-ID : <old@a>\r\n\r\nbody']) {
+      const out = withFreshMessageId(Buffer.from(raw), 'me@a.com')
+      expect(out.toString()).not.toContain('<old@a>')
+      expect(ids(out)).toHaveLength(1)
+    }
+  })
+
+  it('writes only ASCII into the header, whatever the owner domain', () => {
+    const out = withFreshMessageId(Buffer.from('Subject: x\r\n\r\nb'), 'me@ex\u00e4mple.com').toString('latin1')
+    expect(out).toMatch(/^Message-ID: <[0-9a-f-]+@localhost>\r\nSubject: x\r\n\r\nb$/)
+  })
+
+  it('returns every body byte exactly', () => {
+    const body = Buffer.from(Array.from({ length: 256 }, (_, i) => i))
+    const raw = Buffer.concat([Buffer.from('Message-ID: <old@a>\r\nSubject: x\r\n\r\n'), body])
+    const out = withFreshMessageId(raw, 'me@a.com')
+    expect(out.subarray(out.length - 256).equals(body)).toBe(true)
   })
 })
