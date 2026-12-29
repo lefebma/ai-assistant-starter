@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.112.2 - 2026-12-29
+
+- **Fixed: email sent from Gmail by app password shows in Sent.** The email reached the recipient, but no copy was left in the Gmail Sent folder. The assistant sends a saved draft and then removes the draft; Gmail had treated the sent email and the draft as one message, so removing the draft removed the Sent copy too. A sent email now carries its own message id, so Gmail keeps it in Sent. Nothing else about the email changes. Email sent before this version that is missing from Sent is not coming back.
+
 ## 1.112.1 - 2026-12-28
 
 - **Fixed: a reminder you ask for while away now arrives.** With holiday mode on, a reminder or scheduled task you set up after turning it on waited until the holiday ended. Anything created after holiday mode came on now runs and reaches you as usual; what was set up before is still silenced.
