@@ -1027,11 +1027,16 @@ code { font-family: var(--mono); font-size: 0.9em; }
   .chat-head { gap: 6px; padding: 8px 10px; flex-wrap: wrap; }
   .title-wrap { order: 0; }
   .pickers { order: 3; width: 100%; padding-left: 40px; }
-  /* A long model name ("Claude Sonnet (default)") shrinks and truncates
-     instead of pushing Effort off a phone screen. */
-  .picker { flex-direction: row; align-items: center; gap: 6px; min-width: 0; flex: 0 0 auto; }
-  .picker:first-child { flex: 0 1 auto; }
-  .picker select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+  /* Long names ("Claude Sonnet (default)", "Extra high (not on this model)")
+     shrink instead of pushing Effort off a phone screen. Model gives way
+     first (weights 5:1; whole numbers, since a factor under 1 removes only
+     that share of the overflow). Neither goes below a floor that still shows
+     a few words; two floors plus padding fit 320px. overflow: hidden because
+     WebKit lets a select's clipped text widen the page. */
+  .picker { flex-direction: row; align-items: center; gap: 6px; flex: 0 5 auto; min-width: 8.5rem; overflow: hidden; }
+  .picker + .picker { flex-shrink: 1; }
+  .picker-label { flex: none; }
+  .picker select { flex: 0 1 auto; min-width: 0; text-overflow: ellipsis; }
   .chat-title { font-size: 17px; }
   .messages { padding: 16px 12px 8px; }
   .msg.user .msg-body { max-width: 92%; }
