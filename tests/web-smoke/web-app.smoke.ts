@@ -556,8 +556,9 @@ describe('web app smoke', () => {
     await expectLoc(dlg.locator('#general-holiday-label')).toHaveText('Holiday mode')
     await expectLoc(dlg.locator('#general-holiday')).not.toBeChecked()
     await expectLoc(dlg.locator('#general-holiday-keep label')).toHaveCount(6)
-    const rows = await dlg.locator('#general-holiday-keep label').evaluateAll((ls) => ls.map((l) => Math.round(l.getBoundingClientRect().top)))
-    expect(new Set(rows).size).toBe(6) // one per line
+    // One per line. Asked again until the layout settles: read the instant the boxes appear, they can all share one top.
+    const lines = async () => new Set(await dlg.locator('#general-holiday-keep label').evaluateAll((ls) => ls.map((l) => Math.round(l.getBoundingClientRect().top)))).size
+    await expect.poll(lines, { timeout: 5000 }).toBe(6)
     await dlg.locator('#holiday-keep-vip').check()
     await dlg.locator('#general-holiday-until').fill('2099-01-05')
     await dlg.locator('#general-holiday').check()
@@ -573,6 +574,139 @@ describe('web app smoke', () => {
     await expectLoc(dlg.locator('#holiday-keep-email')).not.toBeChecked()
     await dlg.locator('#general-holiday').uncheck()
     await expectLoc(dlg.locator('#general-note')).toContainText('Holiday mode is off. Welcome back.')
+    await ctx.close()
+  })
+
+  it('Holiday mode: quick changes are saved one at a time, in order, so the last one made wins', async () => {
+    const { ctx, page } = await signedIn()
+    const reached: string[] = []
+    let first = true
+    // Turning it on is slow to reach the box; turning it off meanwhile must wait for it.
+    await page.route('**/api/web/holiday', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue()
+      const body = route.request().postData() ?? ''
+      if (first && JSON.parse(body).on === true) {
+        first = false
+        await new Promise((r) => setTimeout(r, 800))
+      }
+      reached.push(body)
+      await route.continue()
+    })
+    await page.locator('#open-settings').click()
+    const dlg = page.locator('#settings')
+    await dlg.locator('#general-holiday-until').fill('2099-01-05')
+    await dlg.locator('#general-holiday').check()
+    await dlg.locator('#general-holiday').uncheck()
+    await expectLoc(dlg.locator('#general-note')).toContainText('Holiday mode is off. Welcome back.')
+    expect(reached.map((b) => JSON.parse(b).on).filter((v) => v !== undefined)).toEqual([true, false])
+    await page.unroute('**/api/web/holiday')
+    await page.reload()
+    await page.locator('#app').waitFor({ state: 'visible' })
+    await page.locator('#open-settings').click()
+    await expectLoc(dlg.locator('#general-holiday')).not.toBeChecked()
+    await ctx.close()
+  })
+
+  it('Holiday mode: the welcome back stays when a keep box is ticked straight after turning it off', async () => {
+    const { ctx, page } = await signedIn()
+    await page.locator('#open-settings').click()
+    const dlg = page.locator('#settings')
+    await dlg.locator('#general-holiday').check()
+    let held = true
+    await page.route('**/api/web/holiday', async (route) => {
+      const body = route.request().postData() ?? ''
+      if (route.request().method() === 'POST' && held && body.includes('"on":false')) {
+        held = false
+        await new Promise((r) => setTimeout(r, 600))
+      }
+      await route.continue()
+    })
+    await dlg.locator('#general-holiday').uncheck()
+    await dlg.locator('#holiday-keep-briefings').click() // flips it, whatever an earlier test left
+    await expectLoc(dlg.locator('#general-note')).toContainText('Holiday mode is off. Welcome back.')
+    await page.waitForTimeout(800) // the keep save has landed too
+    await expectLoc(dlg.locator('#general-note')).toContainText('Holiday mode is off. Welcome back.')
+    await page.unroute('**/api/web/holiday')
+    await ctx.close()
+  })
+
+  it('Holiday mode: a refused save made before a good one does not leave its error on screen', async () => {
+    const { ctx, page } = await signedIn()
+    await page.locator('#open-settings').click()
+    const dlg = page.locator('#settings')
+    let refuse = true
+    await page.route('**/api/web/holiday', async (route) => {
+      if (route.request().method() === 'POST' && refuse) {
+        refuse = false
+        await new Promise((r) => setTimeout(r, 600))
+        return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'bad_date', message: 'Pick a date that has not passed.' }) })
+      }
+      await route.continue()
+    })
+    await dlg.locator('#general-holiday-until').fill('2020-01-05')
+    await dlg.locator('#general-holiday-until').fill('2099-02-01') // corrected before the refusal comes back
+    await page.waitForTimeout(1200)
+    await expectLoc(dlg.locator('#general-note')).toBeHidden()
+    await page.unroute('**/api/web/holiday')
+    await ctx.close()
+  })
+
+  it('Holiday mode: a good save does not clear a newer error from another General setting', async () => {
+    const { ctx, page } = await signedIn()
+    await page.locator('#open-settings').click()
+    const dlg = page.locator('#settings')
+    let holidayPosts = 0
+    await page.route('**/api/web/holiday', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue()
+      holidayPosts++
+      if (holidayPosts === 1) {
+        await new Promise((r) => setTimeout(r, 300))
+        return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'bad_date', message: 'Pick a date that has not passed.' }) })
+      }
+      await new Promise((r) => setTimeout(r, 1200)) // the second waits while the General save fails
+      await route.continue()
+    })
+    await page.route('**/api/web/general', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue()
+      await new Promise((r) => setTimeout(r, 600))
+      return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'boom', message: 'Time format could not be saved.' }) })
+    })
+    await dlg.locator('#general-holiday-until').fill('2020-01-05')
+    await dlg.locator('#general-holiday-until').fill('2099-03-01')
+    await dlg.locator('#general-24h').click()
+    await page.waitForTimeout(2200)
+    await expectLoc(dlg.locator('#general-note')).toHaveText('Time format could not be saved.')
+    await page.unroute('**/api/web/holiday')
+    await page.unroute('**/api/web/general')
+    await ctx.close()
+  })
+
+  it('Holiday mode: a save the box never answers gives up, says so, and the next change still saves', async () => {
+    const { ctx, page } = await signedIn()
+    await page.clock.install()
+    await page.locator('#open-settings').click()
+    const dlg = page.locator('#settings')
+    let hang = true
+    await page.route('**/api/web/holiday', async (route) => {
+      if (route.request().method() === 'POST' && hang) {
+        hang = false
+        return // never answered
+      }
+      await route.continue()
+    })
+    await dlg.locator('#general-holiday').check()
+    await page.clock.runFor(16_000)
+    await expectLoc(dlg.locator('#general-note')).toHaveText('Your assistant did not answer, so this may not be saved.')
+    const box = dlg.locator('#holiday-keep-tips')
+    const was = await box.isChecked() // an earlier test may have left keep boxes ticked
+    await box.click()
+    await page.clock.runFor(1000) // the page's fake clock moves on, so it repaints
+    await expectLoc(dlg.locator('#general-note')).toBeHidden()
+    await page.unroute('**/api/web/holiday')
+    await page.reload()
+    await page.locator('#app').waitFor({ state: 'visible' })
+    await page.locator('#open-settings').click()
+    expect(await dlg.locator('#holiday-keep-tips').isChecked()).toBe(!was)
     await ctx.close()
   })
 

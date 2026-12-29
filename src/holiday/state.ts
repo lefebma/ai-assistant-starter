@@ -60,12 +60,19 @@ export interface HolidayState {
   keepTasks: string[]
   /** What was silenced during the current holiday, by kind. Reset when it starts. */
   skipped: Partial<Record<HolidayKind, number>>
+  /**
+   * When the last holiday with briefings silenced ended, epoch ms (0 if never): its end date if that
+   * passed first, else when it was turned off. Proactive drops anything decided before it.
+   */
+  endedAt: number
+  /** Briefings were silenced at some point during the current holiday (not kept all along). */
+  briefingsMuted: boolean
 }
 
 const KEY = 'holiday.state'
 
 export function defaultState(): HolidayState {
-  return { on: false, startedAt: 0, until: null, keep: [], keepTasks: [], skipped: {} }
+  return { on: false, startedAt: 0, until: null, keep: [], keepTasks: [], skipped: {}, endedAt: 0, briefingsMuted: false }
 }
 
 function normalize(raw: unknown): HolidayState {
@@ -88,6 +95,9 @@ function normalize(raw: unknown): HolidayState {
     keep: [...new Set(keep)],
     keepTasks: [...new Set(keepTasks)],
     skipped,
+    endedAt: typeof r.endedAt === 'number' && Number.isFinite(r.endedAt) ? r.endedAt : 0,
+    // A holiday stored before this field existed (v1.112.0) and silencing briefings now did so all along.
+    briefingsMuted: r.briefingsMuted === true || (r.briefingsMuted === undefined && r.on === true && !keep.includes('briefings')),
   }
 }
 
@@ -102,7 +112,22 @@ export function getHoliday(): HolidayState {
 }
 
 export function saveHoliday(s: HolidayState): void {
-  setAppState(KEY, JSON.stringify(normalize(s)))
+  const next = normalize(s)
+  // Remembered for the end of this holiday, whatever the keep boxes say by then.
+  if (next.on && !next.keep.includes('briefings')) next.briefingsMuted = true
+  setAppState(KEY, JSON.stringify(next))
+}
+
+/**
+ * Proactive messages decided at or before this time (epoch ms) are never sent: the end of the
+ * last holiday that silenced briefings. A holiday whose end date has passed but whose welcome
+ * back has not gone out yet counts as ended at that date.
+ */
+export function briefingCutoff(nowMs: number = Date.now()): number {
+  const s = getHoliday()
+  const silenced = s.briefingsMuted || !s.keep.includes('briefings')
+  if (s.on && silenced && s.until !== null && s.until <= nowMs) return Math.max(s.endedAt, s.until)
+  return s.endedAt
 }
 
 /** On, and its end time (if any) has not passed. An end time that passed waits for the timer to close it. */
@@ -122,11 +147,17 @@ export function holidayMutes(kind: HolidayKind, nowMs: number = Date.now()): boo
   return true
 }
 
-/** True when holiday mode skips this scheduled task's run now. */
-export function taskMuted(taskId: string, nowMs: number = Date.now()): boolean {
+/**
+ * True when holiday mode skips this scheduled task's run now. A task created
+ * after the holiday started (`createdAtSec`, the row's created_at in seconds)
+ * is something the owner asked for while away, so it runs. Compared in whole
+ * seconds: one made in the second holiday mode came on still counts as before.
+ */
+export function taskMuted(taskId: string, nowMs: number = Date.now(), createdAtSec?: number): boolean {
   const s = getHoliday()
   if (!holidayActive(nowMs, s)) return false
   if (s.keep.includes('tasks')) return false
+  if (typeof createdAtSec === 'number' && s.startedAt > 0 && createdAtSec > Math.floor(s.startedAt / 1000)) return false
   return !s.keepTasks.includes(taskId)
 }
 
@@ -141,7 +172,7 @@ export function noteSkipped(kind: HolidayKind, n = 1): void {
 
 export function startHoliday(nowMs: number, until: number | null): HolidayState {
   const s = getHoliday()
-  const next: HolidayState = { ...s, on: true, startedAt: s.on ? s.startedAt : nowMs, until, skipped: s.on ? s.skipped : {} }
+  const next: HolidayState = { ...s, on: true, startedAt: s.on ? s.startedAt : nowMs, until, skipped: s.on ? s.skipped : {}, briefingsMuted: s.on ? s.briefingsMuted : false }
   saveHoliday(next)
   return next
 }
@@ -149,6 +180,11 @@ export function startHoliday(nowMs: number, until: number | null): HolidayState 
 /** Turns holiday mode off. Returns what it was, for the summary. Keep choices stay for next time. */
 export function endHoliday(): HolidayState {
   const s = getHoliday()
-  saveHoliday({ ...s, on: false, startedAt: 0, until: null, skipped: {} })
+  // Only a holiday that silenced briefings at some point moves the cutoff, and to the moment the
+  // gates opened: a briefing decided after its end date, while the welcome back waited, is not dropped.
+  const nowMs = Date.now()
+  const silenced = s.briefingsMuted || !s.keep.includes('briefings')
+  const endedAt = s.on && silenced ? (s.until !== null && s.until < nowMs ? s.until : nowMs) : s.endedAt
+  saveHoliday({ ...s, on: false, startedAt: 0, until: null, skipped: {}, endedAt, briefingsMuted: false })
   return s
 }

@@ -16,6 +16,13 @@ import { buildAuditPrompt } from './audit/report.js'
 import { logger } from './logger.js'
 import { aiPausedForBackground, readAiLimit, recoveryDueAt } from './ai-limit.js'
 import { noteSkipped, taskMuted } from './holiday/state.js'
+
+// Holiday mode (ADO #227). A task created after the holiday started is something the owner asked
+// for while away ("remind me at 3"), so it runs and its result goes out. Every task here is the
+// owner's own (no sweep creates them), so silent ones count too.
+function holidayMutesTask(task: Pick<ScheduledTask, 'id' | 'created_at'>): boolean {
+  return taskMuted(task.id, Date.now(), task.created_at)
+}
 import { ledgerBlock } from './memory/decisions.js'
 import { projectBlock, scopeFor } from './projects/store.js'
 import { dashboardDataFile } from './cockpit/paths.js'
@@ -286,7 +293,7 @@ export async function sweepInterruptedRuns(send: Sender | null = sender): Promis
     }
     // A silent job with nothing recorded is housekeeping: log it, don't page the owner.
     // Holiday mode (ADO #227) keeps the notice off the owner's phone; the resume state is kept as usual.
-    const quiet = (task.delivery_mode === 'silent' && !journal.length) || taskMuted(task.id)
+    const quiet = (task.delivery_mode === 'silent' && !journal.length) || holidayMutesTask(task)
     let alerted = false
     if (send && !quiet) {
       const nextAt = action === 'next-run' ? new Date(task.next_run * 1000).toLocaleString('en-CA', { timeZone: task.timezone, dateStyle: 'medium', timeStyle: 'short' }) : undefined
@@ -405,9 +412,10 @@ export async function runDueTasks(): Promise<void> {
       continue
     }
     // Holiday mode (ADO #227): a recurring task is skipped, not queued, and moves
-    // to its next time without running. A one-shot (a reminder the owner set) is
-    // left as it is and runs once holiday mode ends.
-    if (taskMuted(task.id)) {
+    // to its next time without running. A one-shot (a reminder the owner set before
+    // the holiday) is left as it is and runs once holiday mode ends. Anything created
+    // since holiday mode came on runs as usual (holidayMutesTask).
+    if (holidayMutesTask(task)) {
       if (!task.run_once) {
         updateTaskAfterRun(task.id, 'SKIPPED: holiday mode', nextRun)
         noteSkipped('tasks')
@@ -494,7 +502,7 @@ export async function runDueTasks(): Promise<void> {
             }
             // Holiday mode began after the first attempt (ADO #227): a recurring task is
             // skipped; a one-shot is left due and runs when holiday mode ends.
-            if (taskMuted(task.id)) {
+            if (holidayMutesTask(task)) {
               if (now.run_once) setTaskNextRun(task.id, Math.floor(Date.now() / 1000))
               else {
                 updateTaskAfterRun(task.id, 'SKIPPED: holiday mode', nextRun)
@@ -544,7 +552,7 @@ export async function runDueTasks(): Promise<void> {
               // Only a run the checker calls complete may stay quiet.
               if (isSilent && rv.complete && shouldSuppressResult(retryResult)) {
                 logger.info({ taskId: task.id }, 'Deferred retry suppressed (silent)')
-              } else if (!task.run_once && taskMuted(task.id)) {
+              } else if (!task.run_once && holidayMutesTask(task)) {
                 noteSkipped('tasks')
                 logger.info({ taskId: task.id }, 'Deferred retry result not sent: holiday mode')
               } else {
@@ -591,7 +599,7 @@ export async function runDueTasks(): Promise<void> {
         // Only a complete run may stay quiet: an unfinished silent job always speaks up.
         if (isSilent && verdict.complete && shouldSuppressResult(result)) {
           logger.info({ taskId: task.id, name: task.name }, 'Silent task suppressed')
-        } else if (!task.run_once && taskMuted(task.id)) {
+        } else if (!task.run_once && holidayMutesTask(task)) {
           // Holiday mode began while this run was going (ADO #227): the result is not sent.
           // A one-shot's result still goes out: the owner set it, and it is deleted after this.
           noteSkipped('tasks')
@@ -617,7 +625,7 @@ export async function runDueTasks(): Promise<void> {
     } catch (err) {
       logger.error({ err, taskId: task.id }, 'Scheduled task failed')
       try { tracked?.authority.fail(String(err)) } catch { /* already closed */ }
-      if (sender && !stopped() && !taskMuted(task.id)) {
+      if (sender && !stopped() && !holidayMutesTask(task)) {
         await sender(task.chat_id, `Scheduled task "${label}" failed: ${String(err)}`)
       }
       // Still advance next_run so a broken task doesn't block the queue

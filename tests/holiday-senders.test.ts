@@ -80,6 +80,31 @@ describe('scheduled tasks', () => {
   })
 })
 
+describe('scheduled tasks created while away', () => {
+  it('a reminder asked for after holiday mode came on runs now and its result goes out', async () => {
+    startHoliday(Date.now() - 5_000, null)
+    createTask('hol-6', 'chat-h', 'Remind me to call the vet', '0 9 * * *', nowS() - 60, 'Call the vet', 'announce', 'America/Toronto', true)
+    h.runAgent.mockResolvedValueOnce({ text: 'Call the vet now.', newSessionId: null })
+    await runDueTasks()
+    expect(h.runAgent).toHaveBeenCalledTimes(1)
+    expect(h.sent.some(([, t]) => t.startsWith('Call the vet:'))).toBe(true)
+    expect(getTask('hol-6')).toBeFalsy()
+  })
+
+  it('a recurring task set up while away runs and delivers; one from before is still skipped', async () => {
+    createTask('hol-7', 'chat-h', 'Morning summary', '0 9 * * *', nowS() - 60, 'Old summary', 'announce', 'America/Toronto')
+    getDb().prepare('UPDATE scheduled_tasks SET created_at = ? WHERE id = ?').run(nowS() - 86_400, 'hol-7')
+    startHoliday(Date.now() - 5_000, null)
+    createTask('hol-8', 'chat-h', 'Check the pool pump', '0 9 * * *', nowS() - 60, 'Pool', 'silent', 'America/Toronto')
+    h.runAgent.mockResolvedValue({ text: 'The pump is off, the filter needs cleaning.', newSessionId: null })
+    await runDueTasks()
+    expect(h.runAgent).toHaveBeenCalledTimes(1)
+    expect(h.sent.some(([, t]) => t.startsWith('Pool:'))).toBe(true)
+    expect(h.sent.some(([, t]) => t.startsWith('Old summary:'))).toBe(false)
+    expect(getTask('hol-7')!.last_result).toBe('SKIPPED: holiday mode')
+  })
+})
+
 describe('scheduled tasks, holiday starting mid-run', () => {
   it('a run already going when holiday mode starts does not send its result', async () => {
     createTask('hol-4', 'chat-h', 'Long research', '0 9 * * *', nowS() - 60, 'Research', 'announce', 'America/Toronto')

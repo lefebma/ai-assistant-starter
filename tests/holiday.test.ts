@@ -87,6 +87,63 @@ describe('gates', () => {
     expect(st.getHoliday().skipped).toEqual({})
   })
 
+  it('a task created after the holiday started is not muted; ending records when', () => {
+    st.startHoliday(NOW, null)
+    const startS = Math.floor(NOW / 1000)
+    expect(st.taskMuted('x', NOW, startS - 60)).toBe(true)
+    expect(st.taskMuted('x', NOW, startS)).toBe(true) // the same second counts as before
+    expect(st.taskMuted('x', NOW, startS + 1)).toBe(false)
+    expect(st.taskMuted('x', NOW)).toBe(true)
+    expect(st.getHoliday().endedAt).toBe(0)
+    const before = Date.now()
+    st.endHoliday()
+    expect(st.getHoliday().endedAt).toBeGreaterThanOrEqual(before)
+    const ended = st.getHoliday().endedAt
+    st.endHoliday() // already off: the time it really ended is kept
+    expect(st.getHoliday().endedAt).toBe(ended)
+  })
+
+  it('endedAt is the end date when that passed first, and a holiday that kept briefings leaves it alone', () => {
+    st.startHoliday(NOW - 86_400_000, NOW - 3_600_000)
+    st.endHoliday() // the welcome back went out an hour late: the gates opened at the end date
+    expect(st.getHoliday().endedAt).toBe(NOW - 3_600_000)
+    st.saveHoliday({ ...st.getHoliday(), keep: ['briefings'] })
+    st.startHoliday(NOW, null)
+    st.endHoliday()
+    expect(st.getHoliday().endedAt).toBe(NOW - 3_600_000)
+  })
+
+  it('briefings silenced for part of a holiday still move endedAt, even if kept by the end', () => {
+    st.saveHoliday({ ...st.getHoliday(), keep: [], endedAt: 0 })
+    st.startHoliday(NOW - 86_400_000, null)
+    st.saveHoliday({ ...st.getHoliday(), keep: ['briefings'] }) // ticked near the end
+    const before = Date.now()
+    st.endHoliday()
+    expect(st.getHoliday().endedAt).toBeGreaterThanOrEqual(before)
+    expect(st.getHoliday().briefingsMuted).toBe(false) // reset for the next holiday
+  })
+
+  it('a holiday stored by v1.112.0 (no briefingsMuted) that silences briefings counts as silenced', async () => {
+    const db = await import('../src/db.js')
+    db.setAppState('holiday.state', JSON.stringify({ on: true, startedAt: NOW - 86_400_000, until: null, keep: [], keepTasks: [], skipped: {}, endedAt: 0 }))
+    expect(st.getHoliday().briefingsMuted).toBe(true)
+    st.saveHoliday({ ...st.getHoliday(), keep: ['briefings'] }) // kept just before the end
+    const before = Date.now()
+    st.endHoliday()
+    expect(st.getHoliday().endedAt).toBeGreaterThanOrEqual(before)
+    db.setAppState('holiday.state', JSON.stringify({ on: true, startedAt: NOW, until: null, keep: ['briefings'], keepTasks: [], skipped: {} }))
+    expect(st.getHoliday().briefingsMuted).toBe(false)
+  })
+
+  it('briefingCutoff: an end date that passed counts before the welcome back goes out', () => {
+    st.saveHoliday({ ...st.getHoliday(), keep: [], endedAt: 0 })
+    st.startHoliday(NOW - 86_400_000, NOW - 3_600_000)
+    expect(st.briefingCutoff(NOW - 7_200_000)).toBe(0) // still on
+    expect(st.briefingCutoff(NOW)).toBe(NOW - 3_600_000) // past its end, welcome back not out yet
+    st.endHoliday()
+    expect(st.briefingCutoff(NOW)).toBe(NOW - 3_600_000)
+  })
+
   it('a corrupt row reads as off', () => {
     db.setAppState('holiday.state', '{not json')
     expect(st.getHoliday().on).toBe(false)
