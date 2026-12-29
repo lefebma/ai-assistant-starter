@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.112.3 - 2026-12-29
+
+- **Fixed: the Effort picker fits on a phone screen.** On a phone, or in the Havn iPhone app, a long model name such as "Claude Sonnet (default)" pushed the Effort picker past the right edge of the screen, so it could not be seen or changed. The model name now shortens to fit, and both pickers stay on screen down to the smallest phones.
+
 ## 1.112.2 - 2026-12-29
 
 - **Fixed: email sent from Gmail by app password shows in Sent.** The email reached the recipient, but no copy was left in the Gmail Sent folder. The assistant sends a saved draft and then removes the draft; Gmail had treated the sent email and the draft as one message, so removing the draft removed the Sent copy too. A sent email now carries its own message id, so Gmail keeps it in Sent. Nothing else about the email changes. Email sent before this version that is missing from Sent is not coming back.

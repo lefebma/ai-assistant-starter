@@ -1027,7 +1027,11 @@ code { font-family: var(--mono); font-size: 0.9em; }
   .chat-head { gap: 6px; padding: 8px 10px; flex-wrap: wrap; }
   .title-wrap { order: 0; }
   .pickers { order: 3; width: 100%; padding-left: 40px; }
-  .picker { flex-direction: row; align-items: center; gap: 6px; }
+  /* A long model name ("Claude Sonnet (default)") shrinks and truncates
+     instead of pushing Effort off a phone screen. */
+  .picker { flex-direction: row; align-items: center; gap: 6px; min-width: 0; flex: 0 0 auto; }
+  .picker:first-child { flex: 0 1 auto; }
+  .picker select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
   .chat-title { font-size: 17px; }
   .messages { padding: 16px 12px 8px; }
   .msg.user .msg-body { max-width: 92%; }
@@ -1035,6 +1039,10 @@ code { font-family: var(--mono); font-size: 0.9em; }
   .composer-hint { display: none; }
   .goal-actions, .chat-delete { opacity: 0.7; }
   .composer textarea { font-size: 16px; }
+}
+
+@media (max-width: 480px) {
+  .pickers { padding-left: 0; }
 }
 
 @media (min-width: 900px) {
