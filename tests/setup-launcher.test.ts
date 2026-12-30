@@ -109,7 +109,7 @@ describe('installLauncherFiles (#123)', () => {
   })
 
   it('runs install.mjs with the bundled runtime and opens the web setup', () => {
-    expect(c).toContain('"%~dp0runtime\\node.exe" "%~dp0install.mjs"')
+    expect(c).toContain('"%HERE%runtime\\node.exe" "%HERE%install.mjs"')
     expect(c).toContain('--open-setup')
   })
 
@@ -118,7 +118,7 @@ describe('installLauncherFiles (#123)', () => {
   })
 
   it('checks for the runtime first, so a copy run from inside the zip says to extract', () => {
-    expect(c.indexOf('if not exist "%~dp0runtime\\node.exe"')).toBeGreaterThan(-1)
+    expect(c.indexOf('if not exist "%HERE%runtime\\node.exe"')).toBeGreaterThan(-1)
     expect(c.indexOf('if not exist')).toBeLessThan(c.indexOf('install.mjs'))
     expect(c).toContain('Extract All')
   })
@@ -127,6 +127,23 @@ describe('installLauncherFiles (#123)', () => {
     // Text inside if ( ... ) blocks: a stray ")" there ends the block in cmd.
     const blocks = c.split('\n').filter((l) => l.startsWith('  '))
     for (const line of blocks) expect(line).not.toContain(')')
+  })
+
+  it('adds nothing when setup already said what happened, and pauses on a failed install', () => {
+    // install.mjs exits 2 after "Setup <App>.cmd" ran with its own message;
+    // errorlevel N means N or higher, so 2 is tested before 1.
+    expect(c).toContain('if errorlevel 2 exit /b 0')
+    expect(c.indexOf('if errorlevel 2')).toBeLessThan(c.indexOf('if errorlevel 1'))
+    expect(c.indexOf('if errorlevel 2')).toBeLessThan(c.indexOf('Setup is open'))
+  })
+
+  it('quotes the install folder when it prints it, so & in a user name is not run', () => {
+    expect(c).toContain('installed in "%USERPROFILE%\\Havn"')
+  })
+
+  it('reads its own folder once, before the cd changes what %~dp0 means', () => {
+    expect(c.indexOf('set "HERE=%~dp0"')).toBeLessThan(c.indexOf('cd /d'))
+    expect(c.split('%~dp0')).toHaveLength(2)
   })
 
   it('is Windows only: macOS has the .pkg, Linux the terminal', () => {

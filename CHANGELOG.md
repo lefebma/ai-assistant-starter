@@ -2,7 +2,7 @@
 
 ## 1.114.0 - 2026-12-30
 
-- **New: the Windows download installs with a double-click.** It comes as a `.zip` that Windows opens on its own (the old `.tar.gz` needed a recent Windows 11), and holds "Install <name>.cmd". Extract it, double-click that file, and the assistant installs into a folder named for it in your user folder, then opens setup in your web browser. Before, Windows needed a typed command first. Running it again on a computer that already has the assistant opens setup and copies nothing. The `.tar.gz` is still built, since updates use it.
+- **New for providers: the Windows download installs with a double-click.** It comes as a `.zip` that Windows opens on its own (the old `.tar.gz` needed a recent Windows 11), and holds "Install <name>.cmd". Extract it, double-click that file, and the assistant installs into a folder named for it in your user folder, then opens setup in your web browser. Before, Windows needed a typed command first. Running it again on a computer that already has the assistant opens setup and copies nothing. The `.tar.gz` is still built, since updates use it.
 
 ## 1.113.1 - 2026-12-30
 

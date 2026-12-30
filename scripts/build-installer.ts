@@ -67,7 +67,7 @@ async function main(): Promise<void> {
   for (const f of setupLauncherFiles(process.platform, { appName })) {
     // The macOS launcher is an .app, so its files sit in nested folders.
     mkdirSync(dirname(join(app, f.path)), { recursive: true })
-    writeFileSync(join(app, f.path), f.content, f.executable ? { mode: 0o755 } : undefined)
+    writeFileSync(join(app, f.path), crlfForCmd(f.path, f.content), f.executable ? { mode: 0o755 } : undefined)
   }
   // Stamp the name so the restart launcher, which is generated at install time
   // rather than build time, agrees with the setup launcher generated here.
@@ -111,7 +111,7 @@ async function main(): Promise<void> {
   // Windows: "Install <App>.cmd" at the bundle root, beside install.mjs and
   // runtime\, so the owner double-clicks instead of typing a command (#123).
   for (const f of installLauncherFiles(process.platform, { appName })) {
-    writeFileSync(join(staging, f.path), f.content)
+    writeFileSync(join(staging, f.path), crlfForCmd(f.path, f.content))
   }
 
   const version = readFileSync(resolve(PROJECT_ROOT, 'VERSION'), 'utf-8').trim()
@@ -122,18 +122,40 @@ async function main(): Promise<void> {
   execFileSync('tar', ['-czf', artifact, '-C', staging, '.'])
   console.log(`\nbundle: ${artifact}`)
 
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' && !NO_RUNTIME) {
+    // Explorer's Extract All still stops at 260 characters. The longest payload
+    // path is about 140 today; past this a long user name or a "(1)" folder
+    // from a second download could break the extract, so the build stops here.
+    const longest = longestPath(staging)
+    if (longest.length > 170) throw new Error(`payload path too long for Explorer (${longest.length} chars): ${longest}`)
+
     // The download a person is handed. Explorer opens a .zip on every Windows
     // version; it opens .tar.gz only on recent Windows 11. Windows' own tar
     // (bsdtar) writes zip with -a; Git's GNU tar may be first on PATH and
     // cannot, so it is named by path. Top-level names, not ".", so no entry
     // starts with "./".
-    const tarExe = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
+    const tarExe = 'C:\\Windows\\System32\\tar.exe'
     const zip = join(OUT, `${appSlug(appName)}-v${version}-windows-${process.arch}.zip`)
     execFileSync(tarExe, ['-a', '-c', '-f', zip, '-C', staging, ...readdirSync(staging)])
     console.log(`zip:    ${zip}`)
   }
   console.log(`staging kept at ${staging} (used by the CI smoke test)`)
+}
+
+// cmd reads batch files line by line; CRLF is what it expects, and LF only
+// works until a label or goto appears.
+function crlfForCmd(path: string, content: string): string {
+  return path.endsWith('.cmd') ? content.replace(/\r?\n/g, '\r\n') : content
+}
+
+function longestPath(root: string, rel = ''): string {
+  let longest = rel
+  for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
+    const p = rel ? `${rel}\\${e.name}` : e.name
+    const l = e.isDirectory() ? longestPath(root, p) : p
+    if (l.length > longest.length) longest = l
+  }
+  return longest
 }
 
 function appSlug(name: string): string {

@@ -187,15 +187,19 @@ export function installLauncherFiles(platform: string, o: SetupLauncherOptions):
       path: `Install ${o.appName}.cmd`,
       content: `@echo off
 title Install ${o.appName}
-cd /d "%~dp0"
-if not exist "%~dp0runtime\\node.exe" (
+rem Read this file's folder once, first: cmd works it out again against the current
+rem folder after a cd when the file was started by a quoted relative path.
+set "HERE=%~dp0"
+cd /d "%HERE%"
+if not exist "%HERE%runtime\\node.exe" (
   echo This file needs the rest of the download next to it.
   echo Right-click the download, choose Extract All, then open the extracted folder
   echo and double-click Install ${o.appName} there.
   pause
   exit /b 1
 )
-"%~dp0runtime\\node.exe" "%~dp0install.mjs" --dir "%USERPROFILE%\\${o.appName}" --open-setup
+"%HERE%runtime\\node.exe" "%HERE%install.mjs" --dir "%USERPROFILE%\\${o.appName}" --open-setup
+if errorlevel 2 exit /b 0
 if errorlevel 1 (
   echo.
   echo ${o.appName} could not be installed. The message above says why.
@@ -203,7 +207,7 @@ if errorlevel 1 (
   exit /b 1
 )
 echo.
-echo ${o.appName} is installed in %USERPROFILE%\\${o.appName}
+echo ${o.appName} is installed in "%USERPROFILE%\\${o.appName}"
 echo Setup is open in your web browser. You can close this window.
 pause
 `,

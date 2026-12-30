@@ -39,8 +39,34 @@ describe('install.mjs', () => {
     expect(r.stdout).toContain('Setup Havn.cmd')
   })
 
+  it('marks a finished copy as complete', () => {
+    expect(run('--open-setup').status).toBe(0)
+    expect(existsSync(join(target, '.install-complete'))).toBe(true)
+  })
+
+  it('with --open-setup, copies again over a half-finished install (window closed partway)', () => {
+    mkdirSync(join(target, 'dist'), { recursive: true })
+    writeFileSync(join(target, 'VERSION'), '1.0.0\n')
+    writeFileSync(join(target, 'dist', 'marker.txt'), 'old\n')
+    const r = run('--open-setup')
+    expect(r.status).toBe(0)
+    expect(r.stdout).not.toContain('Already installed')
+    expect(readFileSync(join(target, 'dist', 'marker.txt'), 'utf-8')).toBe('new\n')
+    expect(existsSync(join(target, '.install-complete'))).toBe(true)
+  })
+
+  it('with --open-setup, counts a set-up install from before the marker as installed', () => {
+    mkdirSync(join(target, 'dist'), { recursive: true })
+    writeFileSync(join(target, 'VERSION'), '1.0.0\n')
+    writeFileSync(join(target, '.env'), 'X=1\n')
+    const r = run('--open-setup')
+    expect(r.stdout).toContain('Already installed')
+    expect(readFileSync(join(target, 'VERSION'), 'utf-8')).toBe('1.0.0\n')
+  })
+
   it('with --open-setup, leaves an existing install as it is', () => {
     mkdirSync(join(target, 'dist'), { recursive: true })
+    writeFileSync(join(target, '.install-complete'), 'x\n')
     writeFileSync(join(target, 'VERSION'), '1.0.0\n')
     writeFileSync(join(target, 'dist', 'marker.txt'), 'old\n')
     writeFileSync(join(target, 'Setup Havn.cmd'), '@echo off\n')
@@ -64,6 +90,7 @@ describe('install.mjs', () => {
     const r = run('--open-setup')
     expect(r.status).toBe(1)
     expect(r.stderr).toContain('Could not copy the files')
+    expect(r.stderr).toContain('not a folder')
     expect(existsSync(join(target, 'dist'))).toBe(false)
   })
 })

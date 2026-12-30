@@ -13,7 +13,7 @@
 // web setup in the browser. A folder that already holds an install is left
 // as it is (the assistant updates itself, and its running files cannot be
 // copied over), and setup is opened there instead.
-import { cpSync, existsSync, mkdirSync, readdirSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -24,29 +24,67 @@ const dirIdx = process.argv.indexOf('--dir')
 const target = resolve(dirIdx !== -1 ? process.argv[dirIdx + 1] : join(homedir(), 'ai-assistant'))
 
 const OPEN_SETUP = process.argv.includes('--open-setup')
-const alreadyInstalled = existsSync(join(target, 'VERSION')) && existsSync(join(target, 'dist'))
-
-let nodeBin = process.execPath // fallback: whatever ran this script
+// Written as the very last step of a copy. A copy is several hundred MB and
+// thousands of files, and a person may close the window partway: without the
+// marker a re-run would see VERSION and dist, skip copying, and leave a
+// broken install for good. An install from before the marker counts when it
+// is complete and set up (it has its runtime and a .env).
+const MARKER = '.install-complete'
 const bundledNode =
   process.platform === 'win32' ? join(target, 'runtime', 'node.exe') : join(target, 'runtime', 'bin', 'node')
+const bundleHasRuntime = existsSync(join(here, 'runtime'))
+const alreadyInstalled =
+  existsSync(join(target, MARKER)) ||
+  (existsSync(join(target, 'VERSION')) &&
+    existsSync(join(target, 'dist')) &&
+    existsSync(join(target, '.env')) &&
+    (!bundleHasRuntime || existsSync(bundledNode)))
+
+let nodeBin = process.execPath // fallback: whatever ran this script
+
+function plainCopyError(err) {
+  const code = err && err.code
+  if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') return 'a file there is in use or locked'
+  if (code === 'ENOSPC') return 'there is not enough free disk space'
+  if (code === 'EEXIST' || code === 'ENOTDIR') return 'something that is not a folder already has that name'
+  return code || String(err)
+}
 
 if (OPEN_SETUP && alreadyInstalled) {
   console.log(`Already installed in ${target}. Opening setup there.`)
   if (existsSync(bundledNode)) nodeBin = bundledNode
 } else {
   console.log(`Installing to ${target} ...`)
+  if (OPEN_SETUP) console.log('This takes a few minutes. Keep this window open until it finishes.')
   try {
     mkdirSync(target, { recursive: true })
+    rmSync(join(target, MARKER), { force: true })
     cpSync(join(here, 'app'), target, { recursive: true })
-    if (existsSync(join(here, 'runtime'))) {
+    if (bundleHasRuntime) {
       cpSync(join(here, 'runtime'), join(target, 'runtime'), { recursive: true })
       nodeBin = bundledNode
       console.log('Bundled Node runtime installed (your system Node is not used).')
     }
+    writeFileSync(join(target, MARKER), `${new Date().toISOString()}\n`)
   } catch (err) {
-    console.error(`\nCould not copy the files into ${target}: ${err && err.code ? err.code : err}`)
+    console.error(`\nCould not copy the files into ${target}: ${plainCopyError(err)}.`)
     console.error('If the assistant is already installed there and running, it updates itself; there is no need to install it again.')
     process.exit(1)
+  }
+  // Extract All marks every file as downloaded and the copy keeps the mark, so
+  // each later double-click of a launcher here would raise Windows' "run a
+  // file from the internet?" warning. The files were checked when the
+  // download itself was opened; clear the mark on the double-click launchers.
+  if (process.platform === 'win32') {
+    for (const f of readdirSync(target)) {
+      if (f.endsWith('.cmd')) {
+        try {
+          unlinkSync(join(target, `${f}:Zone.Identifier`))
+        } catch {
+          // not marked, or the file system has no alternate streams
+        }
+      }
+    }
   }
 }
 
@@ -68,17 +106,26 @@ const launcher = findSetupLauncher(target)
 
 // Windows double-click path: hand over to "Setup <App>.cmd" in this same
 // console, which opens the browser and reports a busy port or an install that
-// is already set up. Its own messages and pauses cover every outcome, so its
-// exit code is not ours: only a failure to install is.
+// is already set up, each with its own message and pause. Exit 2 tells
+// "Install <App>.cmd" that setup has already said what happened, so it adds
+// nothing; 1 stays "could not install".
 if (OPEN_SETUP && launcher && process.platform === 'win32' && launcher.endsWith('.cmd')) {
   // cmd /s /c strips the outer pair of quotes and runs the rest as written,
-  // so a profile path with spaces or parentheses survives.
-  spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `""${join(target, launcher)}""`], {
+  // so a profile path with spaces, parentheses or & survives. Named by path:
+  // Windows looks in the current folder (the install folder) before PATH.
+  const cmdExe = existsSync('C:\\Windows\\System32\\cmd.exe') ? 'C:\\Windows\\System32\\cmd.exe' : 'cmd.exe'
+  const r = spawnSync(cmdExe, ['/d', '/s', '/c', `""${join(target, launcher)}""`], {
     cwd: target,
     stdio: 'inherit',
     windowsVerbatimArguments: true,
   })
-  process.exit(0)
+  process.exit(r.status === 0 ? 0 : 2)
+}
+
+if (OPEN_SETUP && !launcher) {
+  // Not reachable with a bundle built from this code; an old payload gets the
+  // printed steps below, and the Install window must not then claim setup is open.
+  process.exitCode = 2
 }
 
 if (launcher) {
