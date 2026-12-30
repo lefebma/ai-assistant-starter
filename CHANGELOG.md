@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.113.1 - 2026-12-30
+
+- **Fixed: the web app fills a wide phone screen held sideways.** On a large phone held sideways, such as the open iPhone Duo, an assistant saved to the Home Screen was drawn smaller than the screen, with empty space around it. The closed files panel still took a little room past the right edge, so the phone shrank the whole page to fit. It now takes no room while closed.
+- **Fixed: the chat stays clear of the status bar or camera at the side.** Held sideways, the phone's status bar or camera sits along one side, and it could cover the Effort picker and the end of the chat box. The chat header, messages, chat box, update notice, tips and file viewer now leave room for it on whichever side the chat touches the edge.
+
 ## 1.113.0 - 2026-12-30
 
 - **Changed: a quiet live call now costs less.** When nobody has spoken for a minute, a live conversation (the voice page or voice chat in the web app) pauses and is billed at about $0.02 a minute instead of $0.05. It wakes up as soon as someone talks, so you do not need to do anything. While the assistant is looking something up for up to a minute, the call does not pause. Settings > Voice usage prices the paused time at the lower rate for calls made from now on; earlier calls are counted as before. The time limits on a call are unchanged.
