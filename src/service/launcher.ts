@@ -166,6 +166,52 @@ read -r _
   ]
 }
 
+/**
+ * The double-click installer for the Windows bundle (card #123).
+ *
+ * The Windows download is an archive, not a signed installer, and the setup
+ * launcher inside it only works once install.mjs has copied the app and its
+ * runtime into one folder: before that, "Setup <App>.cmd" sits in app\ and its
+ * runtime is one level up. So the bundle root gets "Install <App>.cmd", next to
+ * install.mjs and runtime\, which installs into %USERPROFILE%\<App> and opens
+ * the web setup, with no terminal for the owner to type into.
+ *
+ * Opened from inside the zip without extracting, Explorer copies only this file
+ * to a temp folder, so the runtime check comes first and says what to do.
+ * macOS has the signed .pkg and Linux the terminal, so only Windows gets one.
+ */
+export function installLauncherFiles(platform: string, o: SetupLauncherOptions): LauncherFile[] {
+  if (platform !== 'win32') return []
+  return [
+    {
+      path: `Install ${o.appName}.cmd`,
+      content: `@echo off
+title Install ${o.appName}
+cd /d "%~dp0"
+if not exist "%~dp0runtime\\node.exe" (
+  echo This file needs the rest of the download next to it.
+  echo Right-click the download, choose Extract All, then open the extracted folder
+  echo and double-click Install ${o.appName} there.
+  pause
+  exit /b 1
+)
+"%~dp0runtime\\node.exe" "%~dp0install.mjs" --dir "%USERPROFILE%\\${o.appName}" --open-setup
+if errorlevel 1 (
+  echo.
+  echo ${o.appName} could not be installed. The message above says why.
+  pause
+  exit /b 1
+)
+echo.
+echo ${o.appName} is installed in %USERPROFILE%\\${o.appName}
+echo Setup is open in your web browser. You can close this window.
+pause
+`,
+      executable: false,
+    },
+  ]
+}
+
 function setupPlist(o: SetupLauncherOptions): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

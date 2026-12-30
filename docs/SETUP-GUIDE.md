@@ -45,6 +45,16 @@ instead, where it holds (`docs/HOSTED-VPS.md` > Egress allowlist).
 The page only answers on this computer. The rest of this guide covers the
 terminal wizard and everything you can set up by hand.
 
+**Installing from a download.** On a Mac, double-click the `.pkg`; it installs
+to `~/Applications/<name>`, and "Setup <name>" in that folder opens the setup
+page. On Windows, right-click the `.zip`, choose Extract All, open the
+extracted folder and double-click "Install <name>": it installs to
+`%USERPROFILE%\<name>` and opens the setup page. Windows may first ask whether
+to run a file from the internet; choose Run. Running it again on a computer
+that already has the assistant opens setup there and copies nothing, since an
+install updates itself. Opening "Install <name>" from inside the zip without
+extracting it only shows a message asking you to extract first.
+
 ## Prerequisites
 
 - macOS (Apple Silicon or Intel), Windows, or Linux

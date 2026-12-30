@@ -143,9 +143,35 @@ jobs:
           node _verify/unpack/install.mjs --dir _verify/install
           node _verify/install/dist/src/index.js --selftest --skip-auth
           rm -rf _verify
+      # Windows only (card #123): the .zip a person is handed, double-clicked
+      # the way they would. Extract it, swap the real setup launcher for one
+      # that leaves a marker (the real one opens a browser and a server), and
+      # run "Install Havn.cmd" with a profile folder holding spaces and
+      # parentheses, which is where cmd quoting breaks. Proves the installer
+      # finds its runtime, copies into %USERPROFILE%\Havn and hands over to
+      # the setup launcher with no command typed.
+      - name: zip installs by double-click
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          if exist _zip rmdir /s /q _zip
+          mkdir _zip
+          for %%f in (dist-installer\havn-v*-windows-*.zip) do "%SystemRoot%\System32\tar.exe" -xf "%%f" -C _zip
+          if not exist "_zip\Install Havn.cmd" exit /b 1
+          > "_zip\app\Setup Havn.cmd" echo @echo off
+          >> "_zip\app\Setup Havn.cmd" echo echo launched^> "%%~dp0launched.txt"
+          set "USERPROFILE=%RUNNER_TEMP%\ci user (x)"
+          mkdir "%USERPROFILE%"
+          call "_zip\Install Havn.cmd" < NUL
+          if not exist "%USERPROFILE%\Havn\VERSION" exit /b 1
+          if not exist "%USERPROFILE%\Havn\runtime\node.exe" exit /b 1
+          if not exist "%USERPROFILE%\Havn\launched.txt" exit /b 1
+          echo installed and setup launched in "%USERPROFILE%\Havn"
       - uses: actions/upload-artifact@v4
         with:
           name: bundle-${{ matrix.os }}
-          path: dist-installer/ai-assistant-v*.tar.gz
+          path: |
+            dist-installer/ai-assistant-v*.tar.gz
+            dist-installer/*.zip
           retention-days: 30
           if-no-files-found: error

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { setupLauncherFiles, resolveAppName } from '../src/service/launcher.js'
+import { setupLauncherFiles, installLauncherFiles, resolveAppName } from '../src/service/launcher.js'
 
 describe('resolveAppName', () => {
   // The setup launcher is named at build time and the restart launcher at run
@@ -96,5 +96,41 @@ describe('setupLauncherFiles on Linux', () => {
     expect(files).toHaveLength(1)
     expect(files[0].path).toBe('setup-havn.sh')
     expect(files[0].executable).toBe(true)
+  })
+})
+
+describe('installLauncherFiles (#123)', () => {
+  const files = installLauncherFiles('win32', { appName: 'Havn' })
+  const c = files[0]?.content ?? ''
+
+  it('gives the Windows bundle a double-click installer named for the product', () => {
+    expect(files).toHaveLength(1)
+    expect(files[0].path).toBe('Install Havn.cmd')
+  })
+
+  it('runs install.mjs with the bundled runtime and opens the web setup', () => {
+    expect(c).toContain('"%~dp0runtime\\node.exe" "%~dp0install.mjs"')
+    expect(c).toContain('--open-setup')
+  })
+
+  it('installs into a folder named for the product in the user profile', () => {
+    expect(c).toContain('--dir "%USERPROFILE%\\Havn"')
+  })
+
+  it('checks for the runtime first, so a copy run from inside the zip says to extract', () => {
+    expect(c.indexOf('if not exist "%~dp0runtime\\node.exe"')).toBeGreaterThan(-1)
+    expect(c.indexOf('if not exist')).toBeLessThan(c.indexOf('install.mjs'))
+    expect(c).toContain('Extract All')
+  })
+
+  it('never puts a closing parenthesis inside a block, which would end it early', () => {
+    // Text inside if ( ... ) blocks: a stray ")" there ends the block in cmd.
+    const blocks = c.split('\n').filter((l) => l.startsWith('  '))
+    for (const line of blocks) expect(line).not.toContain(')')
+  })
+
+  it('is Windows only: macOS has the .pkg, Linux the terminal', () => {
+    expect(installLauncherFiles('darwin', { appName: 'Havn' })).toEqual([])
+    expect(installLauncherFiles('linux', { appName: 'Havn' })).toEqual([])
   })
 })

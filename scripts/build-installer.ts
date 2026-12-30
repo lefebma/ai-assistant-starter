@@ -24,7 +24,7 @@ import {
   nodeDistName,
   parseShasums,
 } from '../src/installer/node-dist.js'
-import { setupLauncherFiles, resolveAppName, APP_NAME_FILE } from '../src/service/launcher.js'
+import { setupLauncherFiles, installLauncherFiles, resolveAppName, APP_NAME_FILE } from '../src/service/launcher.js'
 import { readEnvFile } from '../src/env.js'
 
 const NO_RUNTIME = process.argv.includes('--no-runtime')
@@ -108,13 +108,36 @@ async function main(): Promise<void> {
   }
 
   cpSync(resolve(PROJECT_ROOT, 'scripts', 'install-payload.mjs'), join(staging, 'install.mjs'))
+  // Windows: "Install <App>.cmd" at the bundle root, beside install.mjs and
+  // runtime\, so the owner double-clicks instead of typing a command (#123).
+  for (const f of installLauncherFiles(process.platform, { appName })) {
+    writeFileSync(join(staging, f.path), f.content)
+  }
 
   const version = readFileSync(resolve(PROJECT_ROOT, 'VERSION'), 'utf-8').trim()
+  // The tarball name is what the updater looks for (bundleAssetName), so it
+  // stays as it is on every platform.
   const artifact = join(OUT, `ai-assistant-v${version}-${process.platform}-${process.arch}.tar.gz`)
   console.log('archiving...')
   execFileSync('tar', ['-czf', artifact, '-C', staging, '.'])
   console.log(`\nbundle: ${artifact}`)
+
+  if (process.platform === 'win32') {
+    // The download a person is handed. Explorer opens a .zip on every Windows
+    // version; it opens .tar.gz only on recent Windows 11. Windows' own tar
+    // (bsdtar) writes zip with -a; Git's GNU tar may be first on PATH and
+    // cannot, so it is named by path. Top-level names, not ".", so no entry
+    // starts with "./".
+    const tarExe = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
+    const zip = join(OUT, `${appSlug(appName)}-v${version}-windows-${process.arch}.zip`)
+    execFileSync(tarExe, ['-a', '-c', '-f', zip, '-C', staging, ...readdirSync(staging)])
+    console.log(`zip:    ${zip}`)
+  }
   console.log(`staging kept at ${staging} (used by the CI smoke test)`)
+}
+
+function appSlug(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'assistant'
 }
 
 main().catch((err) => {
