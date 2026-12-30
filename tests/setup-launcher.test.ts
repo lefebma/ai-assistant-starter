@@ -88,6 +88,12 @@ describe('setupLauncherFiles on Windows', () => {
     expect(c.indexOf('errorlevel 3')).toBeLessThan(c.indexOf('errorlevel 1'))
     expect(c.match(/pause/gi)).toHaveLength(3)
   })
+
+  it('exits with its own code for each outcome, so the Windows installer can tell them apart', () => {
+    const c = files[0].content
+    for (const code of ['exit /b 4', 'exit /b 3', 'exit /b 1']) expect(c).toContain(code)
+    expect(c.trimEnd().endsWith('exit /b 0')).toBe(true)
+  })
 })
 
 describe('setupLauncherFiles on Linux', () => {
@@ -132,9 +138,17 @@ describe('installLauncherFiles (#123)', () => {
   it('adds nothing when setup already said what happened, and pauses on a failed install', () => {
     // install.mjs exits 2 after "Setup <App>.cmd" ran with its own message;
     // errorlevel N means N or higher, so 2 is tested before 1.
-    expect(c).toContain('if errorlevel 2 exit /b 0')
-    expect(c.indexOf('if errorlevel 2')).toBeLessThan(c.indexOf('if errorlevel 1'))
-    expect(c.indexOf('if errorlevel 2')).toBeLessThan(c.indexOf('Setup is open'))
+    expect(c).toContain('if "%RC%"=="2" exit /b 0')
+    expect(c.indexOf('"%RC%"=="2"')).toBeLessThan(c.indexOf('Setup is open'))
+  })
+
+  it('treats every code but 0 and 2 as a failure, so a crash never reads as success', () => {
+    // "if errorlevel N" is N or higher; a crash code like 9 or a negative one
+    // must not fall through to "Setup is open".
+    expect(c).not.toMatch(/if errorlevel/i)
+    expect(c).toContain('set "RC=%ERRORLEVEL%"')
+    expect(c).toContain('if not "%RC%"=="0" (')
+    expect(c.indexOf('if not "%RC%"=="0"')).toBeLessThan(c.indexOf('Setup is open'))
   })
 
   it('quotes the install folder when it prints it, so & in a user name is not run', () => {

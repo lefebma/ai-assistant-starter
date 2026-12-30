@@ -33,12 +33,19 @@ const MARKER = '.install-complete'
 const bundledNode =
   process.platform === 'win32' ? join(target, 'runtime', 'node.exe') : join(target, 'runtime', 'bin', 'node')
 const bundleHasRuntime = existsSync(join(here, 'runtime'))
+// The marker is only trusted while the pieces setup needs are still there, so
+// an extract that skipped a file, or a runtime removed later, gets repaired by
+// running Install again instead of failing the same way for good.
+function installUsable() {
+  return (
+    existsSync(join(target, 'VERSION')) &&
+    existsSync(join(target, 'dist', 'scripts', 'setup-web.js')) &&
+    (!bundleHasRuntime || existsSync(bundledNode)) &&
+    (process.platform !== 'win32' || findSetupLauncher(target) !== null)
+  )
+}
 const alreadyInstalled =
-  existsSync(join(target, MARKER)) ||
-  (existsSync(join(target, 'VERSION')) &&
-    existsSync(join(target, 'dist')) &&
-    existsSync(join(target, '.env')) &&
-    (!bundleHasRuntime || existsSync(bundledNode)))
+  installUsable() && (existsSync(join(target, MARKER)) || existsSync(join(target, '.env')))
 
 let nodeBin = process.execPath // fallback: whatever ran this script
 
@@ -65,7 +72,7 @@ if (OPEN_SETUP && alreadyInstalled) {
       nodeBin = bundledNode
       console.log('Bundled Node runtime installed (your system Node is not used).')
     }
-    writeFileSync(join(target, MARKER), `${new Date().toISOString()}\n`)
+    if (installUsable()) writeFileSync(join(target, MARKER), `${new Date().toISOString()}\n`)
   } catch (err) {
     console.error(`\nCould not copy the files into ${target}: ${plainCopyError(err)}.`)
     console.error('If the assistant is already installed there and running, it updates itself; there is no need to install it again.')
@@ -120,13 +127,21 @@ if (OPEN_SETUP && launcher && process.platform === 'win32' && launcher.endsWith(
     stdio: 'inherit',
     windowsVerbatimArguments: true,
   })
+  if (r.error || r.status === null) {
+    console.error(`\nInstalled, but setup could not be opened: ${r.error ? r.error.message : 'it was stopped'}.`)
+    console.error(`Open ${target} and double-click ${launcher} to continue.`)
+    process.exit(1)
+  }
+  // Setup's own codes: 0 the page is open; 3 already set up; 4 port busy;
+  // 1 could not start. Each non-zero one already showed its message.
   process.exit(r.status === 0 ? 0 : 2)
 }
 
-if (OPEN_SETUP && !launcher) {
-  // Not reachable with a bundle built from this code; an old payload gets the
-  // printed steps below, and the Install window must not then claim setup is open.
-  process.exitCode = 2
+if (OPEN_SETUP && process.platform === 'win32' && !launcher) {
+  // Not reachable with a bundle built from this code. Say so plainly rather
+  // than let the Install window claim setup is open.
+  console.error(`\nInstalled, but no setup launcher was found in ${target}.`)
+  process.exit(1)
 }
 
 if (launcher) {

@@ -130,19 +130,21 @@ if errorlevel 4 (
   echo.
   echo Something else is using the setup port. If ${o.appName} is already running, setup is done.
   pause
-  exit /b
+  exit /b 4
 )
 if errorlevel 3 (
   echo.
   echo ${o.appName} is already set up. To change settings, ask your assistant in chat.
   pause
-  exit /b
+  exit /b 3
 )
 if errorlevel 1 (
   echo.
   echo Setup could not start. Details are in logs\\setup-web.log in this folder.
   pause
+  exit /b 1
 )
+exit /b 0
 `,
         executable: false,
       },
@@ -199,8 +201,12 @@ if not exist "%HERE%runtime\\node.exe" (
   exit /b 1
 )
 "%HERE%runtime\\node.exe" "%HERE%install.mjs" --dir "%USERPROFILE%\\${o.appName}" --open-setup
-if errorlevel 2 exit /b 0
-if errorlevel 1 (
+rem Exact codes: the errorlevel test means N or higher, and a crash can exit
+rem with any number. 0 installed and setup is open; 2 setup already said
+rem what happened; anything else is a failure to report.
+set "RC=%ERRORLEVEL%"
+if "%RC%"=="2" exit /b 0
+if not "%RC%"=="0" (
   echo.
   echo ${o.appName} could not be installed. The message above says why.
   pause

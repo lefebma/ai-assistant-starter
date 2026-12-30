@@ -25,6 +25,8 @@ beforeEach(() => {
   mkdirSync(join(bundle, 'app', 'dist'), { recursive: true })
   writeFileSync(join(bundle, 'app', 'VERSION'), '9.9.9\n')
   writeFileSync(join(bundle, 'app', 'dist', 'marker.txt'), 'new\n')
+  mkdirSync(join(bundle, 'app', 'dist', 'scripts'), { recursive: true })
+  writeFileSync(join(bundle, 'app', 'dist', 'scripts', 'setup-web.js'), '\n')
   writeFileSync(join(bundle, 'app', 'Setup Havn.cmd'), '@echo off\n')
   cpSync(SCRIPT, join(bundle, 'install.mjs'))
 })
@@ -59,9 +61,27 @@ describe('install.mjs', () => {
     mkdirSync(join(target, 'dist'), { recursive: true })
     writeFileSync(join(target, 'VERSION'), '1.0.0\n')
     writeFileSync(join(target, '.env'), 'X=1\n')
+    mkdirSync(join(target, 'dist', 'scripts'), { recursive: true })
+    writeFileSync(join(target, 'dist', 'scripts', 'setup-web.js'), '\n')
+    writeFileSync(join(target, 'Setup Havn.cmd'), '@echo off\n')
     const r = run('--open-setup')
     expect(r.stdout).toContain('Already installed')
     expect(readFileSync(join(target, 'VERSION'), 'utf-8')).toBe('1.0.0\n')
+  })
+
+  it('with --open-setup, does not trust the marker when setup is missing, and repairs it', () => {
+    mkdirSync(join(target, 'dist'), { recursive: true })
+    writeFileSync(join(target, '.install-complete'), 'x\n')
+    writeFileSync(join(target, 'VERSION'), '1.0.0\n')
+    const r = run('--open-setup')
+    expect(r.stdout).not.toContain('Already installed')
+    expect(existsSync(join(target, 'dist', 'scripts', 'setup-web.js'))).toBe(true)
+  })
+
+  it('does not mark a copy complete when the payload lacks setup', () => {
+    rmSync(join(bundle, 'app', 'dist', 'scripts'), { recursive: true, force: true })
+    expect(run('--open-setup').status).toBe(0)
+    expect(existsSync(join(target, '.install-complete'))).toBe(false)
   })
 
   it('with --open-setup, leaves an existing install as it is', () => {
@@ -70,6 +90,8 @@ describe('install.mjs', () => {
     writeFileSync(join(target, 'VERSION'), '1.0.0\n')
     writeFileSync(join(target, 'dist', 'marker.txt'), 'old\n')
     writeFileSync(join(target, 'Setup Havn.cmd'), '@echo off\n')
+    mkdirSync(join(target, 'dist', 'scripts'), { recursive: true })
+    writeFileSync(join(target, 'dist', 'scripts', 'setup-web.js'), '\n')
     const r = run('--open-setup')
     expect(r.status).toBe(0)
     expect(r.stdout).toContain('Already installed')
