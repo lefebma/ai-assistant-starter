@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.113.0 - 2026-12-30
+
+- **Changed: a quiet live call now costs less.** When nobody has spoken for a minute, a live conversation (the voice page or voice chat in the web app) pauses and is billed at about $0.02 a minute instead of $0.05. It wakes up as soon as someone talks, so you do not need to do anything. While the assistant is looking something up for up to a minute, the call does not pause. Settings > Voice usage prices the paused time at the lower rate for calls made from now on; earlier calls are counted as before. The time limits on a call are unchanged.
+
 ## 1.112.3 - 2026-12-29
 
 - **Fixed: the Effort picker fits on a phone screen.** On a phone, or in the Havn iPhone app, a long model name such as "Claude Sonnet (default)" pushed the Effort picker past the right edge of the screen, so it could not be seen or changed. The model name now shortens to fit, and both pickers stay on screen down to the smallest phones.
