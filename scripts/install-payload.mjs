@@ -74,10 +74,11 @@ if (OPEN_SETUP && alreadyInstalled) {
   // Extract All marks every file as downloaded and the copy keeps the mark, so
   // each later double-click of a launcher here would raise Windows' "run a
   // file from the internet?" warning. The files were checked when the
-  // download itself was opened; clear the mark on the double-click launchers.
+  // download itself was opened; clear the mark only on the setup launcher this
+  // bundle delivered, never on anything else already in the folder.
   if (process.platform === 'win32') {
-    for (const f of readdirSync(target)) {
-      if (f.endsWith('.cmd')) {
+    for (const f of readdirSync(join(here, 'app'))) {
+      if (/^Setup .+\.cmd$/.test(f)) {
         try {
           unlinkSync(join(target, `${f}:Zone.Identifier`))
         } catch {
