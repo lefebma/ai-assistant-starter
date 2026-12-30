@@ -130,19 +130,21 @@ if errorlevel 4 (
   echo.
   echo Something else is using the setup port. If ${o.appName} is already running, setup is done.
   pause
-  exit /b
+  exit /b 4
 )
 if errorlevel 3 (
   echo.
   echo ${o.appName} is already set up. To change settings, ask your assistant in chat.
   pause
-  exit /b
+  exit /b 3
 )
 if errorlevel 1 (
   echo.
   echo Setup could not start. Details are in logs\\setup-web.log in this folder.
   pause
+  exit /b 1
 )
+exit /b 0
 `,
         executable: false,
       },
@@ -162,6 +164,60 @@ printf "Press return to close this window. "
 read -r _
 `,
       executable: true,
+    },
+  ]
+}
+
+/**
+ * The double-click installer for the Windows bundle (card #123).
+ *
+ * The Windows download is an archive, not a signed installer, and the setup
+ * launcher inside it only works once install.mjs has copied the app and its
+ * runtime into one folder: before that, "Setup <App>.cmd" sits in app\ and its
+ * runtime is one level up. So the bundle root gets "Install <App>.cmd", next to
+ * install.mjs and runtime\, which installs into %USERPROFILE%\<App> and opens
+ * the web setup, with no terminal for the owner to type into.
+ *
+ * Opened from inside the zip without extracting, Explorer copies only this file
+ * to a temp folder, so the runtime check comes first and says what to do.
+ * macOS has the signed .pkg and Linux the terminal, so only Windows gets one.
+ */
+export function installLauncherFiles(platform: string, o: SetupLauncherOptions): LauncherFile[] {
+  if (platform !== 'win32') return []
+  return [
+    {
+      path: `Install ${o.appName}.cmd`,
+      content: `@echo off
+title Install ${o.appName}
+rem Read this file's folder once, first: cmd works it out again against the current
+rem folder after a cd when the file was started by a quoted relative path.
+set "HERE=%~dp0"
+cd /d "%HERE%"
+if not exist "%HERE%runtime\\node.exe" (
+  echo This file needs the rest of the download next to it.
+  echo Right-click the download, choose Extract All, then open the extracted folder
+  echo and double-click Install ${o.appName} there.
+  pause
+  exit /b 1
+)
+"%HERE%runtime\\node.exe" "%HERE%install.mjs" --dir "%USERPROFILE%\\${o.appName}" --open-setup
+rem Exact codes: the errorlevel test means N or higher, and a crash can exit
+rem with any number. 0 installed and setup is open; 2 setup already said
+rem what happened; anything else is a failure to report.
+set "RC=%ERRORLEVEL%"
+if "%RC%"=="2" exit /b 0
+if not "%RC%"=="0" (
+  echo.
+  echo ${o.appName} could not be installed. The message above says why.
+  pause
+  exit /b 1
+)
+echo.
+echo ${o.appName} is installed in "%USERPROFILE%\\${o.appName}"
+echo Setup is open in your web browser. You can close this window.
+pause
+`,
+      executable: false,
     },
   ]
 }

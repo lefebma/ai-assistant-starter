@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.114.0 - 2026-12-30
+
+- **New for providers: the Windows download installs with a double-click.** It comes as a `.zip` that Windows opens on its own (the old `.tar.gz` needed a recent Windows 11), and holds "Install <name>.cmd". Extract it, double-click that file, and the assistant installs into a folder named for it in your user folder, then opens setup in your web browser. Before, Windows needed a typed command first. Running it again on a computer that already has the assistant opens setup and copies nothing. The `.tar.gz` is still built, since updates use it.
+
 ## 1.113.1 - 2026-12-30
 
 - **Fixed: the web app fills a wide phone screen held sideways.** On a large phone held sideways, such as the open iPhone Duo, an assistant saved to the Home Screen was drawn smaller than the screen, with empty space around it. The closed files panel still took a little room past the right edge, so the phone shrank the whole page to fit. It now takes no room while closed.

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { setupLauncherFiles, resolveAppName } from '../src/service/launcher.js'
+import { setupLauncherFiles, installLauncherFiles, resolveAppName } from '../src/service/launcher.js'
 
 describe('resolveAppName', () => {
   // The setup launcher is named at build time and the restart launcher at run
@@ -88,6 +88,12 @@ describe('setupLauncherFiles on Windows', () => {
     expect(c.indexOf('errorlevel 3')).toBeLessThan(c.indexOf('errorlevel 1'))
     expect(c.match(/pause/gi)).toHaveLength(3)
   })
+
+  it('exits with its own code for each outcome, so the Windows installer can tell them apart', () => {
+    const c = files[0].content
+    for (const code of ['exit /b 4', 'exit /b 3', 'exit /b 1']) expect(c).toContain(code)
+    expect(c.trimEnd().endsWith('exit /b 0')).toBe(true)
+  })
 })
 
 describe('setupLauncherFiles on Linux', () => {
@@ -96,5 +102,66 @@ describe('setupLauncherFiles on Linux', () => {
     expect(files).toHaveLength(1)
     expect(files[0].path).toBe('setup-havn.sh')
     expect(files[0].executable).toBe(true)
+  })
+})
+
+describe('installLauncherFiles (#123)', () => {
+  const files = installLauncherFiles('win32', { appName: 'Havn' })
+  const c = files[0]?.content ?? ''
+
+  it('gives the Windows bundle a double-click installer named for the product', () => {
+    expect(files).toHaveLength(1)
+    expect(files[0].path).toBe('Install Havn.cmd')
+  })
+
+  it('runs install.mjs with the bundled runtime and opens the web setup', () => {
+    expect(c).toContain('"%HERE%runtime\\node.exe" "%HERE%install.mjs"')
+    expect(c).toContain('--open-setup')
+  })
+
+  it('installs into a folder named for the product in the user profile', () => {
+    expect(c).toContain('--dir "%USERPROFILE%\\Havn"')
+  })
+
+  it('checks for the runtime first, so a copy run from inside the zip says to extract', () => {
+    expect(c.indexOf('if not exist "%HERE%runtime\\node.exe"')).toBeGreaterThan(-1)
+    expect(c.indexOf('if not exist')).toBeLessThan(c.indexOf('install.mjs'))
+    expect(c).toContain('Extract All')
+  })
+
+  it('never puts a closing parenthesis inside a block, which would end it early', () => {
+    // Text inside if ( ... ) blocks: a stray ")" there ends the block in cmd.
+    const blocks = c.split('\n').filter((l) => l.startsWith('  '))
+    for (const line of blocks) expect(line).not.toContain(')')
+  })
+
+  it('adds nothing when setup already said what happened, and pauses on a failed install', () => {
+    // install.mjs exits 2 after "Setup <App>.cmd" ran with its own message;
+    // errorlevel N means N or higher, so 2 is tested before 1.
+    expect(c).toContain('if "%RC%"=="2" exit /b 0')
+    expect(c.indexOf('"%RC%"=="2"')).toBeLessThan(c.indexOf('Setup is open'))
+  })
+
+  it('treats every code but 0 and 2 as a failure, so a crash never reads as success', () => {
+    // "if errorlevel N" is N or higher; a crash code like 9 or a negative one
+    // must not fall through to "Setup is open".
+    expect(c).not.toMatch(/if errorlevel/i)
+    expect(c).toContain('set "RC=%ERRORLEVEL%"')
+    expect(c).toContain('if not "%RC%"=="0" (')
+    expect(c.indexOf('if not "%RC%"=="0"')).toBeLessThan(c.indexOf('Setup is open'))
+  })
+
+  it('quotes the install folder when it prints it, so & in a user name is not run', () => {
+    expect(c).toContain('installed in "%USERPROFILE%\\Havn"')
+  })
+
+  it('reads its own folder once, before the cd changes what %~dp0 means', () => {
+    expect(c.indexOf('set "HERE=%~dp0"')).toBeLessThan(c.indexOf('cd /d'))
+    expect(c.split('%~dp0')).toHaveLength(2)
+  })
+
+  it('is Windows only: macOS has the .pkg, Linux the terminal', () => {
+    expect(installLauncherFiles('darwin', { appName: 'Havn' })).toEqual([])
+    expect(installLauncherFiles('linux', { appName: 'Havn' })).toEqual([])
   })
 })
