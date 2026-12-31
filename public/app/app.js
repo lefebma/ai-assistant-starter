@@ -1258,7 +1258,9 @@ async function openConversation(id) {
 // stays a plain "Default" entry.
 function fillPicker(select, choices, defaultValue) {
   select.textContent = ''
-  if (!defaultValue) select.append(new Option('Default', ''))
+  // A default the list does not offer still gets an entry, or the picker shows
+  // nothing: on the ai-sdk runtime the list holds full ids and the default is an alias.
+  if (!defaultValue || !choices.some(([value]) => value === defaultValue)) select.append(new Option('Default', ''))
   for (const [value, label] of choices) {
     if (value === defaultValue) select.append(new Option(label + ' (default)', ''))
     else select.append(new Option(label, value))
