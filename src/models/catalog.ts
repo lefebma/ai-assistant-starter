@@ -280,7 +280,7 @@ export function defaultChoice(choices: ModelChoice[], deps: Pick<CatalogDeps, 'r
     const tier = (['haiku', 'sonnet', 'opus'] as const).find((t) => m.toLowerCase().includes(t))
     const hit = tier ? listed(tier) : undefined
     if (hit) return { ref: hit.ref, name: hit.label }
-    return { ref: '', name: describeDefault({ read, boxRuntime: runtime }) }
+    return { ref: '', name: /^claude-/.test(m) ? prettyModelName('anthropic', m) : describeDefault({ read, boxRuntime: runtime }) }
   }
   const provider = read('AI_PROVIDER') || 'anthropic'
   const id = read('AI_MODEL') || (provider === 'anthropic' ? 'claude-sonnet-5' : '')

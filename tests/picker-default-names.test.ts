@@ -31,16 +31,29 @@ describe('the effort a model uses when none is sent', () => {
     expect(claudeDefaultEffort('claude-opus-5-6-20261101')).toBe('medium')
   })
 
-  it('OpenAI reasoning models: medium; Gemini 3: high; others and gateways: none', () => {
-    expect(providerDefaultEffort('openai', 'gpt-5.5', false)).toBe('medium')
-    expect(providerDefaultEffort('openai', 'o4-mini', false)).toBe('medium')
+  it('OpenAI: medium only where the docs say so; gpt-5.4 and 5.2 default to none, which no level shows', () => {
+    for (const id of ['gpt-5.5', 'gpt-5.6', 'o4-mini', 'o3']) expect(providerDefaultEffort('openai', id, false)).toBe('medium')
+    for (const id of ['gpt-5.4', 'gpt-5.2', 'gpt-5.4-mini', 'gpt-5.5-pro', 'gpt-5.1']) expect(providerDefaultEffort('openai', id, false)).toBeNull()
     expect(providerDefaultEffort('openai', 'gpt-4.1', false)).toBeNull()
-    expect(providerDefaultEffort('google', 'gemini-3-pro-preview', false)).toBe('high')
-    expect(providerDefaultEffort('google', 'gemini-3-flash', false)).toBe('high')
-    expect(providerDefaultEffort('google', 'gemini-2.5-flash', false)).toBeNull()
-    expect(providerDefaultEffort('anthropic', 'claude-sonnet-5-6', false)).toBe('medium')
     expect(providerDefaultEffort('openai', 'gpt-5.5', true)).toBeNull()
     expect(providerDefaultEffort('azure', 'gpt-5.5', false)).toBeNull()
+  })
+
+  it('Gemini: high on Pro and Gemini 3 Flash, medium on 3.6 and 3.8 Flash, none on Flash-Lite or unlisted ones', () => {
+    expect(providerDefaultEffort('google', 'gemini-3-pro-preview', false)).toBe('high')
+    expect(providerDefaultEffort('google', 'gemini-3.5-pro', false)).toBe('high')
+    expect(providerDefaultEffort('google', 'gemini-3-flash-preview', false)).toBe('high')
+    expect(providerDefaultEffort('google', 'gemini-3.8-flash', false)).toBe('medium')
+    expect(providerDefaultEffort('google', 'gemini-3.6-flash', false)).toBe('medium')
+    expect(providerDefaultEffort('google', 'gemini-3.5-flash-lite', false)).toBeNull()
+    expect(providerDefaultEffort('google', 'gemini-3.1-flash-lite', false)).toBeNull()
+    expect(providerDefaultEffort('google', 'gemini-3.9-flash', false)).toBeNull()
+    expect(providerDefaultEffort('google', 'gemini-2.5-flash', false)).toBeNull()
+  })
+
+  it('Claude through the AI SDK follows the Claude rule', () => {
+    expect(providerDefaultEffort('anthropic', 'claude-sonnet-5-6', false)).toBe('medium')
+    expect(providerDefaultEffort('anthropic', 'claude-sonnet-5', false)).toBe('high')
   })
 })
 
@@ -77,6 +90,7 @@ describe('the model a chat with no choice runs on', () => {
     ]
     expect(defaultChoice(tiers, { read: env({}), boxRuntime: 'claude' })).toEqual({ ref: 'sonnet', name: 'Claude Sonnet' })
     expect(defaultChoice(tiers, { read: env({ AGENT_MODEL: 'claude-opus-5-6' }), boxRuntime: 'claude' })).toEqual({ ref: 'opus', name: 'Claude Opus' })
+    expect(defaultChoice(tiers, { read: env({ AGENT_MODEL: 'claude-fable-5-2' }), boxRuntime: 'claude' })).toEqual({ ref: '', name: 'Claude Fable 5.2' })
   })
 
   it('readable names for ids', () => {

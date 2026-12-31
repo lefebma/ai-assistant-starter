@@ -70,16 +70,36 @@ export function claudeDefaultEffort(modelId: string): Effort | null {
   return 'high'
 }
 
+/** OpenAI: medium where the docs say so (GPT-5.5 and later, the o-series); gpt-5.4 and 5.2 default to none. */
+function openaiDefaultEffort(id: string): Effort | null {
+  if (/-pro(?:-|$)/.test(id)) return null
+  if (/^gpt-5\.[5-9](?:-|$)/.test(id) || /^o\d/.test(id)) return 'medium'
+  return null
+}
+
+/** Gemini 3: Pro and 3.0 Flash think at high, 3.6 and 3.8 Flash at medium, Flash-Lite at minimal (no level here). */
+function geminiDefaultEffort(id: string): Effort | null {
+  const g = /^gemini-(\d+)(?:\.(\d+))?-(flash-lite|flash|pro)(?:-|$)/.exec(id)
+  if (!g || Number(g[1]) < 3) return null
+  const minor = g[2] === undefined ? 0 : Number(g[2])
+  if (g[3] === 'pro') return 'high'
+  if (g[3] === 'flash-lite') return null
+  if (Number(g[1]) === 3 && minor === 0) return 'high'
+  if (Number(g[1]) === 3 && (minor === 6 || minor === 8)) return 'medium'
+  return null
+}
+
 /**
  * The level a model reached through the AI SDK uses when none is sent, or
- * null when it has no effort setting or the default is not known. OpenAI's
- * reasoning models default to medium, Gemini 3 thinks at high.
+ * null when it has no effort setting or its default is not documented (the
+ * page then shows a plain "Default"). Checked against each provider's docs
+ * on 2026-12-31; a model those docs do not name gets null, not a guess.
  */
 export function providerDefaultEffort(provider: string, modelId: string, viaBaseUrl: boolean): Effort | null {
   const levels = aiSdkEffortLevels(provider, modelId, viaBaseUrl)
   if (levels.length === 0) return null
   const id = modelId.trim().toLowerCase()
-  const level: Effort | null = provider === 'anthropic' ? claudeDefaultEffort(id) : provider === 'openai' ? 'medium' : provider === 'google' ? 'high' : null
+  const level = provider === 'anthropic' ? claudeDefaultEffort(id) : provider === 'openai' ? openaiDefaultEffort(id) : provider === 'google' ? geminiDefaultEffort(id) : null
   return level && levels.includes(level) ? level : null
 }
 

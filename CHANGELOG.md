@@ -2,7 +2,7 @@
 
 ## 1.114.0 - 2026-12-31
 
-- **The Model and Effort pickers say what "Default" means.** The model a chat uses when you have not picked one is marked "(default)" in the Model list, for example "Claude Sonnet 5.6 (default)". If that model is not one of the choices, the top entry names it instead. The Effort list marks the level the chosen model uses when you leave it alone, so it changes with the model: Claude Opus 5.6 uses Medium, Claude Fable 5.2 uses High. An assistant on your Claude subscription marks the level its settings name. The Havn iPhone app gets this with its next update.
+- **The Model and Effort pickers say what "Default" means.** The Model list marks the model a chat uses when you have not picked one, for example "Claude Sonnet 5.6 (default)". If that model is not one of the choices, the top entry names it instead. The Effort list marks the level the chosen model uses when you leave it alone, where the AI company publishes one. On an assistant with its own AI key, Claude Opus 5.6 uses Medium and Claude Sonnet 5 uses High. An assistant signed in to Claude uses the level in its Claude settings, if they set one. Where the level is not known, the Effort list still says "Default". The Havn iPhone app gets this with its next update.
 
 ## 1.113.2 - 2026-12-31
 

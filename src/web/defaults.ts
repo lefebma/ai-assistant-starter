@@ -4,8 +4,10 @@
  *
  * Model: the runtime's configured model (AGENT_MODEL).
  * Effort: when a turn sends none, the Agent SDK uses the
- * effortLevel from the settings files it loads (project local, project, then
- * the user's ~/.claude/settings.json), so read the same files in that order.
+ * effortLevel from the settings files it loads. Chat turns load the project's
+ * .claude/settings.json, then the user's ~/.claude/settings.json
+ * (settingSources ['project', 'user'] in runtime/claude.ts), so read those two
+ * in that order; settings.local.json is not loaded, so it does not count.
  */
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -33,7 +35,6 @@ function readEffortLevel(file: string): string | null {
 /** The effort the SDK applies when none is sent, or null when no settings file says. */
 export function defaultEffort(root: string = PROJECT_ROOT, home: string = homedir()): (typeof EFFORT_LEVELS)[number] | null {
   const found =
-    readEffortLevel(join(root, '.claude', 'settings.local.json')) ??
     readEffortLevel(join(root, '.claude', 'settings.json')) ??
     readEffortLevel(join(home, '.claude', 'settings.json'))
   return (EFFORT_LEVELS as readonly string[]).includes(found ?? '') ? (found as (typeof EFFORT_LEVELS)[number]) : null
