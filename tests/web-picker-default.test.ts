@@ -10,7 +10,8 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'app')
-const js = readFileSync(join(APP, 'app.js'), 'utf-8')
+// Windows checks the file out with CRLF line endings.
+const js = readFileSync(join(APP, 'app.js'), 'utf-8').replace(/\r\n/g, '\n')
 
 class FakeOption {
   constructor(
