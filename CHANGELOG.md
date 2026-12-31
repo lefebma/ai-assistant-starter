@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.113.2 - 2026-12-31
+
+- **Fixed: the Model picker shows the default again.** On an assistant that uses its own AI key, the Model picker above the chat could be empty. It now shows "Default", and choosing a model works as before. The Havn iPhone app gets the fix with its next update.
+
 ## 1.113.1 - 2026-12-30
 
 - **Fixed: the web app fills a wide phone screen held sideways.** On a large phone held sideways, such as the open iPhone Duo, an assistant saved to the Home Screen was drawn smaller than the screen, with empty space around it. The closed files panel still took a little room past the right edge, so the phone shrank the whole page to fit. It now takes no room while closed.
