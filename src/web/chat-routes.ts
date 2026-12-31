@@ -7,8 +7,8 @@ import { buttonsFor, markOffered, offerText } from '../egress/approvals.js'
 import { UPLOADS_DIR } from '../media.js'
 import { logger } from '../logger.js'
 import { isShuttingDown } from '../shutdown-state.js'
-import { listModelChoices } from '../models/catalog.js'
-import { effortLevelsFor } from '../models/effort.js'
+import { defaultChoice, listModelChoices } from '../models/catalog.js'
+import { defaultEffortFor, effortLevelsFor } from '../models/effort.js'
 import { runtimeIdFor } from '../runtime/index.js'
 import { reviewBlocksCommand } from './review-link.js'
 import { runWebTurn, cancelWebTurn, webSecretAwaited, webSupportAwaited, extractButtons, runWebCommand, COMMAND_MENU } from '../bot.js'
@@ -515,9 +515,17 @@ registerWebRoutes([
     auth: true,
     async handler(ctx) {
       const choices = await listModelChoices()
-      // Each with the effort levels it takes, for the effort picker (card #272).
+      // Each with the effort levels it takes, for the effort picker (card #272),
+      // and the level it gets when none is sent; plus which model the default
+      // is, so both pickers can name the real default (ADO #232).
       sendJson(ctx.res, 200, {
-        models: choices.map((c) => ({ ref: c.ref, label: c.label, efforts: effortLevelsFor('chat', c.ref || undefined) })),
+        models: choices.map((c) => ({
+          ref: c.ref,
+          label: c.label,
+          efforts: effortLevelsFor('chat', c.ref || undefined),
+          defaultEffort: defaultEffortFor('chat', c.ref || undefined),
+        })),
+        default: defaultChoice(choices),
       })
     },
   },

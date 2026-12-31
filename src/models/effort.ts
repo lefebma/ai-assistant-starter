@@ -24,7 +24,8 @@ import { resolveTurnRuntime, type RuntimeLane } from '../runtime/index.js'
 import { resolveModel as resolveClaudeModel } from '../runtime/claude.js'
 import { resolveModel as resolveAiSdkModel } from '../runtime/ai-sdk/provider.js'
 import { claudeRuntimeLevels } from './claude-models.js'
-import { aiSdkEffortLevels, type Effort } from './effort-levels.js'
+import { aiSdkEffortLevels, claudeDefaultEffort, providerDefaultEffort, type Effort } from './effort-levels.js'
+import { defaultEffort as settingsEffort } from '../web/defaults.js'
 
 export * from './effort-levels.js'
 
@@ -56,5 +57,34 @@ export function effortLevelsFor(lane: RuntimeLane, model: string | undefined, de
     return aiSdkEffortLevels(provider, modelId, viaBaseUrl)
   } catch {
     return []
+  }
+}
+
+/**
+ * The level a turn gets when the chat sends none, for a chat whose /model
+ * choice is `model` (undefined = the box default), or null when it is not
+ * known (ADO #232). On the claude runtime the settings files decide first
+ * (see web/defaults.ts), then the model's own default; a tier alias names no
+ * model, so it has none. On the ai-sdk runtime nothing is sent and the
+ * provider's default applies. Never throws.
+ */
+export function defaultEffortFor(lane: RuntimeLane, model: string | undefined, deps: EffortDeps & { settings?: () => Effort | null } = {}): Effort | null {
+  try {
+    const levels = effortLevelsFor(lane, model, deps)
+    if (levels.length === 0) return null
+    const turn = resolveTurnRuntime(lane, model)
+    let level: Effort | null
+    if (turn.id === 'claude') {
+      level = (deps.settings ?? settingsEffort)() ?? claudeDefaultEffort(turn.model ?? resolveClaudeModel())
+    } else {
+      const read = deps.read ?? envRead()
+      const { provider, modelId } = resolveAiSdkModel(turn.model)
+      const configured = read('AI_PROVIDER') || 'anthropic'
+      const viaBaseUrl = provider === configured && (provider === 'openai' || provider === 'azure') && !!read('AI_BASE_URL')
+      level = providerDefaultEffort(provider, modelId, viaBaseUrl)
+    }
+    return level && levels.includes(level) ? level : null
+  } catch {
+    return null
   }
 }

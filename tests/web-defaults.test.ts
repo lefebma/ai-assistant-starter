@@ -31,11 +31,12 @@ describe('defaultEffort', () => {
     const home = tree({ '.claude/settings.json': { effortLevel: 'xhigh' } })
     expect(defaultEffort(tree({}), home)).toBe('xhigh')
   })
-  it('lets project settings beat user settings, local beat both', () => {
+  it('lets project settings beat user settings, and ignores settings.local.json, which turns do not load', () => {
     const home = tree({ '.claude/settings.json': { effortLevel: 'xhigh' } })
     expect(defaultEffort(tree({ '.claude/settings.json': { effortLevel: 'high' } }), home)).toBe('high')
     const root = tree({ '.claude/settings.json': { effortLevel: 'high' }, '.claude/settings.local.json': { effortLevel: 'low' } })
-    expect(defaultEffort(root, home)).toBe('low')
+    expect(defaultEffort(root, home)).toBe('high')
+    expect(defaultEffort(tree({ '.claude/settings.local.json': { effortLevel: 'low' } }), home)).toBe('xhigh')
   })
   it('is null when nothing sets one or the value is not a known level', () => {
     expect(defaultEffort(tree({}), tree({}))).toBeNull()

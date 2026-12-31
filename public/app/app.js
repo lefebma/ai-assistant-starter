@@ -99,6 +99,12 @@ const EFFORTS = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh
 // The effort levels each model takes, by model ref ('' = default), from
 // /api/web/models (card #272). A model missing here shows every level.
 let MODEL_EFFORTS = {}
+// What "default" means, from /api/web/models (ADO #232): the model a chat
+// with no choice runs on ({ ref, name }; ref '' when the list does not offer
+// it), and the effort level each model gets when none is sent, by ref.
+// null and {} on a box too old to say.
+let DEFAULT_MODEL = null
+let MODEL_DEFAULT_EFFORT = {}
 const narrow = window.matchMedia('(max-width: 899.98px)')
 
 // ---------- small helpers ----------
@@ -1256,14 +1262,27 @@ async function openConversation(id) {
 // Fill a picker so the entry that is really the default says so. The default
 // entry keeps value '' (follow the default); when the default is unknown it
 // stays a plain "Default" entry.
-function fillPicker(select, choices, defaultValue) {
+function fillPicker(select, choices, defaultValue, defaultName) {
   select.textContent = ''
   // A default the list does not offer still gets an entry, or the picker shows
-  // nothing: on the ai-sdk runtime the list holds full ids and the default is an alias.
-  if (!defaultValue || !choices.some(([value]) => value === defaultValue)) select.append(new Option('Default', ''))
+  // nothing; it carries the default's name when the box says which it is.
+  if (!defaultValue || !choices.some(([value]) => value === defaultValue)) {
+    select.append(new Option(defaultName ? defaultName + ' (default)' : 'Default', ''))
+  }
   for (const [value, label] of choices) {
     if (value === defaultValue) select.append(new Option(label + ' (default)', ''))
     else select.append(new Option(label, value))
+  }
+}
+
+// The defaults for a chat whose stored model is `stored`: the box's own
+// answer when it gave one, else /api/web/defaults (older boxes).
+function pickerDefaultsFor(stored, defaults, box) {
+  const key = stored || ''
+  return {
+    model: box.model ? box.model.ref || null : defaults.model,
+    modelName: box.model ? box.model.name || null : null,
+    effort: Object.prototype.hasOwnProperty.call(box.efforts, key) ? box.efforts[key] : defaults.effort,
   }
 }
 
@@ -1272,12 +1291,12 @@ function pickerValue(stored, defaultValue) {
 }
 
 function renderPickers() {
-  const { model, effort } = state.defaults
   const c = state.current
   const stored = c ? c.model : state.pending.model
+  const { model, modelName, effort } = pickerDefaultsFor(stored, state.defaults, { model: DEFAULT_MODEL, efforts: MODEL_DEFAULT_EFFORT })
   // A choice the list no longer offers (its key was removed) still shows.
   const choices = stored && !MODELS.some(([v]) => v === stored) ? [...MODELS, [stored, stored]] : MODELS
-  fillPicker($('chat-model'), choices, model)
+  fillPicker($('chat-model'), choices, model, modelName)
   $('chat-model').value = pickerValue(stored, model)
   // Only the levels the chosen model takes; a stored one it lacks still shows.
   const storedEffort = c ? c.effort : state.pending.effort
@@ -1308,7 +1327,13 @@ async function loadDefaults() {
     const listed = all.filter((x) => x.ref).map((x) => [x.ref, x.label])
     if (listed.length) MODELS = listed
     MODEL_EFFORTS = {}
-    for (const x of all) if (Array.isArray(x.efforts)) MODEL_EFFORTS[x.ref || ''] = x.efforts
+    MODEL_DEFAULT_EFFORT = {}
+    for (const x of all) {
+      if (Array.isArray(x.efforts)) MODEL_EFFORTS[x.ref || ''] = x.efforts
+      if ('defaultEffort' in x) MODEL_DEFAULT_EFFORT[x.ref || ''] = x.defaultEffort || null
+    }
+    const d = m && m.default
+    DEFAULT_MODEL = d && typeof d.ref === 'string' ? { ref: d.ref, name: typeof d.name === 'string' ? d.name : '' } : null
   } catch {
     // keep the tiers
   }
