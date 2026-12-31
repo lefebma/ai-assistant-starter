@@ -258,6 +258,37 @@ export function describeDefault(deps: CatalogDeps = {}): string {
   return m ? m.split('/').pop()! : 'not set'
 }
 
+/** "claude-sonnet-5" -> "Claude Sonnet 5", "claude-opus-5-6-20261101" -> "Claude Opus 5.6", else as labelFor. */
+export function prettyModelName(provider: string, id: string): string {
+  const bare = id.split('/').pop()!
+  const c = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(bare)
+  if (c) return `Claude ${c[1]![0]!.toUpperCase()}${c[1]!.slice(1)} ${c[2]}${c[3] === undefined ? '' : `.${c[3]}`}`
+  return labelFor(provider, { id: bare })
+}
+
+/**
+ * The model a chat with no choice runs on, for the web pickers (ADO #232):
+ * `ref` is its entry in `choices`, or '' when the list does not offer it;
+ * `name` says which model it is either way.
+ */
+export function defaultChoice(choices: ModelChoice[], deps: Pick<CatalogDeps, 'read' | 'boxRuntime'> = {}): { ref: string; name: string } {
+  const read = deps.read ?? defaultRead()
+  const runtime = deps.boxRuntime ?? defaultBoxRuntime(read)
+  const listed = (ref: string) => choices.find((c) => c.ref && c.ref === ref)
+  if (runtime === 'claude') {
+    const m = read('AGENT_MODEL') || 'sonnet'
+    const tier = (['haiku', 'sonnet', 'opus'] as const).find((t) => m.toLowerCase().includes(t))
+    const hit = tier ? listed(tier) : undefined
+    if (hit) return { ref: hit.ref, name: hit.label }
+    return { ref: '', name: describeDefault({ read, boxRuntime: runtime }) }
+  }
+  const provider = read('AI_PROVIDER') || 'anthropic'
+  const id = read('AI_MODEL') || (provider === 'anthropic' ? 'claude-sonnet-5' : '')
+  if (!id) return { ref: '', name: '' }
+  const hit = listed(`${provider}:${id}`)
+  return { ref: hit ? hit.ref : '', name: hit ? hit.label : prettyModelName(provider, id) }
+}
+
 function configuredModels(provider: string, read: (key: string) => string | undefined): ModelChoice[] {
   const ids = [read('AI_MODEL'), read('AI_MODEL_CHEAP'), read('AI_MODEL_STRONG')].filter((v): v is string => !!v)
   return [...new Set(ids)].map((id) => ({ ref: `${provider}:${id}`, label: id.split('/').pop()!.slice(0, 30), runtime: 'ai-sdk' as const }))

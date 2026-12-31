@@ -345,6 +345,16 @@ describe('web chat commands', () => {
     for (const m of body.models) expect(Array.isArray(m.efforts)).toBe(true)
   })
 
+  it('the picker\'s model list names the default model and each model\'s default effort (ADO #232)', async () => {
+    const res = await fetch(`${base()}/api/web/models`, { headers: H() })
+    const body = (await res.json()) as any
+    expect(body.default).toEqual({ ref: 'sonnet', name: 'Claude Sonnet' })
+    for (const m of body.models) {
+      expect('defaultEffort' in m).toBe(true)
+      expect(m.defaultEffort === null || m.efforts.includes(m.defaultEffort)).toBe(true)
+    }
+  })
+
   it('/model <name> switches by name, and an unknown name changes nothing', async () => {
     useRuntime()
     const id = await newConv()

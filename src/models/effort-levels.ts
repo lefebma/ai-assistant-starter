@@ -56,6 +56,34 @@ export function aiSdkEffortLevels(provider: string, modelId: string, viaBaseUrl:
 }
 
 /**
+ * The level a Claude model uses when a request sends none, or null when the id
+ * is not a model with an effort setting (a tier alias names no model). From
+ * https://platform.claude.com/docs/en/build-with-claude/effort: Opus 5.6,
+ * Opus 5.5, Sonnet 5.6 and Haiku 5.5 default to medium, every other model
+ * that takes effort to high.
+ */
+export function claudeDefaultEffort(modelId: string): Effort | null {
+  const id = modelId.trim().toLowerCase()
+  const levels = claudeEffortLevels(id)
+  if (!levels || levels.length === 0) return null
+  if (/^claude-(?:opus-5-[56]|sonnet-5-6|haiku-5-5)(?![\d])/.test(id)) return 'medium'
+  return 'high'
+}
+
+/**
+ * The level a model reached through the AI SDK uses when none is sent, or
+ * null when it has no effort setting or the default is not known. OpenAI's
+ * reasoning models default to medium, Gemini 3 thinks at high.
+ */
+export function providerDefaultEffort(provider: string, modelId: string, viaBaseUrl: boolean): Effort | null {
+  const levels = aiSdkEffortLevels(provider, modelId, viaBaseUrl)
+  if (levels.length === 0) return null
+  const id = modelId.trim().toLowerCase()
+  const level: Effort | null = provider === 'anthropic' ? claudeDefaultEffort(id) : provider === 'openai' ? 'medium' : provider === 'google' ? 'high' : null
+  return level && levels.includes(level) ? level : null
+}
+
+/**
  * The level to send for a stored choice on a model with `levels`: the choice
  * itself, the nearest level below it the model has, or nothing.
  */
