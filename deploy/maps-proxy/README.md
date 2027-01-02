@@ -12,6 +12,16 @@ cannot leak from one.
   request quota, its requests and cost per UTC month, and its geocode cache.
   Because the cache lives inside the box's own object, one box can never be
   answered from another box's lookups.
+- Before a validated, uncached request goes to Google, one shared Durable
+  Object atomically checks and reserves both the global and requesting box's
+  daily slots. The global defaults are 100 geocodes, 200 routes and 100 place
+  searches per `America/Los_Angeles` calendar day; use
+  `GEOCODING_DAILY_LIMIT`, `ROUTES_DAILY_LIMIT` and `PLACES_DAILY_LIMIT` to
+  configure them. Per-box limits are required for every call type and have no
+  fallback: set `BOX_GEOCODING_DAILY_LIMIT`, `BOX_ROUTES_DAILY_LIMIT` and
+  `BOX_PLACES_DAILY_LIMIT` to non-negative whole numbers. A missing or invalid
+  per-box setting fails closed before Google is called. Reservations and
+  threshold events are durable and do not depend on the cache-cleanup cron.
 - Geocodes are cached for at most 30 days (Google's limit for stored
   coordinates). A cached answer is free and does not count toward the quota.
   A daily cron (08:00 UTC) drops anything older.
@@ -26,6 +36,11 @@ cannot leak from one.
   reason.
 - Logs: one JSON line per request with box, call, status and cost. Never an
   address, place name, route endpoint or Google's reply.
+- Crossing 75%, 90% and 100% of a daily cap creates a deduplicated durable
+  event and a structured log line. The starter does not contain Umi
+  notification wiring, so those events are not claimed to notify anyone.
+  Authenticated operators can inspect contributions and events at
+  `GET /v1/admin/daily-usage?day=YYYY-MM-DD`.
 - Box tokens are stored hashed. Revoking one box removes its token and
   touches nothing else.
 
@@ -112,3 +127,16 @@ directly.
 Run `npx tsc -p deploy/maps-proxy/tsconfig.json` to typecheck it. The tests
 (`tests/maps-proxy.test.ts`) run the real Worker code against an in-memory
 stand-in for Durable Objects and a fake Google.
+
+## Read-only threshold feed
+
+`GET /v1/alerts/daily?day=YYYY-MM-DD` returns the shared threshold events for a
+valid Pacific calendar day. Each event contains its ID, day, call, threshold,
+request count, limit and timestamp; no per-box contributions are returned.
+The route requires a Bearer token whose SHA-256 hex digest matches the optional
+`ALERTS_TOKEN_SHA256` secret. Use a separate high-entropy read-only token, not the
+admin token, and keep it out of source, logs and command arguments. If the digest
+is not configured or the token is wrong, the feed returns 401; if the daily
+counter is unavailable, it returns 503. This feed does not itself deliver alerts.
+A separately operated consumer must schedule polling, handle retries and deduplicate
+delivery. Coordinate its rollout with the required per-box limit configuration.
